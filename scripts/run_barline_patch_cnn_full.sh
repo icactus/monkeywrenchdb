@@ -125,7 +125,7 @@ if [[ "$JOBS" -le 1 ]]; then
     --render-width "$RENDER_WIDTH" \
     --render-threads "$RENDER_THREADS"
 else
-  find "${DATA_DIR}/processed" -maxdepth 1 -name '*-td.json' -print0 | \
+  find "${DATA_DIR}/processed" -maxdepth 1 -name '*-td.json' ! -name '*-50-td.json' -print0 | \
     xargs -0 -P "$JOBS" -I{} bash -lc '
       json="$1"
       data_dir="$2"
