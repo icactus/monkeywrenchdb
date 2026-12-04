@@ -254,6 +254,13 @@ class DeskewTests(unittest.TestCase):
             self.convert(max_pages=1)
         with self.assertRaises(ValueError):
             self.convert(output=self.source)
+        late_failure = self.root / 'invalid-second-page.pdf'
+        with fitz.open() as document:
+            document.new_page(width=600, height=800)
+            document.new_page(width=100, height=1000)
+            document.save(late_failure)
+        with self.assertRaisesRegex(ValueError, 'Page 2 has unsupported dimensions'):
+            self.convert(source=late_failure)
         self.assertFalse(self.output.exists())
         self.assertEqual(list(self.root.glob('.mw-deskew-*')), [])
 
