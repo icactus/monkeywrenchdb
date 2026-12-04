@@ -6,6 +6,7 @@ preserve original PDF content. Perspective corrections resample once at scan
 resolution, before the corrected master is used to produce other qualities.
 """
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import math
@@ -16,6 +17,7 @@ import shutil
 import sys
 import tempfile
 import time
+import zlib
 
 
 def emit(kind, **values):
@@ -177,6 +179,8 @@ def add_perspective_page(output, page, matrix, analysis_shape):
     if size[0] * size[1] > 50_000_000:
         return False
     pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+    # Release the decoded source scan before allocating the warped raster.
+    fitz.TOOLS.store_shrink(100)
     # MuPDF may round outward by one pixel; use the actual raster dimensions.
     if (pix.width, pix.height) != (width, height):
         width, height = pix.width, pix.height
@@ -185,17 +189,22 @@ def add_perspective_page(output, page, matrix, analysis_shape):
         warp, size = perspective_canvas(native_matrix, width, height)
         if width * height > 50_000_000 or size[0] * size[1] > 50_000_000:
             return False
-    gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
-    del pix
+    # Keep the pixmap alive while OpenCV reads its buffer without copying it.
+    gray = np.frombuffer(pix.samples_mv, np.uint8).reshape(pix.height, pix.width)
     corrected = cv2.warpPerspective(gray, warp, size, flags=cv2.INTER_CUBIC,
                                      borderMode=cv2.BORDER_CONSTANT, borderValue=255)
-    del gray
-    ok, png = cv2.imencode('.png', corrected, [cv2.IMWRITE_PNG_COMPRESSION, 6])
+    del gray, pix
+    # Keep completed perspective pages compressed in MuPDF's output document
+    # while later pages render. Inserting a PNG can retain a decoded raster.
+    compressed = zlib.compress(corrected, level=6)
     del corrected
-    if not ok:
-        raise ValueError('Could not encode the corrected scan.')
     target = output.new_page(width=page.rect.width, height=page.rect.height)
-    target.insert_image(target.rect, stream=png.tobytes(), keep_proportion=True)
+    xref = output.get_new_xref()
+    output.update_object(xref, f'''<< /Type /XObject /Subtype /Image
+/Width {size[0]} /Height {size[1]} /BitsPerComponent 8 /ColorSpace /DeviceGray >>''')
+    output.update_stream(xref, compressed, compress=False)
+    output.xref_set_key(xref, 'Filter', '/FlateDecode')
+    target.insert_image(target.rect, xref=xref, keep_proportion=True)
     return True
 
 
@@ -228,6 +237,15 @@ def staff_angle(page):
     return angle if has_staff(gray, angle) else None
 
 
+def save_output(output, path):
+    import fitz
+
+    if output.name:
+        output.save(path, incremental=True, encryption=fitz.PDF_ENCRYPT_KEEP, deflate=True)
+    else:
+        output.save(path, garbage=4, deflate=True)
+
+
 def deskew(source, destination, max_pages=500):
     import cv2
     import fitz
@@ -250,12 +268,15 @@ def deskew(source, destination, max_pages=500):
     review_pages = []
     temporary = None
     try:
-        with fitz.open(source) as document, fitz.open() as output:
+        with fitz.open(source) as document, ExitStack() as output_stack:
             if document.needs_pass:
                 raise ValueError('Password-protected PDFs must be unlocked before uploading.')
             pages = len(document)
             if not 1 <= pages <= max_pages:
                 raise ValueError(f'PDF must contain between 1 and {max_pages} pages.')
+            handle, temporary = tempfile.mkstemp(prefix='.mw-deskew-', suffix='.pdf', dir=destination.parent)
+            os.close(handle)
+            output = output_stack.enter_context(fitz.open())
             emit('started', pages=pages)
             for number in range(pages):
                 page = document[number]
@@ -323,18 +344,24 @@ def deskew(source, destination, max_pages=500):
                 if review:
                     review_pages.append({'page': number + 1, 'reason': review})
                 del page
+                # Commit each page to the private scratch file and reopen it.
+                # Closing the document releases the PDF streams before the
+                # next page needs memory for its full-resolution raster.
+                if number + 1 < pages:
+                    save_output(output, temporary)
+                    output_stack.close()
+                    output = output_stack.enter_context(fitz.open(temporary))
                 fitz.TOOLS.store_shrink(100)
                 emit('page', done=number + 1, pages=pages, corrected=corrected, method=method, review=review)
-            handle, temporary = tempfile.mkstemp(prefix='.mw-deskew-', suffix='.pdf', dir=destination.parent)
-            os.close(handle)
             if corrections:
                 metadata = document.metadata.copy()
                 metadata['modDate'] = fitz.get_pdf_now()
                 output.set_metadata(metadata)
                 if document.get_toc():
                     output.set_toc(document.get_toc())
-                output.save(temporary, garbage=4, deflate=True)
-            else:
+                save_output(output, temporary)
+            output_stack.close()
+            if not corrections:
                 shutil.copyfile(source, temporary)
             with fitz.open(temporary) as check:
                 if len(check) != pages or any(check[i].rect != document[i].rect for i in range(pages)):
