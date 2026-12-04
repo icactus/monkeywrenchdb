@@ -5,6 +5,10 @@ body:is(.recording-loaded, .initial-recording-target) #notation {
     box-shadow: none;
     background: var(--home-surface);
 }
+#notation:focus,
+#notation-scroll:focus {
+    outline: none;
+}
 #notation #player-pane-header, #notation #player-pane-header * { box-sizing: border-box; }
 #notation #player-pane-header {
     position: relative;
