@@ -48,12 +48,55 @@ def has_staff(gray, angle):
     return False
 
 
-def analysis_image(page):
+def peak_memory_kb():
+    # Linux ru_maxrss can include the launching program's pre-exec high water
+    # mark. VmHWM describes this Python process's actual address space.
+    try:
+        for line in Path('/proc/self/status').read_text().splitlines():
+            if line.startswith('VmHWM:'):
+                return int(line.split()[1])
+    except OSError:
+        pass
+    return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+
+
+FATAL_RENDER_ERRORS = (
+    'failed to decode',
+    'failed to read jpx',
+    'openjpeg error',
+    'exceeds system limits',
+    'out of memory',
+    'cannot allocate',
+    'malloc',
+    'cannot draw image',
+)
+
+
+def render_gray_pixmap(page, matrix, page_number=None):
+    import fitz
+
+    label = f'Page {page_number}' if page_number is not None else 'Page'
+    fitz.TOOLS.reset_mupdf_warnings()
+    try:
+        pixmap = page.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
+    except Exception as error:
+        if isinstance(error, MemoryError) or any(
+            token in str(error).lower() for token in ('malloc', 'memory', 'allocate')
+        ):
+            raise ValueError(f'{label} requires too much memory to render.') from error
+        raise
+    warnings = fitz.TOOLS.mupdf_warnings(reset=True)
+    if warnings and any(token in warnings.lower() for token in FATAL_RENDER_ERRORS):
+        raise ValueError(f'{label} contains an image that could not be decoded within the memory limit.')
+    return pixmap
+
+
+def analysis_image(page, page_number=None):
     import fitz
     import numpy as np
 
     scale = min(1600 / page.rect.width, 2400 / page.rect.height)
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+    pix = render_gray_pixmap(page, fitz.Matrix(scale, scale), page_number=page_number)
     return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width)
 
 
@@ -155,7 +198,7 @@ def improved_profile(before, after):
             and profile_error(after) < profile_error(before) * .65)
 
 
-def add_perspective_page(output, page, matrix, analysis_shape):
+def add_perspective_page(output, page, matrix, analysis_shape, page_number=None):
     """Preserve scan sampling density and apply the chosen transform only once."""
     import cv2
     import fitz
@@ -178,7 +221,7 @@ def add_perspective_page(output, page, matrix, analysis_shape):
     warp, size = perspective_canvas(native_matrix, width, height)
     if size[0] * size[1] > 50_000_000:
         return False
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+    pix = render_gray_pixmap(page, fitz.Matrix(scale, scale), page_number=page_number)
     # Release the decoded source scan before allocating the warped raster.
     fitz.TOOLS.store_shrink(100)
     # MuPDF may round outward by one pixel; use the actual raster dimensions.
@@ -208,7 +251,7 @@ def add_perspective_page(output, page, matrix, analysis_shape):
     return True
 
 
-def staff_angle(page):
+def staff_angle(page, page_number=None):
     """Return a confident small tilt, or None for blank/ambiguous pages."""
     import cv2
     import fitz
@@ -216,7 +259,7 @@ def staff_angle(page):
 
     bounds = page.rect
     scale = min(1000 / bounds.width, 1600 / bounds.height)
-    pix = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+    pix = render_gray_pixmap(page, fitz.Matrix(scale, scale), page_number=page_number)
     gray = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).copy()
     del pix
     height, width = gray.shape
@@ -252,6 +295,8 @@ def deskew(source, destination, max_pages=500):
     import numpy as np
 
     cv2.setNumThreads(1)
+    fitz.TOOLS.mupdf_display_errors(False)
+    fitz.TOOLS.mupdf_display_warnings(False)
     source, destination = Path(source), Path(destination)
     if source.resolve() == destination.resolve():
         raise ValueError('The output must not replace the uploaded source.')
@@ -283,8 +328,6 @@ def deskew(source, destination, max_pages=500):
                 bounds = page.rect
                 if bounds.width <= 0 or bounds.height <= 0 or 2000 * bounds.height / bounds.width > 16000:
                     raise ValueError(f'Page {number + 1} has unsupported dimensions.')
-                if any(image[2] * image[3] > 50_000_000 for image in page.get_images(full=True)):
-                    raise ValueError(f'Page {number + 1} contains a scan larger than 50 megapixels.')
                 # show_pdf_page does not copy interactive annotations/widgets.
                 # Preserve such pages intact rather than dropping their content.
                 interactive = page.first_annot is not None or page.first_widget is not None or bool(page.get_links())
@@ -294,7 +337,7 @@ def deskew(source, destination, max_pages=500):
                 if interactive:
                     review = 'Page contains annotations, links or form fields.'
                 else:
-                    analysis = analysis_image(page)
+                    analysis = analysis_image(page, page_number=number + 1)
                     profile = staff_profile(analysis)
                     model = perspective_model(profile, analysis.shape)
                     if model is not None:
@@ -307,8 +350,8 @@ def deskew(source, destination, max_pages=500):
                             # Verify trial pages separately: deleting a rejected
                             # page can fail in MuPDF after rendering/inspection.
                             with fitz.open() as candidate_document:
-                                if add_perspective_page(candidate_document, page, model, analysis.shape):
-                                    after = staff_profile(analysis_image(candidate_document[0]))
+                                if add_perspective_page(candidate_document, page, model, analysis.shape, page_number=number + 1):
+                                    after = staff_profile(analysis_image(candidate_document[0], page_number=number + 1))
                                     if improved_profile(profile, after):
                                         output.insert_pdf(candidate_document)
                                         corrected, method = True, 'perspective'
@@ -320,15 +363,15 @@ def deskew(source, destination, max_pages=500):
                     else:
                         angles = np.array([row['angle'] for row in profile])
                         mixed = len(angles) >= 3 and np.percentile(angles, 90) - np.percentile(angles, 10) > .45
-                        angle = None if mixed else staff_angle(page)
+                        angle = None if mixed else staff_angle(page, page_number=number + 1)
                         if angle is None and not mixed and len(angles) >= 3:
                             angle = float(np.median(angles))
                         if angle is not None and abs(angle) >= .1:
                             with fitz.open() as candidate_document:
                                 target = candidate_document.new_page(width=bounds.width, height=bounds.height)
                                 target.show_pdf_page(target.rect, document, number, rotate=angle, keep_proportion=True)
-                                residual = staff_angle(target)
-                                after = staff_profile(analysis_image(target))
+                                residual = staff_angle(target, page_number=number + 1)
+                                after = staff_profile(analysis_image(target, page_number=number + 1))
                                 if (residual is not None and abs(residual) <= .2
                                         and (len(profile) < 3 or improved_profile(profile, after))):
                                     output.insert_pdf(candidate_document)
@@ -378,7 +421,7 @@ def deskew(source, destination, max_pages=500):
                   'perspective_pages': sum(row['method'] == 'perspective' for row in corrections),
                   'review_pages': review_pages,
                   'bytes': destination.stat().st_size, 'sha256': digest.hexdigest(),
-                  'peak_rss_kb': resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                  'peak_rss_kb': peak_memory_kb(),
                   'seconds': round(time.perf_counter() - started, 3)}
         emit('completed', **result)
         return result

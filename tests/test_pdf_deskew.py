@@ -351,6 +351,72 @@ class DeskewTests(unittest.TestCase):
                 item['status'] = 'processing'  # Simulate interrupted work with outputs left behind.
                 (job / 'item.json').write_text(json.dumps(item))
 
+    def test_high_dpi_1bit_scan_over_50_megapixels_straightens_within_memory_cap(self):
+        # 108 MP (9000x12000) 1-bit CCITT Group 4 scan with tilted staves.
+        width, height = 9000, 12000
+        old_limit = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = None
+        try:
+            with fitz.open(self.source) as base:
+                pix = base[0].get_pixmap(matrix=fitz.Matrix(2, 2), colorspace=fitz.csGRAY, alpha=False)
+                small = Image.frombytes('L', [pix.width, pix.height], pix.samples).convert('1', dither=Image.Dither.NONE)
+            large = small.resize((width, height), Image.Resampling.NEAREST)
+            small.close()
+            tiff_buffer = io.BytesIO()
+            large.save(tiff_buffer, format='TIFF', compression='group4', tiffinfo={278: height})
+            large.close()
+            tiff_buffer.seek(0)
+            with Image.open(tiff_buffer) as tiff:
+                offset = tiff.tag_v2[273][0]
+                length = tiff.tag_v2[279][0]
+                black_is_one = str(tiff.tag_v2[262] != 0).lower()
+            ccitt = tiff_buffer.getvalue()[offset:offset + length]
+        finally:
+            Image.MAX_IMAGE_PIXELS = old_limit
+        scan_pdf = self.root / 'high-dpi-tilted.pdf'
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=800)
+            xref = doc.get_new_xref()
+            doc.update_object(
+                xref,
+                f'<< /Type /XObject /Subtype /Image /Width {width} /Height {height} '
+                f'/BitsPerComponent 1 /ColorSpace /DeviceGray >>',
+            )
+            doc.update_stream(xref, ccitt, compress=False)
+            doc.xref_set_key(xref, 'Filter', '/CCITTFaxDecode')
+            doc.xref_set_key(xref, 'DecodeParms', f'<< /K -1 /Columns {width} /Rows {height} /BlackIs1 {black_is_one} >>')
+            page.insert_image(page.rect, xref=xref, keep_proportion=False)
+            doc.save(scan_pdf)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/deskew-pdf.py'), str(scan_pdf), str(self.output)],
+            capture_output=True, text=True, check=True, timeout=45,
+        )
+        completed = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(completed['rotation_pages'], 1)
+        self.assertLess(completed['peak_rss_kb'], 250 * 1024)
+        with fitz.open(scan_pdf) as before, fitz.open(self.output) as after:
+            self.assertAlmostEqual(DESKEW.staff_angle(after[0]), 0, delta=.15)
+            # Rotation keeps the original 108 MP 1-bit stream intact.
+            self.assertEqual(before[0].get_images()[0][2:6], after[0].get_images()[0][2:6])
+
+    def test_failed_image_decode_fails_explicitly_in_deskew(self):
+        broken_pdf = self.root / 'broken-jpx.pdf'
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=800)
+            xref = doc.get_new_xref()
+            doc.update_object(
+                xref,
+                '<< /Type /XObject /Subtype /Image /Width 1000 /Height 1000 '
+                '/BitsPerComponent 8 /ColorSpace /DeviceRGB >>',
+            )
+            doc.update_stream(xref, b'not a valid jpx stream', compress=False)
+            doc.xref_set_key(xref, 'Filter', '/JPXDecode')
+            page.insert_image(page.rect, xref=xref)
+            doc.save(broken_pdf)
+        with self.assertRaisesRegex(ValueError, 'could not be decoded'):
+            self.convert(source=broken_pdf)
+        self.assertFalse(self.output.exists())
+
     def test_failed_skew_stage_never_starts_compression_or_marks_the_job_ready(self):
         queue = self.root / 'queue'
         job = queue / ('a' * 32)

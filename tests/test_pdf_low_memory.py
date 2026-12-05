@@ -135,6 +135,75 @@ class CompressionTests(unittest.TestCase):
         WORKER.apply_replacements(queue, replacement)
         self.assertEqual(json.loads((previous / 'item.json').read_text()), original)
 
+    def test_high_dpi_1bit_scan_over_50_megapixels_compresses_within_memory_cap(self):
+        # 108 MP (9000x12000) 1-bit CCITT Group 4 scan, matching ~1050 DPI sheet music.
+        width, height = 9000, 12000
+        old_limit = Image.MAX_IMAGE_PIXELS
+        Image.MAX_IMAGE_PIXELS = None
+        try:
+            image = Image.new('1', (width, height), 1)
+            image.paste(0, (1200, 1800, 7800, 2000))
+            tiff_buffer = io.BytesIO()
+            image.save(tiff_buffer, format='TIFF', compression='group4', tiffinfo={278: height})
+            image.close()
+            tiff_buffer.seek(0)
+            with Image.open(tiff_buffer) as tiff:
+                offset = tiff.tag_v2[273][0]
+                length = tiff.tag_v2[279][0]
+                black_is_one = str(tiff.tag_v2[262] != 0).lower()
+            ccitt = tiff_buffer.getvalue()[offset:offset + length]
+        finally:
+            Image.MAX_IMAGE_PIXELS = old_limit
+        scan_pdf = self.root / 'high-dpi-1bit.pdf'
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=800)
+            xref = doc.get_new_xref()
+            doc.update_object(
+                xref,
+                f'<< /Type /XObject /Subtype /Image /Width {width} /Height {height} '
+                f'/BitsPerComponent 1 /ColorSpace /DeviceGray >>',
+            )
+            doc.update_stream(xref, ccitt, compress=False)
+            doc.xref_set_key(xref, 'Filter', '/CCITTFaxDecode')
+            doc.xref_set_key(xref, 'DecodeParms', f'<< /K -1 /Columns {width} /Rows {height} /BlackIs1 {black_is_one} >>')
+            page.insert_image(page.rect, xref=xref, keep_proportion=False)
+            doc.save(scan_pdf)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/compress-pdf-low-memory.py'), str(scan_pdf), str(self.output)],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(events[-1]['type'], 'completed')
+        self.assertLess(events[-1]['peak_rss_kb'], 200 * 1024)
+        with fitz.open(self.output) as prepared:
+            self.assertEqual(prepared.page_count, 1)
+            image_ref = prepared[0].get_images()[0]
+            self.assertEqual(image_ref[2], 2000)
+            self.assertEqual(image_ref[8], 'CCITTFaxDecode')
+            extracted = Image.open(io.BytesIO(prepared.extract_image(image_ref[0])['image'])).convert('1')
+            # Verify the black bar survived subsampling rather than rendering blank.
+            self.assertEqual(extracted.getpixel((1000, 420)), 0)
+            self.assertEqual(extracted.getpixel((50, 50)), 255)
+
+    def test_failed_image_decode_fails_explicitly_instead_of_emitting_blank_page(self):
+        broken_pdf = self.root / 'broken-jpx.pdf'
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=800)
+            xref = doc.get_new_xref()
+            doc.update_object(
+                xref,
+                '<< /Type /XObject /Subtype /Image /Width 1000 /Height 1000 '
+                '/BitsPerComponent 8 /ColorSpace /DeviceRGB >>',
+            )
+            doc.update_stream(xref, b'not a valid jpx stream', compress=False)
+            doc.xref_set_key(xref, 'Filter', '/JPXDecode')
+            page.insert_image(page.rect, xref=xref)
+            doc.save(broken_pdf)
+        with self.assertRaisesRegex(ValueError, 'could not be decoded'):
+            with contextlib.redirect_stdout(io.StringIO()):
+                MODULE.compress(broken_pdf, self.output)
+        self.assertFalse(self.output.exists())
+
     def test_replacement_targets_cannot_escape_the_private_queue(self):
         queue = self.root / 'queue'
         queue.mkdir()

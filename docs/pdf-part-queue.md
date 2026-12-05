@@ -49,8 +49,11 @@ the full-resolution result is verified again before acceptance.
 Rotation preserves the original PDF content and embedded scan data. Perspective
 correction resamples once at the visible scan's native sampling density; vector
 pages use 300 DPI. The full transformed page is fitted inside the original page
-dimensions, retaining the page order and all corners. Native rasters and their
-corrected outputs are limited to 50 megapixels, matching the downstream compressor.
+dimensions, retaining the page order and all corners. Perspective-resampled
+rasters and their corrected outputs are limited to 50 megapixels so full-page
+warping stays within the worker's memory cap; high-DPI scans (such as 1000+ DPI
+1-bit monochrome scans) are streamed and subsampled during analysis, rotation,
+and compression without an arbitrary pixel-count cutoff.
 No extra Python dependencies are required beyond the installed OpenCV and NumPy.
 The private job metadata retains per-page correction methods and counts.
 
@@ -109,9 +112,10 @@ priority. It renders each page to 2000 pixels wide, converts to grayscale and
 1-bit black/white without dithering, then stores CCITT Group 4 image streams in
 page order. Page dimensions and orientation are retained. There is no browser
 compression engine, Ghostscript, or local companion program. The converter caps
-its address space at 384 MB and CPU time at 180 seconds. PDFs are limited to
-300 MB and 500 pages; extremely large embedded scans and unusually tall pages
-fail explicitly instead of exhausting the account or silently omitting a page.
+its address space at 512 MB and CPU time at 180 seconds. PDFs are limited to
+300 MB and 500 pages; unusually tall pages and embedded images that fail to
+decode within the worker's memory limit fail explicitly instead of exhausting
+the account or silently omitting a page.
 The source is retained for retry if conversion fails.
 
 On the actual cPanel host, a ten-page scan took **1.37 seconds** with about
@@ -173,7 +177,7 @@ Python dependencies. Skew analysis runs in a separate child capped at 768 MB of
 virtual address space and 180 CPU seconds, with one OpenCV/BLAS thread. The shared
 host's Python and OpenCV library mappings alone reserve about 500 MB of address
 space while using under 100 MB of resident RAM; the larger cap permits those
-mappings and page analysis. The compression child retains its 384 MB cap.
+mappings and page analysis. The compression child uses a 512 MB cap.
 Uploads without **Straighten pages** do not import or run the correction stage.
 The API retains its existing `fix_skew` option for compatibility with saved uploads.
 A failed correction stage stops the job before
