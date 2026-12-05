@@ -52,6 +52,27 @@ test('fresh CNN preparation retains the measured staff edge when the legacy barl
     assert.equal(c.opt$$module$synpdf.onestf, 0);
 });
 
+test('single-part CNN preparation checks gaps and skips specialist scores', () => {
+    const c = harness();
+    const image = { pixelData: new Uint8ClampedArray(4), stride: 4, width: 1 };
+    const staffPage = { cxs: [staff()], bxs: [[106, 916]] };
+    const recovered = [];
+    c.opt$$module$synpdf = { onestf: 0, seln: 0 };
+    c.deMetriek$$module$synpdf = [1000, {}];
+    c.countPix$$module$synpdf = () => assert.fail('Use the requested multiband scan');
+    c.scanPageMetrics$$module$synpdf = () => structuredClone(staffPage);
+    c.recoverStavesInGaps = data => recovered.push(data);
+    c.window = { SynpdfAutoBarlines: { exclusion: name => /-(39|50)(?:[.-]|$)|chamber score/i.test(name) } };
+    vm.runInContext(definition(tools, 'rebuildCurrentPageMetricData'), c);
+
+    for (const [name, pdf] of [['73-1', '73-1.pdf'], ['73-39', '73-39.pdf'], ['73-50', '73-50.pdf'], ['73-1', 'Chamber score.pdf']]) {
+        c.scoreFnm$$module$synpdf = name;
+        c.pdfFnm$$module$synpdf = pdf;
+        c.rebuildCurrentPageMetricData(1, true, undefined, true, { pageImageData: image, skipBarlines: true, skipPersist: true });
+    }
+    assert.equal(recovered.length, 1);
+});
+
 test('boundary snapping scales with staff geometry and retains the canonical fractional endpoints', () => {
     for (const factor of [.5,1,2,3]) {
         const c = harness(), system = staff(factor);

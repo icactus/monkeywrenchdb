@@ -1191,6 +1191,12 @@ function rebuildCurrentPageMetricData(pagenum, forceSingleStaves, restoreOnestf,
                 return normalizeDetectedSystemBarlines(system, pageData.bxs && pageData.bxs[index],
                     [system.xs.x1, system.xs.x2]);
             });
+            const scoreName = typeof scoreFnm$$module$synpdf === 'string' ? scoreFnm$$module$synpdf : '';
+            const pdfName = typeof pdfFnm$$module$synpdf === 'string' ? pdfFnm$$module$synpdf : '';
+            const partExclusion = typeof window !== 'undefined' && window.SynpdfAutoBarlines?.exclusion;
+            if (scanOptions.skipBarlines && imageSource.pixelData && partExclusion && !partExclusion(scoreName) && !partExclusion(pdfName)) {
+                recoverStavesInGaps(pageData, imageSource);
+            }
         }
 
         const savedPartJumps = deMetriek$$module$synpdf[pagenum]?.partJumps;
@@ -5481,6 +5487,55 @@ function findClickedStaffGeometry(image, x, y, nearbyStaff) {
         if (fit) return applyRenderGeometryToSystem(seed, fit, { fixedXs: xs });
     }
     return null;
+}
+
+function recoverStavesInGaps(pageData, image) {
+    const systems = pageData.cxs;
+    if (systems.length < 2) return;
+
+    const spacing = medianNumber$$module$synpdf(systems.map(getSystemEstimatedSpatium));
+    const centers = systems.map(getStaffSystemCenter$$module$synpdf);
+    const gaps = centers.slice(1).map((center, i) => center - centers[i]);
+    const openGaps = gaps.filter(gap => gap >= 6 * spacing);
+    // Individual close divisi pairs are fine. A page dominated by closely spaced
+    // staves is a grouped layout and is unsuitable for this single-part pass.
+    if (!(spacing > 0) || openGaps.length < gaps.length / 2) return;
+    // Leave the largest interval out when estimating the usual spacing.
+    const typicalGap = medianNumber$$module$synpdf(openGaps.sort((a, b) => a - b).slice(0, -1));
+    const minimumGap = Math.max(15 * spacing, 1.6 * typicalGap);
+    const recovered = [];
+
+    gaps.forEach((gap, i) => {
+        if (gap < minimumGap) return;
+        const upper = systems[i];
+        const lower = systems[i + 1];
+        const left = Math.max(upper.xs.x1, lower.xs.x1);
+        const right = Math.min(upper.xs.x2, lower.xs.x2);
+        if (right - left < 20 * spacing) return;
+        const columns = [0.30, 0.50, 0.70].map(fraction => Math.round(left + (right - left) * fraction));
+        const top = Math.ceil(Math.max(...columns.map(x => getSystemTopBottomAtX(upper, x).bottom)));
+        const bottom = Math.floor(Math.min(...columns.map(x => getSystemTopBottomAtX(lower, x).top)));
+        const step = Math.max(1, Math.round(2 * spacing));
+
+        for (let y = top + step; y <= bottom - step; y += step) {
+            if (recovered.some(staff => Math.abs(getStaffSystemCenter$$module$synpdf(staff.system) - y) <= 3 * spacing)) continue;
+            const seeds = columns.map(x => ({ x, lines: detectStaffBundleAroundPoint(image.pixelData, image.stride, image.width, x, y, spacing) }))
+                .filter(seed => seed.lines && y >= seed.lines[0] && y <= seed.lines[4]);
+            const supported = seeds.find(seed => seeds.some(other => other !== seed && Math.abs(seed.lines[2] - other.lines[2]) <= spacing));
+            if (!supported) continue;
+            const fitted = findClickedStaffGeometry(image, supported.x, supported.lines[2], upper);
+            if (!fitted || fitted.xs.x2 - fitted.xs.x1 < (right - left) / 2) continue;
+            const ends = [getSystemTopBottomAtX(fitted, fitted.xs.x1), getSystemTopBottomAtX(fitted, fitted.xs.x2)];
+            if (ends.some(end => end.top <= top || end.bottom >= bottom)) continue;
+            recovered.push({ index: i + 1, system: fitted });
+        }
+    });
+
+    for (const { index, system } of recovered.reverse()) {
+        systems.splice(index, 0, system);
+        pageData.bxs.splice(index, 0, [system.xs.x1, system.xs.x2]);
+        pageData.quarterSources?.splice(index, 0, 'gap_scan');
+    }
 }
 
 function staffEditNeighborBars(metrics, pageNumber, index, direction) {

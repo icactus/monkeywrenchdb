@@ -149,6 +149,48 @@ test('multi-band discovery reads pixels once per scan and refreshes them for the
     assert.equal(analyses[7].rgbSums[0], 6);
 });
 
+function gapFixture(missingStaffIsPrinted) {
+    const width = 800, height = 535;
+    const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
+    const staff = (top, left) => ({ cs: [0, 8, 16, 24, 32].map(offset => offset + top), xs: { x1: left, x2: 740 } });
+    const systems = [staff(30, 45), staff(75, 45), staff(155, 45), staff(235, 45), staff(395, 45), staff(475, 45)];
+    const missed = staff(315, 165);
+    for (const { cs, xs } of missingStaffIsPrinted ? [...systems, missed] : systems) {
+        for (const y of cs) {
+            for (let x = xs.x1; x <= xs.x2; x++) pixelData.set([0, 0, 0, 255], (y * width + x) * 4);
+        }
+    }
+    const page = { cxs: systems, bxs: systems.map(({xs}) => [xs.x1, xs.x2]), quarterSources: systems.map(() => 'last_quarter') };
+    return { page, missed, image: { pixelData, stride: 4 * width, width } };
+}
+
+test('gap recovery inserts a printed indented staff, keeps a close divisi pair, and skips a blank gap', () => {
+    const { context } = scanner(800);
+    for (const name of ['getSystemEnvelopeLines', 'estimateSpatiumFromEnvelopeLines', 'getSystemTopBottomAtX',
+        'getSystemEstimatedSpatium', 'detectStaffBundleAroundPoint', 'findClickedStaffGeometry',
+        'applyRenderGeometryToSystem', 'recoverStavesInGaps']) {
+        const start = toolsSource.indexOf(`function ${name}(`);
+        assert(start >= 0, name);
+        vm.runInContext(toolsSource.slice(start, toolsSource.indexOf('\n}', start) + 2), context);
+    }
+    context.BarlineDetectV2 = require('../synpdf_182/editmode/barline-detect-v2.js');
+
+    const blank = gapFixture(false);
+    const original = plain(blank.page);
+    context.recoverStavesInGaps(blank.page, blank.image);
+    assert.deepEqual(blank.page, original);
+
+    const printed = gapFixture(true);
+    context.recoverStavesInGaps(printed.page, printed.image);
+    assert.equal(printed.page.cxs.length, original.cxs.length + 1);
+    assert.deepEqual(plain(printed.page.cxs.slice(0, 4)), original.cxs.slice(0, 4));
+    const added = plain(printed.page.cxs[4]);
+    assert.deepEqual(added.cs, printed.missed.cs);
+    assert.deepEqual(added.xs, printed.missed.xs);
+    assert.deepEqual(plain(printed.page.bxs[4]), [165, 740]);
+    assert.equal(printed.page.quarterSources[4], 'gap_scan');
+});
+
 function batchHarness(failPage) {
     let displayed = 3;
     const visited = [], detections = [], buttonStates = [], alerts = [];

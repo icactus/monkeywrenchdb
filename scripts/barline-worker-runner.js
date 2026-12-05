@@ -29,6 +29,8 @@ async function scanServerPage(width, height, grayHex) {
     if (typeof _hints !== 'undefined' && _hints.divisiSingles) page.divisiSingles = _hints.divisiSingles;
     page.bxs = page.cxs.map(system => [system.xs.x1, system.xs.x2]);
     var image = { pixelData: pixels, stride: width * 4, width };
+    // The queue only sends single-instrument parts to this adapter.
+    recoverStavesInGaps(page, image);
     var jobs = buildDivisiDetectionJobs(page.cxs, page.bxs, image, page.divisiSingles);
     page.cxs = jobs.map(job => job.system);
     page.bxs = [];
