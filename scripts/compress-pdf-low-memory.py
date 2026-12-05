@@ -33,6 +33,36 @@ def peak_memory_kb():
     return resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
 
 
+FATAL_RENDER_ERRORS = (
+    'failed to decode',
+    'failed to read jpx',
+    'openjpeg error',
+    'exceeds system limits',
+    'out of memory',
+    'cannot allocate',
+    'malloc',
+    'cannot draw image',
+)
+
+
+def render_gray_pixmap(page, matrix, page_number):
+    import fitz
+
+    fitz.TOOLS.reset_mupdf_warnings()
+    try:
+        pixmap = page.get_pixmap(matrix=matrix, colorspace=fitz.csGRAY, alpha=False)
+    except Exception as error:
+        if isinstance(error, MemoryError) or any(
+            token in str(error).lower() for token in ('malloc', 'memory', 'allocate')
+        ):
+            raise ValueError(f'Page {page_number} requires too much memory to render.') from error
+        raise
+    warnings = fitz.TOOLS.mupdf_warnings(reset=True)
+    if warnings and any(token in warnings.lower() for token in FATAL_RENDER_ERRORS):
+        raise ValueError(f'Page {page_number} contains an image that could not be decoded within the memory limit.')
+    return pixmap
+
+
 def compress(source, destination, width=2000, max_pages=500, max_height=16000):
     import fitz
     from PIL import Image
@@ -47,6 +77,8 @@ def compress(source, destination, width=2000, max_pages=500, max_height=16000):
     with source.open('rb') as stream:
         if b'%PDF-' not in stream.read(1024):
             raise ValueError('Source is not a PDF.')
+    fitz.TOOLS.mupdf_display_errors(False)
+    fitz.TOOLS.mupdf_display_warnings(False)
     started = time.perf_counter()
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = None
@@ -66,12 +98,12 @@ def compress(source, destination, width=2000, max_pages=500, max_height=16000):
                 target_height = math.ceil(width * bounds.height / bounds.width)
                 if target_height > max_height:
                     raise ValueError(f'Page {number + 1} is too tall; split or crop it before uploading.')
-                # A huge embedded scan can require far more memory to decode than
-                # the target-size page. Refuse it rather than exhaust the host.
-                if any(image[2] * image[3] > 50_000_000 for image in page.get_images(full=True)):
-                    raise ValueError(f'Page {number + 1} contains a scan larger than 50 megapixels.')
+                # MuPDF streams and subsamples large monochrome/grayscale/JPEG
+                # scans while rendering to target width, while RLIMIT_AS bounds
+                # peak memory. Check render errors so non-streaming codecs such
+                # as JPXDecode cannot fail into a blank page.
                 scale = width / bounds.width
-                pixmap = page.get_pixmap(matrix=fitz.Matrix(scale, scale), colorspace=fitz.csGRAY, alpha=False)
+                pixmap = render_gray_pixmap(page, fitz.Matrix(scale, scale), number + 1)
                 gray = Image.frombytes('L', [pixmap.width, pixmap.height], pixmap.samples)
                 del pixmap
                 if gray.width != width:
