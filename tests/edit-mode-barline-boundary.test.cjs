@@ -36,20 +36,24 @@ test('a detected end stroke and the saved system endpoint form one boundary, not
     assert(c.deMaten$$module$synpdf.every(box => box.w > 3));
 });
 
-function staffWithCourtesyTimeSignature({ closed = false, note = false } = {}) {
+function staffWithCourtesyTimeSignature({ closed = false, staggered = false, lastBar = 550, staffContinues = false } = {}) {
     const width = 640, height = 185;
     const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
     const xs = { x1: 40, x2: 580 };
     const cs = [70, 80, 90, 100, 110];
     const ink = (x, y) => pixelData.set([0, 0, 0, 255], (y * width + x) * 4);
-    for (const y of cs) for (let x = xs.x1; x <= xs.x2; x++) ink(x, y);
-    for (const x of closed ? [546, 550, 580] : [546, 550]) {
+    const edge = xs.x2 + (staffContinues ? 30 : 0);
+    for (const y of cs) for (let x = xs.x1; x <= edge; x++) ink(x, y);
+    const strokes = lastBar === 550 ? [546, 550] : [lastBar];
+    if (closed) strokes.push(580);
+    for (const x of strokes) {
         for (let y = cs[0]; y <= cs.at(-1); y++) ink(x, y);
     }
     for (let x = 562; x <= 570; x++) {
         for (let y = 73; y <= 84; y++) ink(x, y);
-        for (let y = 97; y <= 108; y++) ink(x, y);
-        if (note) for (let y = 53; y <= 79; y++) ink(x, y);
+        if (lastBar === 550) {
+            for (let y = 97; y <= 108; y++) ink(x + (staggered ? 9 : 0), y);
+        }
     }
     return { system: { xs, cs }, image: { pixelData, stride: width * 4, width } };
 }
@@ -63,10 +67,34 @@ test('the printed close before a courtesy time signature ends the last measure',
     assert.equal(system.xs.x2, 580);
     assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(system, [40, 210], [40, 580], image)), [40, 210, 546]);
     assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(system, [40, 210, 550], [40, -580], image)), [40, 210, 550, -580]);
-    for (const variant of [{ closed: true }, { note: true }]) {
-        const item = staffWithCourtesyTimeSignature(variant);
-        assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(item.system, [40, 210, 550], [40, 580], item.image)),
-            [40, 210, 550, 580]);
+    const closed = staffWithCourtesyTimeSignature({ closed: true });
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(closed.system, [40, 210, 550], [40, 580], closed.image)),
+        [40, 210, 550, 580]);
+});
+
+test('an open edge does not require a particular glyph after a nearby printed barline', () => {
+    const c = harness();
+    c.BarlineDetectV2 = require('../synpdf_182/editmode/barline-detect-v2.js');
+    const staggered = staffWithCourtesyTimeSignature({ staggered: true });
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(staggered.system, [40, 210, 550, 578], [40, 580], staggered.image)),
+        [40, 210, 550]);
+
+    const open = staffWithCourtesyTimeSignature({ lastBar: 510 });
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(open.system, [40, 510], [40, 580], open.image)), [40, 510]);
+    assert.equal(open.system.xs.x2, 580, 'Keep the physical edge available for manual split marking');
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(open.system, [-40, 510], [-40, -580], open.image)),
+        [-40, 510, -580]);
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(open.system, [40, 510], [40, 540], open.image)),
+        [40, 510, 540]);
+});
+
+test('a distant last detection or an early staff scan does not remove the final measure', () => {
+    const c = harness();
+    c.BarlineDetectV2 = require('../synpdf_182/editmode/barline-detect-v2.js');
+    for (const variant of [{ lastBar: 430 }, { lastBar: 510, staffContinues: true }]) {
+        const { system, image } = staffWithCourtesyTimeSignature(variant);
+        const bars = [40, variant.lastBar, 580];
+        assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(system, bars, [40, 580], image)), bars);
     }
 });
 

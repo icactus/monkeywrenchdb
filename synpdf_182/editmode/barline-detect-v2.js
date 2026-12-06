@@ -1478,7 +1478,22 @@ var BarlineDetectV2 = (function () {
             return best;
         }
 
-        return { spatium, crop, dark, strokeAt, strokeCoverage };
+        function hasStaffLinesAt(x) {
+            const spec = crop(Math.round(x));
+            const step = Math.min(4 / (spec.staffBot - spec.staffTop), 0.125);
+            let visible = 0;
+            for (let line = 0; line < 5; line++) {
+                for (let offset = -2; offset <= 2; offset++) {
+                    if (dark(spec, line + offset * step)) {
+                        visible++;
+                        break;
+                    }
+                }
+            }
+            return visible >= 4;
+        }
+
+        return { spatium, crop, dark, strokeAt, strokeCoverage, hasStaffLinesAt };
     }
 
     function hasCourtesyTimeSignature(ink, left, right) {
@@ -1502,17 +1517,29 @@ var BarlineDetectV2 = (function () {
             outside <= 0.4 * spacing && joined <= 0.45 * spacing && right - last <= 2 * spacing;
     }
 
-    function findCourtesyBarline(system, barlines, pixelData, stride, imageWidth) {
+    function findOpenStaffEndBoundary(system, barlines, pixelData, stride, imageWidth) {
         const right = Math.round(system.xs.x2);
-        const last = barlines.reduce((best, x) => x < right && x > best ? x : best, system.xs.x1);
         const ink = staffEndInk(system, pixelData, stride, imageWidth);
         if (!ink || ink.strokeAt(right, 0.75) !== null) return null;
+        const last = barlines.reduce((best, x) => x < right && x > best ? x : best, system.xs.x1);
+        const spacing = ink.spatium;
         const gap = right - last;
-        if (last > system.xs.x1 && gap >= 1.4 * ink.spatium && gap <= 6 * ink.spatium &&
+        if (last > system.xs.x1 && gap >= 1.4 * spacing && gap <= 6 * spacing &&
             ink.strokeAt(last) !== null && hasCourtesyTimeSignature(ink, last, right)) return last;
 
+        // Limit the search to a short tail. A missed barline or a truncated
+        // staff scan could otherwise drop a complete measure.
+        if (ink.hasStaffLinesAt(right - 0.35 * spacing) && !ink.hasStaffLinesAt(right + 0.6 * spacing)) {
+            const printed = barlines.reduce((best, x) => {
+                const remaining = right - x;
+                return x > best && remaining >= 0.75 * spacing && remaining <= 8 * spacing &&
+                    ink.strokeAt(x) !== null ? x : best;
+            }, system.xs.x1);
+            if (printed > system.xs.x1) return printed;
+        }
+
         // An open right edge can suppress nearby proposals. Only recover a
-        // fresh boundary here when two distinct printed strokes support it.
+        // fresh boundary here when two distinct printed strokes and a time signature support it.
         const strokes = [];
         const start = Math.ceil(Math.max(system.xs.x1, last - 0.75 * ink.spatium, right - 6 * ink.spatium));
         const end = Math.floor(right - 1.4 * ink.spatium);
@@ -3693,7 +3720,7 @@ var BarlineDetectV2 = (function () {
         traceStaffLines: traceStaffLines,
         buildRenderGeometry: buildRenderGeometry,
         buildPianoGrandStaffGeometry: buildPianoGrandStaffGeometry,
-        findCourtesyBarline: findCourtesyBarline,
+        findOpenStaffEndBoundary: findOpenStaffEndBoundary,
         parseSubStaves: parseSubStaves,
         getSpatiumForY: getSpatiumForY,
         getDominantSpatium: getDominantSpatium,
