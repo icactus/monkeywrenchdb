@@ -1384,14 +1384,16 @@ function runPageGeometryOnly(options) {
     return true;
 }
 
-function fitPageSystemsWithStandardGeometry(pageData, pageImageData) {
+function fitPageSystemsWithStandardGeometry(pageData, pageImageData, preserveRightEdge) {
     let pixelData = pageImageData.pixelData;
     let stride = pageImageData.stride;
     let width = pageImageData.width;
 
     const fittedSystems = JSON.parse(JSON.stringify(pageData.cxs));
     fittedSystems.forEach(function (system, index) {
+        const printedRightEdge = system.xs?.x2;
         applyExistingBoundaryXs(system, pageData.bxs && pageData.bxs[index]);
+        if (preserveRightEdge && Number.isFinite(printedRightEdge)) system.xs.x2 = Math.max(system.xs.x2, printedRightEdge);
     });
 
     const systemRenderGeometry = fittedSystems.map(function (system) {
@@ -1420,7 +1422,7 @@ function fitPageSystemsWithStandardGeometry(pageData, pageImageData) {
         }
         if (!systemRenderGeometry[index]) return system;
         return applyRenderGeometryToSystem(system, systemRenderGeometry[index], {
-            fixedXs: getSystemBoundaryXs(system, pageData.bxs && pageData.bxs[index])
+            fixedXs: preserveRightEdge ? system.xs : getSystemBoundaryXs(system, pageData.bxs && pageData.bxs[index])
         });
     });
 
@@ -1624,13 +1626,20 @@ function setSingleStaffMode(isEnabled) {
     }
 }
 
-function normalizeDetectedSystemBarlines(system, detectedBarlines, existingBarlines) {
+function normalizeDetectedSystemBarlines(system, detectedBarlines, existingBarlines, image) {
     const currentBarlines = Array.isArray(existingBarlines) ? existingBarlines.slice() : [];
     const leftBoundary = currentBarlines.length > 0 ? currentBarlines[0] : system.xs.x1;
     const rightBoundary = currentBarlines.length > 0 ? currentBarlines[currentBarlines.length - 1] : system.xs.x2;
     const leftAbs = Math.abs(leftBoundary);
-    const rightAbs = Math.abs(rightBoundary);
+    let rightAbs = Math.abs(rightBoundary);
     if (!Number.isFinite(leftAbs) || !Number.isFinite(rightAbs) || rightAbs <= leftAbs) return currentBarlines;
+    // Only replace a freshly inferred right edge. Signed continuations and
+    // previously shortened musical boundaries already encode a user decision.
+    if (image && rightBoundary === system.xs.x2 && Array.isArray(detectedBarlines) &&
+        typeof BarlineDetectV2.findCourtesyBarline === 'function') {
+        const printedEnd = BarlineDetectV2.findCourtesyBarline(system, detectedBarlines, image.pixelData, image.stride, image.width);
+        if (printedEnd > leftAbs && printedEnd < rightAbs) rightAbs = printedEnd;
+    }
     const staves = system.autoDivisi?.staves?.length ? system.autoDivisi.staves : [system];
     const gaps = [];
     staves.forEach(function (staff) {
@@ -5596,7 +5605,7 @@ async function insertClickedStaff(metrics, pageNumber, system, image) {
             await prepareBarlineDetectionModel();
             const detected = await BarlineDetectV2.findBarLinesV2(system, image.stride, image.pixelData, image.width,
                 { classifierMode: 'cnn_only', cnnThreshold: 0.394, allowV1Fallback: false, diagnostics });
-            bars = normalizeDetectedSystemBarlines(system, detected);
+            bars = normalizeDetectedSystemBarlines(system, detected, undefined, image);
         } else {
             bars = detectMergedSystemBarlines(image, system, getSystemEstimatedSpatium(system));
         }
@@ -6335,11 +6344,12 @@ $(document).ready(function () {
             }
             pageData.bxs = v2Barlines.map(function (detectedBarlines, index) {
                 delete pageData.cxs[index].restSplitXs;
-                return normalizeDetectedSystemBarlines(pageData.cxs[index], detectedBarlines, detectionJobs[index].bxs);
+                const imageForEnding = runMode === 'cnn_only' && !detectionJobs[index].legacyBarlines ? pageImageData : undefined;
+                return normalizeDetectedSystemBarlines(pageData.cxs[index], detectedBarlines, detectionJobs[index].bxs, imageForEnding);
             });
             if (runMode === 'cnn_only') {
                 // Refit after detection, just like the staff geometry button.
-                pageData = fitPageSystemsWithStandardGeometry(pageData, pageImageData);
+                pageData = fitPageSystemsWithStandardGeometry(pageData, pageImageData, true);
                 removeDuplicateFittedStaves(pageData, systemsForDetection, systemDiagnostics);
             }
             deMetriek$$module$synpdf[pagenum] = pageData;

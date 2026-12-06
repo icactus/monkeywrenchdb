@@ -36,6 +36,40 @@ test('a detected end stroke and the saved system endpoint form one boundary, not
     assert(c.deMaten$$module$synpdf.every(box => box.w > 3));
 });
 
+function staffWithCourtesyTimeSignature({ closed = false, note = false } = {}) {
+    const width = 640, height = 185;
+    const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
+    const xs = { x1: 40, x2: 580 };
+    const cs = [70, 80, 90, 100, 110];
+    const ink = (x, y) => pixelData.set([0, 0, 0, 255], (y * width + x) * 4);
+    for (const y of cs) for (let x = xs.x1; x <= xs.x2; x++) ink(x, y);
+    for (const x of closed ? [546, 550, 580] : [546, 550]) {
+        for (let y = cs[0]; y <= cs.at(-1); y++) ink(x, y);
+    }
+    for (let x = 562; x <= 570; x++) {
+        for (let y = 73; y <= 84; y++) ink(x, y);
+        for (let y = 97; y <= 108; y++) ink(x, y);
+        if (note) for (let y = 53; y <= 79; y++) ink(x, y);
+    }
+    return { system: { xs, cs }, image: { pixelData, stride: width * 4, width } };
+}
+
+test('the printed close before a courtesy time signature ends the last measure', () => {
+    const c = harness();
+    c.BarlineDetectV2 = require('../synpdf_182/editmode/barline-detect-v2.js');
+    const { system, image } = staffWithCourtesyTimeSignature();
+    const bars = c.normalizeDetectedSystemBarlines(system, [40, 210, 550], [40, 580], image);
+    assert.deepEqual(plain(bars), [40, 210, 550]);
+    assert.equal(system.xs.x2, 580);
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(system, [40, 210], [40, 580], image)), [40, 210, 546]);
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(system, [40, 210, 550], [40, -580], image)), [40, 210, 550, -580]);
+    for (const variant of [{ closed: true }, { note: true }]) {
+        const item = staffWithCourtesyTimeSignature(variant);
+        assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(item.system, [40, 210, 550], [40, 580], item.image)),
+            [40, 210, 550, 580]);
+    }
+});
+
 test('fresh CNN preparation retains the measured staff edge when the legacy barline scan stops early', () => {
     const c = harness(), system = {cs: [844,860,877,893,910], xs: {x1: 93,x2: 1907}};
     c.opt$$module$synpdf = {onestf: 0,seln: 0};
