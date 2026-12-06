@@ -1636,8 +1636,8 @@ function normalizeDetectedSystemBarlines(system, detectedBarlines, existingBarli
     // Only replace a freshly inferred right edge. Signed continuations and
     // previously shortened musical boundaries already encode a user decision.
     if (image && rightBoundary === system.xs.x2 && Array.isArray(detectedBarlines) &&
-        typeof BarlineDetectV2.findCourtesyBarline === 'function') {
-        const printedEnd = BarlineDetectV2.findCourtesyBarline(system, detectedBarlines, image.pixelData, image.stride, image.width);
+        typeof BarlineDetectV2.findOpenStaffEndBoundary === 'function') {
+        const printedEnd = BarlineDetectV2.findOpenStaffEndBoundary(system, detectedBarlines, image.pixelData, image.stride, image.width);
         if (printedEnd > leftAbs && printedEnd < rightAbs) rightAbs = printedEnd;
     }
     const staves = system.autoDivisi?.staves?.length ? system.autoDivisi.staves : [system];
