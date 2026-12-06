@@ -1436,6 +1436,102 @@ var BarlineDetectV2 = (function () {
      * - ROBUST BASELINE: Whiteness baseline uses median of top-N candidates
      *   instead of single max, more resistant to outliers
      */
+    function staffEndInk(system, pixelData, stride, imageWidth) {
+        if (system.autoDivisi || system.trainingDivisi) return null;
+        const fit = buildRenderGeometry(system, pixelData, stride, imageWidth);
+        if (!fit || fit.left.lines.length !== 5 || fit.right.lines.length !== 5) return null;
+        const spatium = (fit.right.lines[4] - fit.right.lines[0]) / 4;
+        if (!(spatium > 0)) return null;
+
+        function crop(x) {
+            const fraction = Math.max(0, Math.min(1, (x - fit.left.x) / (fit.right.x - fit.left.x || 1)));
+            const y = index => fit.left.lines[index] + fraction * (fit.right.lines[index] - fit.left.lines[index]);
+            return { xCol: x, staffTop: Math.round(y(0)), staffBot: Math.round(y(4)), spatium };
+        }
+
+        function dark(spec, level) {
+            const y = Math.round(spec.staffTop + level * (spec.staffBot - spec.staffTop) / 4);
+            const offset = y * stride + spec.xCol * 4;
+            return spec.xCol >= 0 && spec.xCol < imageWidth && y >= 0 && offset + 2 < pixelData.length &&
+                pixelData[offset] + pixelData[offset + 1] + pixelData[offset + 2] < 510;
+        }
+
+        function strokeCoverage(col) {
+            const spec = crop(col);
+            let covered = 0;
+            for (let row = 1; row <= 16; row++) covered += dark(spec, 4 * row / 17) ? 1 : 0;
+            return covered / 16;
+        }
+
+        function strokeAt(x, minimumCoverage = 0.875) {
+            const radius = Math.max(1, Math.round(0.45 * spatium));
+            let best = null;
+            let bestCoverage = 0;
+            for (let col = Math.round(x) - radius; col <= Math.round(x) + radius; col++) {
+                const covered = strokeCoverage(col);
+                if (covered >= minimumCoverage && (covered > bestCoverage ||
+                    (covered === bestCoverage && Math.abs(col - x) < Math.abs(best - x)))) {
+                    best = col;
+                    bestCoverage = covered;
+                }
+            }
+            return best;
+        }
+
+        return { spatium, crop, dark, strokeAt, strokeCoverage };
+    }
+
+    function hasCourtesyTimeSignature(ink, left, right) {
+        const spacing = ink.spatium;
+        const upper = [0.26, 0.5, 0.74, 1.26, 1.5, 1.74];
+        const lower = [2.26, 2.5, 2.74, 3.26, 3.5, 3.74];
+        let first = null, last = null, stacked = 0, outside = 0, joined = 0;
+        for (let col = Math.ceil(left + 0.72 * spacing); col <= right; col++) {
+            const spec = ink.crop(col);
+            const top = upper.filter(level => ink.dark(spec, level)).length >= 2;
+            const bottom = lower.filter(level => ink.dark(spec, level)).length >= 2;
+            if (top || bottom) {
+                if (first === null) first = col;
+                last = col;
+            }
+            if (top && bottom) stacked++;
+            if (ink.dark(spec, -0.60) || ink.dark(spec, 4.60)) outside++;
+            if (ink.dark(spec, 1.78) && ink.dark(spec, 2.22)) joined++;
+        }
+        return first !== null && last - first <= 2.5 * spacing && stacked >= 0.45 * spacing &&
+            outside <= 0.4 * spacing && joined <= 0.45 * spacing && right - last <= 2 * spacing;
+    }
+
+    function findCourtesyBarline(system, barlines, pixelData, stride, imageWidth) {
+        const right = Math.round(system.xs.x2);
+        const last = barlines.reduce((best, x) => x < right && x > best ? x : best, system.xs.x1);
+        const ink = staffEndInk(system, pixelData, stride, imageWidth);
+        if (!ink || ink.strokeAt(right, 0.75) !== null) return null;
+        const gap = right - last;
+        if (last > system.xs.x1 && gap >= 1.4 * ink.spatium && gap <= 6 * ink.spatium &&
+            ink.strokeAt(last) !== null && hasCourtesyTimeSignature(ink, last, right)) return last;
+
+        // An open right edge can suppress nearby proposals. Only recover a
+        // fresh boundary here when two distinct printed strokes support it.
+        const strokes = [];
+        const start = Math.ceil(Math.max(system.xs.x1, last - 0.75 * ink.spatium, right - 6 * ink.spatium));
+        const end = Math.floor(right - 1.4 * ink.spatium);
+        for (let x = start; x <= end; x++) {
+            if (ink.strokeCoverage(x) < 0.875) continue;
+            const previous = strokes.at(-1);
+            if (previous && x === previous[1] + 1) previous[1] = x;
+            else strokes.push([x, x]);
+        }
+        for (let i = strokes.length - 1; i > 0; i--) {
+            const [x1, x2] = strokes[i];
+            const [prior, priorEnd] = strokes[i - 1];
+            if (x1 - priorEnd > 0.7 * ink.spatium || !hasCourtesyTimeSignature(ink, (x1 + x2) / 2, right)) continue;
+            return last >= prior - 0.3 * ink.spatium && last <= x2 + 0.3 * ink.spatium
+                ? last : Math.round((prior + priorEnd) / 2);
+        }
+        return null;
+    }
+
     function prepareCnnCandidatesForSystem(system, stride, pixelData, imageWidth, opts) {
         opts = opts || {};
         var perfStats = opts.perfStats || null;
@@ -3597,6 +3693,7 @@ var BarlineDetectV2 = (function () {
         traceStaffLines: traceStaffLines,
         buildRenderGeometry: buildRenderGeometry,
         buildPianoGrandStaffGeometry: buildPianoGrandStaffGeometry,
+        findCourtesyBarline: findCourtesyBarline,
         parseSubStaves: parseSubStaves,
         getSpatiumForY: getSpatiumForY,
         getDominantSpatium: getDominantSpatium,

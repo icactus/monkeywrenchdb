@@ -40,12 +40,12 @@ async function scanServerPage(width, height, grayHex) {
         var detected = job.legacyBarlines || await BarlineDetectV2.findBarLinesV2(
             job.system, width * 4, pixels, width,
             { allowV1Fallback: false, classifierMode: 'cnn_only', cnnThreshold: .394 });
-        page.bxs.push(normalizeDetectedSystemBarlines(job.system, detected, job.bxs));
+        page.bxs.push(normalizeDetectedSystemBarlines(job.system, detected, job.bxs, job.legacyBarlines ? undefined : image));
     }
     for (var index = 0; index < page.cxs.length; index++) {
         _progress(index, page.cxs.length, 'geometry');
         page.cxs[index] = fitPageSystemsWithStandardGeometry(
-            { cxs: [page.cxs[index]], bxs: [page.bxs[index]] }, image).cxs[0];
+            { cxs: [page.cxs[index]], bxs: [page.bxs[index]] }, image, true).cxs[0];
     }
     _progress(page.cxs.length, page.cxs.length, 'geometry');
     removeDuplicateFittedStaves(page, jobs.map(job => job.system));
