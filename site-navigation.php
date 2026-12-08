@@ -201,7 +201,7 @@ if ($navigationIsAdmin && !$standaloneNavigation) {
                     }
                     var script = document.createElement('script');
                     script.id = 'admin-live-edit-script';
-                    script.src = 'admin-live-edit.js?v=8-' + new Date().getTime();
+                    script.src = 'admin-live-edit.js?v=9-' + new Date().getTime();
                     document.body.appendChild(script);
                 }
             </script>

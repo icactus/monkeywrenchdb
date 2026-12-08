@@ -18,6 +18,7 @@
     let markSignature = '';
     let markMetrics = null;
     let repeatTokens = [];
+    const pendingCorrections = new WeakMap();
 
     // Create UI elements
     const saveBtn = document.createElement("button");
@@ -38,6 +39,7 @@
     controlsHelp.innerHTML = '<strong>Live edit controls</strong>' +
         '<ul style="margin: 8px 0; padding-left: 18px;">' +
         '<li><b>Q</b>: click to add or remove barlines.</li>' +
+        '<li><b>E</b>: add or remove an interior barline and queue the correction for single-staff CNN training on save.</li>' +
         '<li><b>S</b>: click between barlines to split a measure.</li>' +
         '<li><b>W</b>: click two corners to draw a system.</li>' +
         '<li><b>Shift + W</b>: draw exact system boundaries.</li>' +
@@ -55,6 +57,7 @@
 
     // Save Logic
     saveBtn.addEventListener("click", function () {
+        if (saveBtn.disabled) return;
         if (!confirm("Are you sure you want to save these changes to the live database?")) return;
         saveToDatabase();
     });
@@ -69,6 +72,9 @@
 
         if (key === "q") {
             setLiveEditMode("barline");
+        } else if (key === "e" && !e.repeat) {
+            e.preventDefault?.();
+            setLiveEditMode("correction");
         } else if (key === "s") {
             setLiveEditMode("split");
         } else if (key === "w") {
@@ -90,7 +96,8 @@
                 : "EDIT MODE: SYSTEMS (W)";
             return;
         }
-        indicator.textContent = "EDIT MODE: BARLINES (Q)";
+        indicator.textContent = liveEditMode === "correction"
+            ? "EDIT MODE: CNN CORRECTIONS (E)" : "EDIT MODE: BARLINES (Q)";
     }
 
     function resetModeState() {
@@ -174,8 +181,8 @@
             } catch (error) { alert(error.message); return; }
         }
 
-        if (liveEditMode === "barline" && event.altKey) {
-            handleWrappedMeasureMark(event);
+        if (event.altKey && (liveEditMode === "barline" || liveEditMode === "correction")) {
+            if (liveEditMode === "barline") handleWrappedMeasureMark(event);
         } else if (liveEditMode === "system") {
             handleSystem(event);
         } else if (liveEditMode === "split" || event.shiftKey) {
@@ -204,7 +211,9 @@
     }, true);
 
     function partIdentity() {
-        return window.MW?.player?.metricArrId || window.currentMetricArrGlobal || window.currentRecordingFullData?.metric_arr_id || '';
+        return window.MW?.player?.metricArrId || window.currentMetricArrGlobal ||
+            window.currentRecordingFullData?.metric_arr_id ||
+            (window.location?.search && new URLSearchParams(window.location.search).get('metricArrId')) || '';
     }
 
     function jumpInfo(metrics) {
@@ -233,9 +242,13 @@
         if (!barlinePress) return;
         barlinePress = null;
         event.preventDefault(); event.stopImmediatePropagation(); event.stopPropagation();
-        if (!liveEditActive || liveEditMode !== 'barline' || press.metrics !== window.deMetriek$$module$synpdf || press.part !== partIdentity()) return;
-        if (Date.now() - press.started > 500) addRepeatMark(press.ctx);
-        else handleBarline(press.event);
+        if (!liveEditActive || press.metrics !== window.deMetriek$$module$synpdf || press.part !== partIdentity()) return;
+        if (liveEditMode === 'correction') {
+            handleBarline(press.event, true);
+        } else if (liveEditMode === 'barline') {
+            if (Date.now() - press.started > 500) addRepeatMark(press.ctx);
+            else handleBarline(press.event);
+        }
     }
 
     function addRepeatMark(ctx) {
@@ -410,7 +423,7 @@
         return applied;
     }
 
-    function handleBarline(event) {
+    function handleBarline(event, logForCnn = false) {
         const ctx = getEventContext(event);
         if (!ctx) return;
         const { x, y, pageIdx } = ctx;
@@ -439,30 +452,34 @@
 
             // Expand hit area slightly
             if (y >= bounds.top - 10 && y <= bounds.bottom + 10) {
-                let bxs_group = pageData.bxs[j]; // array of x-coords
-                let isValueRemoved = false;
-
-                // Check for removal (threshold 5px)
-                for (let i = 0; i < bxs_group.length; i++) {
-                    if (Math.abs(x - Math.abs(bxs_group[i])) <= 5) {
-                        const [removed] = bxs_group.splice(i, 1);
-                        if (Array.isArray(system.restSplitXs)) {
-                            system.restSplitXs = system.restSplitXs.filter(split => split !== Math.abs(removed));
-                        }
-                        isValueRemoved = true;
-                        break;
-                    }
-                }
-
-                // If not removed, add new
-                if (!isValueRemoved) {
+                const bxs_group = pageData.bxs[j];
+                const removedIndex = bxs_group.findIndex(bar => Math.abs(x - Math.abs(bar)) <= 5);
+                const removed = removedIndex >= 0;
+                const correctionX = removed ? Math.abs(bxs_group[removedIndex]) : x;
+                const interior = correctionX > Math.abs(bxs_group[0]) && correctionX < Math.abs(bxs_group.at(-1));
+                const restSplit = system.restSplitXs?.includes(correctionX);
+                if (removed) {
+                    bxs_group.splice(removedIndex, 1);
+                    if (restSplit) system.restSplitXs = system.restSplitXs.filter(split => split !== correctionX);
+                } else {
                     bxs_group.push(x);
                     bxs_group.sort((a, b) => Math.abs(a) - Math.abs(b));
                 }
 
                 updateSystemBarlineBounds(system, bxs_group);
-                console.log("Barline update:", isValueRemoved ? "Removed" : "Added", x);
-                refreshPlayer();
+                if (refreshPlayer() && logForCnn && interior && !restSplit && !system.autoDivisi && !system.trainingDivisi) {
+                    const staff = getSystemHitBounds(system, correctionX);
+                    // Keep the event in the storage width even if the viewer is zoomed.
+                    const scale = 1000 / metricArr[0];
+                    const part = partIdentity();
+                    let pending = pendingCorrections.get(metricArr);
+                    if (pending?.part !== part) {
+                        pending = { part, events: [] };
+                        pendingCorrections.set(metricArr, pending);
+                    }
+                    pending.events.push({ page: pageIdx, x: Math.round(correctionX * scale * 10) / 10,
+                        y: Math.round((staff.top + staff.bottom) / 2 * scale * 10) / 10, label: removed ? 0 : 1 });
+                }
                 return;
             }
         }
@@ -728,17 +745,7 @@
             } catch (error) { alert(error.message); return; }
         }
 
-        // Get ID from Globals or URL
-        let metricArrId = null;
-        if (window.currentRecordingFullData && window.currentRecordingFullData.metric_arr_id) {
-            metricArrId = window.currentRecordingFullData.metric_arr_id;
-        } else if (window.currentMetricArrGlobal) {
-            metricArrId = window.currentMetricArrGlobal;
-        } else {
-            const urlParams = new URLSearchParams(window.location.search);
-            metricArrId = urlParams.get('metricArrId');
-        }
-
+        const metricArrId = partIdentity();
         if (!metricArrId) {
             alert("Could not identify Metric Array ID (Global or URL). Cannot save.");
             return;
@@ -749,6 +756,10 @@
         formData.append('action', 'update_metric_arr');
         formData.append('metric_arr_id', metricArrId);
         formData.append('metric_arr_data', JSON.stringify(dataToSave));
+        const pending = pendingCorrections.get(metricArr);
+        const corrections = pending?.part === metricArrId ? pending.events : null;
+        const correctionCount = corrections?.length || 0;
+        if (correctionCount) formData.append('cnn_corrections', JSON.stringify(corrections));
 
         // Disable button during save
         saveBtn.textContent = "Saving...";
@@ -773,9 +784,11 @@
             })
             .then(data => {
                 if (data.success) {
-                    // The viewer loads saved edits using a fresh metric URL.
-                    alert("Saved successfully!");
-                    // Optional: Update lastSynced locally or UI feedback
+                    corrections?.splice(0, correctionCount);
+                    const queued = data.cnn_corrections_saved;
+                    alert(queued
+                        ? `Saved changes and queued ${queued} barline correction${queued === 1 ? '' : 's'} for CNN training.`
+                        : (data.cnn_corrections_message || "Saved successfully!"));
                 } else {
                     alert("Error saving: " + data.message);
                 }

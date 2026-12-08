@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Import published, reviewed single-staff parts into the local barline corpus."""
+"""Import reviewed single-staff parts and explicit Live Edit hard cases."""
 
 import argparse
 import fcntl
@@ -87,11 +87,11 @@ def import_parts(library, patch_dir, metric_ids, timeout, threshold):
         fcntl.flock(lock, fcntl.LOCK_EX)
         catalog = library.snapshot('catalog')
         entries = [(piece['piece_id'], part) for piece in catalog['pieces'] for part in piece['parts']
-                   if part.get('cnn_training') and not part.get('is_score')]
+                   if (part.get('cnn_training') or part.get('cnn_corrections')) and not part.get('is_score')]
         eligible = {part['metric_arr_id'] for _, part in entries}
         if metric_ids - eligible:
             missing = ', '.join(str(value) for value in sorted(metric_ids - eligible))
-            raise ValueError(f'No reviewed CNN training submission for metric ID(s) {missing}')
+            raise ValueError(f'No reviewed part or Live Edit CNN corrections for metric ID(s) {missing}')
 
         pieces = {}
         seen = set()
@@ -105,7 +105,8 @@ def import_parts(library, patch_dir, metric_ids, timeout, threshold):
             detail = next(item for item in pieces[piece_id]['parts'] if item['metric_arr_id'] == metric_id)
             metric_url = detail['metric_url']
             metric_hash = asset_digest(metric_url, 'metrics')
-            info = part['cnn_training']
+            reviewed = part.get('cnn_training')
+            info = reviewed or part['cnn_corrections']
             pdf_hash, filename = info['pdf_sha256'], info['pdf_file']
             if not re.fullmatch(r'[0-9a-f]{64}', pdf_hash) or not re.fullmatch(r'\d+-\d+(?:-[a-z0-9_]+)?\.pdf', filename):
                 raise ValueError(f'Invalid published PDF reference for metric {metric_id}')
@@ -122,8 +123,9 @@ def import_parts(library, patch_dir, metric_ids, timeout, threshold):
             report = cache / f'{source}-report.json'
             if not metric_path.is_file() or sha256(metric_path) != metric_hash:
                 data = library.metric_asset(metric_url, 'metrics')
-                if json.loads(data)[1].get('cnnTraining', {}).get('pdfSha256') != pdf_hash:
-                    raise ValueError(f'Reviewed annotations and PDF disagree for {source}; retry with the latest catalog')
+                annotation_key = 'cnnTraining' if reviewed else 'cnnCorrections'
+                if json.loads(data)[1].get(annotation_key, {}).get('pdfSha256') != pdf_hash:
+                    raise ValueError(f'CNN annotations and PDF disagree for {source}; retry with the latest catalog')
                 temporary = metric_path.with_suffix('.tmp')
                 temporary.write_bytes(data)
                 temporary.replace(metric_path)
@@ -146,7 +148,7 @@ def import_parts(library, patch_dir, metric_ids, timeout, threshold):
                     report_tmp.write_text(json.dumps(result, indent=2) + '\n')
                     staged_shard.replace(shard)
                     report_tmp.replace(report)
-                    print(f'{source}: {result["runner"]["patchCount"]} reviewed patches', flush=True)
+                    print(f'{source}: {result["runner"]["patchCount"]} training patches', flush=True)
             keep.add(shard)
 
         # A full catalog sync also retires copies whose annotations now match
@@ -159,7 +161,7 @@ def import_parts(library, patch_dir, metric_ids, timeout, threshold):
                 archive.mkdir(exist_ok=True)
                 retired.replace(archive / retired.name)
                 print(f'ARCHIVE {retired.name}: no longer an active training source', flush=True)
-        print(f'{len(keep)} reviewed library parts available for training', flush=True)
+        print(f'{len(keep)} library sources available for CNN training', flush=True)
 
 
 def main():

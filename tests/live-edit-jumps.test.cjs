@@ -110,6 +110,42 @@ test('short clicks edit barlines on release while drags, scrolls and part switch
     h.down(2,400,120);h.context.currentMetricArrGlobal=838;h.up(2,400,120,600);assert.deepEqual(copy(h.metrics),after);
 });
 
+test('E saves explicit additions and removals while Q edits and rest splits stay out of the log', async () => {
+    const h = setup(1.5);
+    h.metrics[2].cxs[0].restSplitXs = [600];
+    h.key('e');
+    h.press(2, 402, 120, 50);
+    h.press(2, 500, 120, 50);
+    h.press(2, 600, 120, 50);
+    h.key('q');
+    h.press(2, 700, 120, 50);
+    await h.save();
+    assert.deepEqual(JSON.parse(h.requests[0].fields.cnn_corrections), [
+        { page: 2, x: 400, y: 120, label: 0 },
+        { page: 2, x: 500, y: 120, label: 1 }
+    ]);
+    assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[2].bxs[0], [0, 200, 500, 700, 800, 1000]);
+    await h.save();
+    assert.equal(h.requests[1].fields.cnn_corrections, undefined);
+});
+
+test('E retains corrections for a failed save and keeps them tied to the edited part', async () => {
+    const h = setup();
+    h.key('e');
+    h.press(2, 400, 120, 50);
+    const save = h.context.fetch;
+    h.context.fetch = async () => ({ ok: false, status: 500, text: async () => '{"message":"Failed to publish"}' });
+    await h.save();
+    assert.match(h.alerts[0], /Failed to publish/);
+    h.context.fetch = save;
+    h.context.currentMetricArrGlobal = 838;
+    await h.save();
+    assert.equal(h.requests[0].fields.cnn_corrections, undefined);
+    h.context.currentMetricArrGlobal = 837;
+    await h.save();
+    assert.equal(JSON.parse(h.requests[1].fields.cnn_corrections)[0].x, 400);
+});
+
 test('corrupted old marks do not block adding and saving new jumps in live mode',async()=>{
     const h=setup();
     h.metrics[1].partJumps={version:.9,jumps:[{jmp:6.3,dst:1.8}]};

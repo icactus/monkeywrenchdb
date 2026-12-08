@@ -118,6 +118,26 @@ try {
     $corrected = mwLibraryReadSnapshot(mwLibraryManifest(['pieceId' => 1])['url'], $fixture);
     $metric = json_decode(file_get_contents($fixture . '/' . $corrected['parts'][0]['metric_url']), true);
     checkLibrary($metric[1]['x'] === 3, 'Readers receive the newly saved measure data.');
+    mkdir($fixture . '/pdfs');
+    file_put_contents($fixture . '/pdfs/1-2.pdf', 'legacy part PDF');
+    $events = [['page' => 1, 'x' => 250.2, 'y' => 102.1, 'label' => 1]];
+    $liveSave = ['metric_arr_id' => 42, 'metric_arr_data' => '[1500,{"x":6}]'];
+    $eSave = $liveSave + ['cnn_corrections' => json_encode($events)];
+    [$status, , $body] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $eSave);
+    checkLibrary($status === 200 && json_decode($body, true)['cnn_corrections_saved'] === 1, 'E saves the correction with the metric update.');
+    [$status, , ] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $eSave);
+    checkLibrary($status === 200, 'An E save can be retried.');
+    [$status, , ] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $liveSave);
+    $corrected = mwLibraryReadSnapshot(mwLibraryManifest(['pieceId' => 1])['url'], $fixture);
+    $metric = json_decode(file_get_contents($fixture . '/' . $corrected['parts'][0]['metric_url']), true);
+    $catalog = mwLibraryReadSnapshot(mwLibraryManifest([])['url'], $fixture);
+    $catalogPart = $catalog['pieces'][0]['parts'][0];
+    $hash = hash_file('sha256', $fixture . '/pdfs/1-2.pdf');
+    checkLibrary($status === 200 && $metric[1]['cnnCorrections'] === ['pdfSha256' => $hash, 'events' => $events],
+        'The canonical coordinates survive a retry and a Q save from another tab without duplication.');
+    checkLibrary(!isset($catalogPart['cnn_training']) &&
+        $catalogPart['cnn_corrections'] === ['pdf_file' => '1-2.pdf', 'pdf_sha256' => $hash],
+        'The legacy part appears as a correction source without becoming a full reviewed training source.');
     foreach (['rebuild-library-cache.php', 'export_static_json.php'] as $command) {
         $beforeRebuild = mwLibraryReadIndex();
         $child = proc_open([PHP_BINARY, $root . '/scripts/' . $command, '--config=' . $fixture . '/phpfiles/config.php', '--webroot=' . $fixture],

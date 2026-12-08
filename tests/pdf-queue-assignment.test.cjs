@@ -38,7 +38,10 @@ function harness() {
     const body = new Element('body');
     const c = vm.createContext({
         document: { createElement: tag => new Element(tag), body, querySelectorAll: () => [] },
-        pieceSelect: { options: [{ value: '71', textContent: 'Test piece' }] },
+        pieceSelect: { options: [
+            { value: '71', textContent: 'Test piece' },
+            { value: '72', textContent: 'Another piece' }
+        ] },
         partSelect: { options: [
             { value: '3', textContent: 'Viola' },
             { value: '4', textContent: 'Cello' },
@@ -47,7 +50,7 @@ function harness() {
             { value: '39', textContent: 'Full Score' }
         ] }
     });
-    const start = source.indexOf('    function makeAssignmentPicker(');
+    const start = source.indexOf('    function assignment(');
     const end = source.indexOf('    function uploadFinished(');
     assert(start >= 0 && end > start, 'Could not find the PDF assignment dialog functions');
     vm.runInContext(source.slice(start, end), c);
@@ -84,6 +87,7 @@ function harness() {
     }
     return {
         c, body, job, dialog, pickerTrigger, choose,
+        hasPiecePicker: row => !!findElement(row, element => element.attributes['aria-label']?.startsWith('Piece for ')),
         combined: row => row.children.find(child => child.tag === 'label'),
         rows: () => dialog().children.filter(child => child.className === 'pdf-assignment-row'),
         submit: () => clickDialogButton('Upload PDFs'),
@@ -147,6 +151,36 @@ test('known non-cello/bass files keep the automatic upload path', async () => {
     const h = harness();
     await h.c.chooseMissing([h.job(6), h.job(39)]);
     assert.equal(h.body.children.length, 0);
+});
+
+test('one shared selection assigns unnamed PDFs while each file keeps its selected part', async () => {
+    const h = harness(), jobs = [h.job(null, 'Viola.pdf'), h.job(null, 'Bass.pdf')];
+    const pending = h.c.chooseMissing(jobs, true);
+    const rows = h.rows();
+    assert.equal(rows.length, 2);
+    assert(rows.every(row => !h.hasPiecePicker(row)));
+    h.choose(rows[0], 'Part', 'Viola');
+    h.choose(rows[1], 'Part', 'Double Bass');
+    h.combined(rows[1]).children[0].checked = true;
+    h.submit();
+    assert(!h.dialog().removed, 'Choose the shared piece before uploading');
+    h.choose(h.dialog(), 'Piece', 'Another piece');
+    h.submit(); await pending;
+    assert.deepEqual(jobs.map(job => [job.details.piece_id, job.details.instrument_id]), [['72', '3'], ['72', '5']]);
+    assert.equal(jobs[1].combinedCelloBass, true);
+});
+
+test('a shared piece overrides conflicting filenames and retains valid inferred parts', async () => {
+    const h = harness();
+    const jobs = ['71-3.pdf', '72-39.pdf', '499-6.pdf'].map(name => ({
+        file: { name }, details: h.c.assignment(name, true)
+    }));
+    assert.equal(h.c.assignment('499-6.pdf', false), null);
+    const pending = h.c.chooseMissing(jobs, true);
+    assert.equal(h.pickerTrigger(h.dialog(), 'Piece').textContent, 'Select...');
+    h.choose(h.dialog(), 'Piece', 'Test piece');
+    h.submit(); await pending;
+    assert.deepEqual(jobs.map(job => [job.details.piece_id, job.details.instrument_id]), [['71', '3'], ['71', '39'], ['71', '6']]);
 });
 
 test('cancelling assignment never changes the upload choice', async () => {

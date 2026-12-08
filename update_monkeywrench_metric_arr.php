@@ -39,6 +39,8 @@ if (file_exists('phpfiles/config.php')) {
 
 require_once is_file(__DIR__ . '/phpfiles/library_cache.php')
     ? __DIR__ . '/phpfiles/library_cache.php' : __DIR__ . '/../phpfiles/library_cache.php';
+require_once is_file(__DIR__ . '/phpfiles/metric-arr-functions.php')
+    ? __DIR__ . '/phpfiles/metric-arr-functions.php' : __DIR__ . '/../phpfiles/metric-arr-functions.php';
 
 mysqli_report(MYSQLI_REPORT_OFF);
 
@@ -88,7 +90,7 @@ function normalizeMetricNodeForStorage($node, $scaleFactor)
 
         foreach ($node as $key => $value) {
             // Reading order and CNN metadata are independent of the geometry width.
-            if ($key === 'partJumps' || $key === 'cnnTraining') {
+            if ($key === 'partJumps' || $key === 'cnnTraining' || $key === 'cnnCorrections') {
                 continue;
             }
             if ($key === 'cs' && is_array($value)) {
@@ -116,6 +118,47 @@ function normalizeMetricNodeForStorage($node, $scaleFactor)
     return $node;
 }
 
+function mergeLiveCnnCorrections(string $metrics, array $part, array $corrections, string $webroot): array
+{
+    $data = json_decode($metrics);
+    $previous = json_decode($part['metric_arr_data'] ?? '');
+    $stored = $previous[1]->cnnCorrections ?? null;
+    if (isset($data[1]->cnnCorrections)) unset($data[1]->cnnCorrections);
+    $saved = 0;
+    $message = null;
+    if ($corrections) {
+        if ((int) $part['instrument_id'] === 50 || $part['instrument_group_name'] === 'Scores' ||
+            stripos($part['instrument_name'], 'score') !== false || strcasecmp($part['piece_name'], 'bachsuite1-tutorial') === 0) {
+            $message = 'Saved changes. This part is outside single-staff CNN training.';
+        } else {
+            $filename = buildPdfFilename($part['piece_id'], $part['instrument_id'], $part['edition_label']);
+            $pdf = $webroot . '/pdfs/' . $filename;
+            $hash = is_file($pdf) ? hash_file('sha256', $pdf) : false;
+            if (!$hash) throw new InvalidArgumentException('The published PDF is required to save CNN corrections.');
+
+            $priorEvents = ($stored->pdfSha256 ?? null) === $hash ? ($stored->events ?? []) : [];
+            $events = [];
+            foreach (array_merge(is_array($priorEvents) ? $priorEvents : [], $corrections) as $event) {
+                $page = $event->page ?? null;
+                $x = $event->x ?? null;
+                $y = $event->y ?? null;
+                $label = $event->label ?? null;
+                if (!is_int($page) || $page < 1 || (!is_float($x) && !is_int($x)) || !is_finite($x) || $x < 0 || $x > 1000 ||
+                    (!is_float($y) && !is_int($y)) || !is_finite($y) || $y < 0 || !in_array($label, [0, 1], true)) {
+                    throw new InvalidArgumentException('Invalid CNN correction coordinates or label.');
+                }
+                $key = $page . ':' . round($x, 1) . ':' . round($y, 1);
+                $events[$key] = ['page' => $page, 'x' => round($x, 1), 'y' => round($y, 1), 'label' => $label];
+            }
+            if (!is_object($data[1] ?? null)) throw new InvalidArgumentException('Missing page geometry for the CNN corrections.');
+            $stored = ['pdfSha256' => $hash, 'events' => array_values($events)];
+            $saved = count($corrections);
+        }
+    }
+    if ($stored && is_object($data[1] ?? null)) $data[1]->cnnCorrections = $stored;
+    return [mwLibraryJson($data), $saved, $message];
+}
+
 try {
     $conn = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
     if ($conn->connect_error) {
@@ -138,70 +181,65 @@ try {
 
         try {
             $metricArrDataProcessed = normalizeMetricDataForStorage($metricArrData);
+            $rawCorrections = $_POST['cnn_corrections'] ?? '[]';
+            if (!is_string($rawCorrections)) throw new InvalidArgumentException('Invalid CNN correction list.');
+            $corrections = json_decode($rawCorrections, false, 512, JSON_THROW_ON_ERROR);
+            if (!is_array($corrections)) throw new InvalidArgumentException('Invalid CNN correction list.');
         } catch (Exception $e) {
             echo json_encode(['success' => false, 'message' => $e->getMessage()]);
             $conn->close();
             exit;
         }
 
-        // Update Query
-        $stmt = $conn->prepare("UPDATE metric_arr SET metric_arr_data = ? WHERE metric_arr_id = ?");
-        if (!$stmt) {
-            http_response_code(500);
-            echo json_encode(['success' => false, 'message' => 'Prepare failed: ' . $conn->error]);
-            $conn->close();
+        $webroot = mwLibraryWebroot();
+        if (!$conn->begin_transaction()) throw new RuntimeException($conn->error);
+        try {
+            $select = $conn->prepare('SELECT m.metric_arr_data, m.piece_id, m.instrument_id, m.edition_label,
+                i.instrument_name, g.instrument_group_name, p.piece_name
+                FROM metric_arr m JOIN pieces p ON p.piece_id = m.piece_id
+                JOIN instruments i ON i.instrument_id = m.instrument_id
+                LEFT JOIN instrument_group g ON g.instrument_group_id = i.instrument_group_id
+                WHERE m.metric_arr_id = ? FOR UPDATE');
+            if (!$select || !$select->bind_param('i', $metricArrId) || !$select->execute()) {
+                throw new RuntimeException($conn->error);
+            }
+            $part = $select->get_result()->fetch_assoc();
+            $select->close();
+            if (!$part) throw new InvalidArgumentException('Part no longer exists.');
+            [$metricArrDataProcessed, $correctionsSaved, $correctionMessage] =
+                mergeLiveCnnCorrections($metricArrDataProcessed, $part, $corrections, $webroot);
+
+            $stmt = $conn->prepare('UPDATE metric_arr SET metric_arr_data = ? WHERE metric_arr_id = ?');
+            if (!$stmt || !$stmt->bind_param('si', $metricArrDataProcessed, $metricArrId) || !$stmt->execute() || !$conn->commit()) {
+                throw new RuntimeException($conn->error);
+            }
+            $stmt->close();
+        } catch (Throwable $error) {
+            $conn->rollback();
+            if (!$error instanceof InvalidArgumentException) throw $error;
+            http_response_code(400);
+            echo json_encode(['success' => false, 'message' => $error->getMessage()]);
             exit;
         }
 
-        // Bind parameters: s = string (data), i = int (id)
-        $stmt->bind_param('si', $metricArrDataProcessed, $metricArrId);
-
-        if ($stmt->execute()) {
-            if ($stmt->affected_rows >= 0) {
-                // Also write the static JSON file
-                $staticDir = rtrim($_SERVER['DOCUMENT_ROOT'] ?? __DIR__, '/') . '/data/metrics';
-                if (!is_dir($staticDir)) {
-                    mkdir($staticDir, 0755, true);
-                }
-                $staticFile = "$staticDir/$metricArrId.json";
-                $writeOk = false;
-                try {
-                    mwLibraryAtomicWrite($staticFile, $metricArrDataProcessed);
-                    $pieceStmt = $conn->prepare('SELECT piece_id FROM metric_arr WHERE metric_arr_id = ?');
-                    $pieceStmt->bind_param('i', $metricArrId); $pieceStmt->execute();
-                    $piece = $pieceStmt->get_result()->fetch_assoc(); $pieceStmt->close();
-                    if (!$piece) throw new RuntimeException('Part no longer exists.');
-                    mwLibraryRefresh($conn, (int) $piece['piece_id'], dirname($staticDir, 2));
-                    $writeOk = true;
-                } catch (Throwable $publishError) {
-                    error_log('Metric snapshot publication failed: ' . $publishError->getMessage());
-                }
-
-                if ($writeOk === false) {
-                    http_response_code(500);
-                    echo json_encode([
-                        'success' => false,
-                        'message' => 'DB updated but static file write failed.',
-                        'metric_saved' => true,
-                        'cache_bust' => (string) round(microtime(true) * 1000),
-                    ]);
-                } else {
-                    echo json_encode([
-                        'success' => true,
-                        'message' => 'Updated successfully.',
-                        'metric_saved' => true,
-                        'cache_bust' => (string) round(microtime(true) * 1000),
-                    ]);
-                }
-            } else {
-                echo json_encode(['success' => false, 'message' => 'No changes made.']);
-            }
-        } else {
+        $result = [
+            'success' => true,
+            'message' => 'Updated successfully.',
+            'metric_saved' => true,
+            'cache_bust' => (string) round(microtime(true) * 1000),
+            'cnn_corrections_saved' => $correctionsSaved,
+            'cnn_corrections_message' => $correctionMessage,
+        ];
+        try {
+            mwLibraryAtomicWrite($webroot . "/data/metrics/$metricArrId.json", $metricArrDataProcessed);
+            mwLibraryRefresh($conn, (int) $part['piece_id'], $webroot);
+        } catch (Throwable $publishError) {
+            error_log('Metric snapshot publication failed: ' . $publishError->getMessage());
             http_response_code(500);
-            echo json_encode(['success' => false, 'message' => 'SQL Error: ' . $stmt->error]);
+            $result['success'] = false;
+            $result['message'] = 'DB updated but static file write failed.';
         }
-
-        $stmt->close();
+        echo json_encode($result);
 
     } else {
         http_response_code(405);

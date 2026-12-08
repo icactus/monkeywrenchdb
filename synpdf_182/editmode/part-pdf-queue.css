@@ -18,7 +18,9 @@
 #pdf-queue-assignment select{display:block;width:100%;margin:6px 0;padding:8px;font-size:14px}
 #pdf-queue-assignment .pdf-assignment-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
 #pdf-queue-assignment .pdf-assignment-field{position:relative;min-width:0}
+#pdf-queue-assignment .pdf-assignment-fields>.pdf-assignment-field:only-child{grid-column:1/-1}
 #pdf-queue-assignment .pdf-assignment-field>span{display:block;font-size:12px;font-weight:600}
+#pdf-queue-assignment .pdf-assignment-batch-piece{margin:0 0 14px}
 #pdf-queue-assignment .pdf-assignment-picker{position:relative;margin-top:5px}
 #pdf-queue-assignment .pdf-assignment-picker-trigger{box-sizing:border-box;width:100%;min-height:38px;margin:0;padding:8px 30px 8px 10px;text-align:left;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:#fff;color:#243b40;border:1px solid #8babb0;border-radius:5px}
 #pdf-queue-assignment .pdf-assignment-picker-trigger::after{content:"▾";position:absolute;right:10px}

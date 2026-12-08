@@ -30,8 +30,8 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Edit Mode</title>
-    <link rel="stylesheet" href="part-pdf-queue.css?v=7">
-    <script src="part-pdf-queue.js?v=21" defer></script>
+    <link rel="stylesheet" href="part-pdf-queue.css?v=8">
+    <script src="part-pdf-queue.js?v=22" defer></script>
     <script src="auto-barline-detection.js?v=6" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
@@ -992,6 +992,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <div id="pdf-queue-upload-controls" hidden>
                     <input id="pdf-queue-files" type="file" accept="application/pdf,.pdf" multiple aria-label="HD PDFs to prepare">
                     <label title="Automatically correct rotation and keystone (perspective) skew before preparing the PDFs"><input id="pdf-queue-fix-skew" type="checkbox"> Straighten pages</label>
+                    <label id="pdf-queue-same-piece-option" hidden><input id="pdf-queue-same-piece" type="checkbox"> Same piece for all PDFs</label>
                     <button id="pdf-queue-upload" type="button">Upload PDFs</button>
                     <ul id="pdf-queue-uploads" aria-label="PDF uploads"></ul>
                     <button id="pdf-queue-clear-finished" type="button" hidden>Clear finished</button>

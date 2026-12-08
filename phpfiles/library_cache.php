@@ -88,6 +88,8 @@ function mwLibraryBuildCatalog(mysqli $db): array
         i.part_number, i.instrument_key, g.instrument_group_name,
         CASE WHEN JSON_VALID(m.metric_arr_data) THEN
             JSON_UNQUOTE(JSON_EXTRACT(m.metric_arr_data, '$[1].cnnTraining.pdfSha256')) END AS cnn_pdf_sha256,
+        CASE WHEN JSON_VALID(m.metric_arr_data) THEN
+            JSON_UNQUOTE(JSON_EXTRACT(m.metric_arr_data, '$[1].cnnCorrections.pdfSha256')) END AS corrections_pdf_sha256,
         COALESCE(rc.recording_count, 0) AS recording_count
         FROM pieces p
         JOIN composers c ON c.composer_id = p.composer_id
@@ -120,6 +122,12 @@ function mwLibraryBuildCatalog(mysqli $db): array
             $part['cnn_training'] = [
                 'pdf_file' => buildPdfFilename($id, $part['instrument_id'], $r['edition_label']),
                 'pdf_sha256' => $r['cnn_pdf_sha256'],
+            ];
+        }
+        if (!$isScore && $part['instrument_id'] !== 50 && preg_match('/^[a-f0-9]{64}$/D', $r['corrections_pdf_sha256'] ?? '')) {
+            $part['cnn_corrections'] = [
+                'pdf_file' => buildPdfFilename($id, $part['instrument_id'], $r['edition_label']),
+                'pdf_sha256' => $r['corrections_pdf_sha256'],
             ];
         }
         $pieces[$id]['parts'][] = $part;

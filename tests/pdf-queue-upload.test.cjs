@@ -51,7 +51,7 @@ function harness({ failUpload, failSubmit, loseChunkResponse, loseSubmitResponse
     });
     vm.runInContext(source.slice(source.indexOf('    function uploadCancelled('), source.indexOf('    function retryDelay(')), c);
     vm.runInContext(source.slice(source.indexOf('    function cancelUpload('), source.indexOf('    function uploadProgress(')), c);
-    vm.runInContext(source.slice(source.indexOf('    async function sendFile('), source.indexOf("    upload.addEventListener('click'")), c);
+    vm.runInContext(source.slice(source.indexOf('    async function sendFile('), source.indexOf('    function resetSharedPiece(')), c);
     c.enqueueUploads = jobs => c.uploadBatch(jobs);
     const jobs = [
         { file: new File([new Uint8Array(1536 * 1024)], '71-3.pdf'), details: { piece_id: 71, instrument_id: 3 } },
@@ -161,20 +161,37 @@ test('skew choice follows each upload through duplicate approval and transfer re
     assert.equal(h.jobs[0].fixSkew, true);
 });
 
-test('clicking Upload snapshots the checkbox for every selected file', async () => {
-    let click, submitted;
-    const checkbox = { checked: true };
+test('clicking Upload uses the selected batch options and clears the shared-piece choice after submission', async () => {
+    let click, change, submitted;
+    const fixSkew = { checked: true }, samePiece = { checked: false }, samePieceOption = { hidden: true };
+    const files = {
+        files: [],
+        set value(_) { this.files = []; },
+        addEventListener: (_name, listener) => { change = listener; }
+    };
     const context = vm.createContext({
         upload: { addEventListener: (_name, listener) => { click = listener; } },
-        files: { files: [{ name: '71-3.pdf' }, { name: '72-3.pdf' }], value: '' },
-        fixSkew: checkbox, canUpload: true, busy: false, uploadWork: 0,
-        assignment: () => ({}), chooseMissing: async () => { checkbox.checked = false; },
+        files, fixSkew, samePiece, samePieceOption, canUpload: true, busy: false, uploadWork: 0,
+        assignment: (_name, useSharedPiece) => { assert.equal(useSharedPiece, true); return {}; },
+        chooseMissing: async (_jobs, useSharedPiece) => {
+            assert.equal(useSharedPiece, true);
+            fixSkew.checked = false;
+        },
         enqueueUploads: async jobs => { submitted = jobs; }, notify: assert.fail, refresh: () => {}
     });
-    vm.runInContext(source.slice(source.indexOf("    upload.addEventListener('click'"), source.indexOf('    function label(')), context);
+    vm.runInContext(source.slice(source.indexOf('    function resetSharedPiece('), source.indexOf('    function label(')), context);
+    files.files = [{ name: '71-3.pdf' }];
+    change();
+    assert.equal(samePieceOption.hidden, true);
+    files.files = [{ name: '71-3.pdf' }, { name: '72-3.pdf' }];
+    change();
+    assert.equal(samePieceOption.hidden, false);
+    samePiece.checked = true;
     await click();
     assert.equal(submitted.length, 2);
     assert(submitted.every(job => job.fixSkew === true));
+    assert.equal(samePiece.checked, false);
+    assert.equal(samePieceOption.hidden, true);
 });
 
 test('combined cello/bass choice follows each file through overwrite confirmation and resume', async () => {

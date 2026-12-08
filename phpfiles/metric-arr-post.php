@@ -51,7 +51,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
     $mysqli->begin_transaction();
 
     // Check if record already exists (match on piece_id + instrument_id + edition_label)
-    $checkQuery = "SELECT metric_arr_id, metric_arr_data FROM metric_arr WHERE piece_id = ? AND instrument_id = ? AND (edition_label = ? OR (edition_label IS NULL AND ? IS NULL))";
+    $checkQuery = "SELECT metric_arr_id, metric_arr_data FROM metric_arr WHERE piece_id = ? AND instrument_id = ? AND (edition_label = ? OR (edition_label IS NULL AND ? IS NULL)) FOR UPDATE";
     $stmt = $mysqli->prepare($checkQuery);
     $recordExists = false;
     $existingData = null;
@@ -89,6 +89,16 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
                 'diff_percent' => round($diffPercent, 1)
             ]);
             exit;
+        }
+
+        $previousMetrics = json_decode($existingData ?? '');
+        $storedCorrections = $previousMetrics[1]->cnnCorrections ?? null;
+        if ($storedCorrections) {
+            $updatedMetrics = json_decode($metric_arr_data_processed);
+            if (is_object($updatedMetrics[1] ?? null)) {
+                $updatedMetrics[1]->cnnCorrections = $storedCorrections;
+                $metric_arr_data_processed = mwLibraryJson($updatedMetrics);
+            }
         }
 
         // --- UPDATE existing record (DB only, no file re-upload needed) ---

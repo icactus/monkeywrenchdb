@@ -7,6 +7,8 @@
     const pieceSelect = form.querySelector('[name=piece_id]'), partSelect = form.querySelector('[name=instrument_id]');
     const files = document.getElementById('pdf-queue-files'), upload = document.getElementById('pdf-queue-upload');
     const fixSkew = document.getElementById('pdf-queue-fix-skew');
+    const samePiece = document.getElementById('pdf-queue-same-piece');
+    const samePieceOption = document.getElementById('pdf-queue-same-piece-option');
     const uploads = document.getElementById('pdf-queue-uploads');
     const clearFinished = document.getElementById('pdf-queue-clear-finished');
     const uploadRows = new Set();
@@ -73,12 +75,14 @@
             await retryDelay(1000 * (2 ** attempt), request.signal);
         }
     }
-    function assignment(name) {
+    function assignment(name, useSharedPiece) {
         const match = /^(\d+)-(\d+)\.pdf$/i.exec(name);
         if (!match) return null;
         const piece = String(Number(match[1])), part = String(Number(match[2]));
-        return Array.from(pieceSelect.options).some(o => o.value === piece) && Array.from(partSelect.options).some(o => o.value === part)
-            ? { piece_id: piece, instrument_id: part } : null;
+        const knownPiece = Array.from(pieceSelect.options).some(o => o.value === piece);
+        const knownPart = Array.from(partSelect.options).some(o => o.value === part);
+        return useSharedPiece || (knownPiece && knownPart)
+            ? { piece_id: knownPiece ? piece : '', instrument_id: knownPart ? part : '' } : null;
     }
     function makeAssignmentPicker(source, label, initialValue, onChange) {
         const options = Array.from(source.options).filter(option => option.value);
@@ -165,22 +169,34 @@
         });
         return { root, focus: () => trigger.focus(), get value() { return value; } };
     }
-    function chooseMissing(jobs) {
+    function chooseMissing(jobs, useSharedPiece = false) {
         const eligible = part => ['4', '5'].includes(String(part));
-        const configurable = jobs.filter(job => !job.details || eligible(job.details.instrument_id));
+        const configurable = useSharedPiece ? jobs : jobs.filter(job => !job.details || eligible(job.details.instrument_id));
         if (!configurable.length) return Promise.resolve();
         return new Promise((resolve, reject) => {
             const dialog = document.createElement('dialog'); dialog.id = 'pdf-queue-assignment';
             const heading = document.createElement('h2'); heading.textContent = 'Confirm PDF parts'; dialog.append(heading);
             const text = document.createElement('p'); text.textContent = 'Check the piece and instrument. If cello and bass share this part, select Combined cello/bass part to save both from the same barline work.'; dialog.append(text);
+            let sharedPiece;
+            if (useSharedPiece) {
+                const pieceIds = new Set(jobs.map(job => job.details?.piece_id).filter(Boolean));
+                const initialPiece = pieceIds.size === 1 ? [...pieceIds][0] : '';
+                const field = document.createElement('div'); field.className = 'pdf-assignment-field pdf-assignment-batch-piece';
+                const label = document.createElement('span'); label.textContent = 'Piece for all PDFs';
+                sharedPiece = makeAssignmentPicker(pieceSelect, label.textContent, initialPiece);
+                field.append(label, sharedPiece.root); dialog.append(field);
+            }
             const controls = configurable.map(job => {
                 const row = document.createElement('div'); row.className = 'pdf-assignment-row';
                 const name = document.createElement('strong'); name.textContent = job.file.name; row.append(name);
                 const fields = document.createElement('div'); fields.className = 'pdf-assignment-fields';
-                const pieceField = document.createElement('div'); pieceField.className = 'pdf-assignment-field';
-                const pieceLabel = document.createElement('span'); pieceLabel.textContent = 'Piece'; pieceField.append(pieceLabel);
-                const piece = makeAssignmentPicker(pieceSelect, `Piece for ${job.file.name}`, String(job.details?.piece_id || ''));
-                pieceField.append(piece.root);
+                let piece = sharedPiece;
+                if (!piece) {
+                    const pieceField = document.createElement('div'); pieceField.className = 'pdf-assignment-field';
+                    const pieceLabel = document.createElement('span'); pieceLabel.textContent = 'Piece';
+                    piece = makeAssignmentPicker(pieceSelect, `Piece for ${job.file.name}`, String(job.details?.piece_id || ''));
+                    pieceField.append(pieceLabel, piece.root); fields.append(pieceField);
+                }
                 const partField = document.createElement('div'); partField.className = 'pdf-assignment-field';
                 const partLabel = document.createElement('span'); partLabel.textContent = 'Part'; partField.append(partLabel);
                 const combinedLabel = document.createElement('label'), combined = document.createElement('input');
@@ -193,7 +209,7 @@
                     if (combined.disabled) combined.checked = false;
                 };
                 const part = makeAssignmentPicker(partSelect, `Part for ${job.file.name}`, String(job.details?.instrument_id || ''), updateCombined);
-                updateCombined(); partField.append(part.root); fields.append(pieceField, partField);
+                updateCombined(); partField.append(part.root); fields.append(partField);
                 row.append(fields, combinedLabel); dialog.append(row); return { job, piece, part, combined };
             });
             const cancel = document.createElement('button'); cancel.textContent = 'Cancel'; cancel.type = 'button';
@@ -375,16 +391,26 @@
         });
         return uploadTask;
     }
+    function resetSharedPiece() {
+        samePiece.checked = false;
+        samePieceOption.hidden = files.files.length < 2;
+    }
+    files.addEventListener('change', resetSharedPiece);
+    resetSharedPiece();
     upload.addEventListener('click', async () => {
         if (!canUpload || busy) return;
         const selected = Array.from(files.files);
         if (!selected.length) { notify('Choose PDFs to upload.'); return; }
-        const jobs = selected.map(file => ({ file, details: assignment(file.name), fixSkew: fixSkew.checked }));
+        const useSharedPiece = selected.length > 1 && samePiece.checked;
+        const jobs = selected.map(file => ({
+            file, details: assignment(file.name, useSharedPiece), fixSkew: fixSkew.checked
+        }));
         busy = true; upload.disabled = true; files.disabled = true;
         try {
-            await chooseMissing(jobs);
+            await chooseMissing(jobs, useSharedPiece);
             await enqueueUploads(jobs);
             files.value = '';
+            resetSharedPiece();
         } catch (error) { notify(error.message); }
         finally { if (!uploadWork) { busy = false; upload.disabled = false; files.disabled = false; } refresh(); }
     });

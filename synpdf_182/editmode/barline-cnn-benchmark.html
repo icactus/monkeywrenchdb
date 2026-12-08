@@ -330,10 +330,53 @@
             return patchToBase64(patch);
         }
 
-        async function reviewedTrainingCandidates(page, truthIndex, pageNumber, stride, pixels, metadata) {
+        function liveCorrectionsByStaff(page, events, width) {
+            var byStaff = new Map();
+            var scale = width / 1000;
+            events.forEach(function (event) {
+                var x = event.x * scale, y = event.y * scale;
+                var closest = -1, distance = Infinity;
+                page.cxs.forEach(function (staff, index) {
+                    var bars = page.bxs[index];
+                    if (!bars || bars.length < 2 || x <= Math.abs(bars[0]) || x >= Math.abs(bars.at(-1))) return;
+                    var lines = seedLines(staff);
+                    if (lines.length < 2) return;
+                    if (staff.csl?.length >= 2 && staff.csl.length === staff.csr?.length && staff.xs?.x2 > staff.xs?.x1) {
+                        var fraction = (x - staff.xs.x1) / (staff.xs.x2 - staff.xs.x1);
+                        lines = staff.csl.map((left, i) => left + fraction * (staff.csr[i] - left));
+                    }
+                    var top = Math.min(...lines), bottom = Math.max(...lines);
+                    var offset = Math.abs(y - (top + bottom) / 2);
+                    if (y >= top && y <= bottom && offset < distance) {
+                        closest = index;
+                        distance = offset;
+                    }
+                });
+                if (closest < 0) return;
+                if (!byStaff.has(closest)) byStaff.set(closest, []);
+                byStaff.get(closest).push({ x, label: event.label });
+            });
+            return byStaff;
+        }
+
+        async function reviewedTrainingCandidates(page, truthIndex, pageNumber, stride, pixels, metadata,
+            corrections = [], correctionsOnly = false) {
             var truthXs = internalTruthXs(page, truthIndex);
             var boundaries = page.bxs[truthIndex];
+            if (!boundaries || boundaries.length < 2) return { truthIndex, candidates: [], unproposedTruth: truthXs };
             var system = applyTruthBoundaries(page.cxs[truthIndex], boundaries);
+            if (system.cs?.length === 2) {
+                // Reviewed metrics store outer bounds in cs. The CNN scanner needs individual staff lines.
+                var left = system.csl;
+                var right = system.csr;
+                if (left?.length !== 5 || right?.length !== 5) {
+                    var fit = BarlineDetectV2.buildRenderGeometry(system, pixels, stride, canvas.width);
+                    if (!fit) return { truthIndex, candidates: [], unproposedTruth: truthXs };
+                    left = fit.left.lines;
+                    right = fit.right.lines;
+                }
+                system.cs = left.map((y, index) => (Number(y) + Number(right[index])) / 2);
+            }
             var scan = await scanSystem(system, stride, pixels, 'Reviewed page ' + pageNumber + ', staff ' + truthIndex);
             var proposals = scan.diagnostics.map((entry, index) => ({ entry, spec: scan.specs[index] }))
                 .filter(row => !isStructuralEndpointCandidate(row.spec, system, boundaries));
@@ -342,12 +385,31 @@
                 .map(row => Number(row.entry.x)), tolerance);
             var final = finalInternalXs(scan.detected, system, boundaries);
             var matchedByProposal = new Map(match.matches.map(value => [value.predictedIndex, value]));
+            var explicit = new Set();
+            corrections.forEach(function (event) {
+                // A later edit may undo the original correction. Use the final
+                // saved barlines to confirm it before labeling a detector crop.
+                if (truthXs.some(x => Math.abs(x - event.x) <= tolerance) !== (event.label === 1) ||
+                    system.restSplitXs?.some(x => Math.abs(x - event.x) <= tolerance) ||
+                    [boundaries[0], boundaries.at(-1)].some(x => Math.abs(Math.abs(x) - event.x) <= tolerance)) return;
+                var closest = -1, distance = Infinity;
+                proposals.forEach(function (row, index) {
+                    var offset = Math.abs(Number(row.entry.x) - event.x);
+                    if (offset <= tolerance && offset < distance) {
+                        closest = index;
+                        distance = offset;
+                    }
+                });
+                if (closest >= 0 && matchedByProposal.has(closest) === (event.label === 1)) explicit.add(closest);
+            });
             var candidates = [];
             proposals.forEach(function (row, index) {
                 var x = Number(row.entry.x);
                 var matched = matchedByProposal.get(index);
+                if (correctionsOnly && !explicit.has(index)) return;
                 if (!matched && truthXs.some(truthX => Math.abs(x - truthX) <= tolerance)) return;
-                var hardcase = matched ? !accepted.usedTruth.has(matched.truthIndex) : final.some(bar => Math.abs(x - bar) < 0.5);
+                var hardcase = explicit.has(index) ||
+                    (matched ? !accepted.usedTruth.has(matched.truthIndex) : final.some(bar => Math.abs(x - bar) < 0.5));
                 candidates.push({ x, crop: row.spec, trainingLabel: matched ? 1 : 0, trainingKind: hardcase ? 'hardcase' : 'candidate',
                     patchBase64: encodeCandidatePatch(row.spec, stride, pixels, metadata) });
             });
@@ -359,14 +421,16 @@
             if (scale === 1) return;
             truth[0] = width;
             truth.slice(1).forEach(function (page) {
-                page.cxs.forEach(function (staff) {
+                page?.cxs?.forEach(function (staff) {
                     ['cs', 'csl', 'csr', 'restSplitXs'].forEach(function (key) {
                         if (Array.isArray(staff[key])) staff[key] = staff[key].map(value => value * scale);
                     });
-                    staff.xs.x1 *= scale;
-                    staff.xs.x2 *= scale;
+                    if (staff.xs) {
+                        staff.xs.x1 *= scale;
+                        staff.xs.x2 *= scale;
+                    }
                 });
-                page.bxs = page.bxs.map(bars => bars.map(x => x * scale));
+                if (page?.bxs) page.bxs = page.bxs.map(bars => bars.map(x => x * scale));
             });
         }
 
@@ -388,7 +452,12 @@
                 throw new Error(sourceId + ' has an invalid metric width');
             }
             var libraryPart = sourceId.startsWith('metric-');
-            var reviewWidth = Number(truth[1]?.cnnTraining?.renderWidth);
+            var reviewed = truth[1]?.cnnTraining;
+            var liveCorrections = truth[1]?.cnnCorrections;
+            var correctionsOnly = libraryPart && !reviewed && Array.isArray(liveCorrections?.events);
+            var correctionEvents = libraryPart && (!reviewed || reviewed.pdfSha256 === liveCorrections?.pdfSha256)
+                ? liveCorrections?.events || [] : [];
+            var reviewWidth = correctionsOnly ? 2000 : Number(reviewed?.renderWidth);
             if (libraryPart && reviewWidth >= 500 && reviewWidth <= 3000) {
                 scaleTrainingTruth(truth, reviewWidth);
                 renderWidth = reviewWidth;
@@ -396,7 +465,7 @@
 
             var loadingTask = pdfjsLib.getDocument(paths.pdf);
             var pdfDocument = await loadingTask.promise;
-            if (libraryPart && (!truth[1]?.cnnTraining || pdfDocument.numPages !== truth.length - 1)) {
+            if (libraryPart && !correctionsOnly && (!reviewed || pdfDocument.numPages !== truth.length - 1)) {
                 throw new Error(sourceId + ': expected reviewed annotations for every page of the published PDF');
             }
             var sourceResult = {
@@ -408,9 +477,30 @@
             var pageCount = Math.min(pdfDocument.numPages, truth.length - 1);
 
             for (var pageNumber = 1; pageNumber <= pageCount; pageNumber++) {
+                var events = correctionEvents.filter(event => event.page === pageNumber);
+                var pageTruth = truth[pageNumber] || { cxs: [], bxs: [] };
+                var staffCorrections = liveCorrectionsByStaff(pageTruth, events, renderWidth);
+                if (correctionsOnly && (!includePatches || staffCorrections.size === 0)) continue;
                 setStatus('Benchmarking ' + sourceId + ', page ' + pageNumber + '/' + pageCount + '…');
                 var rendered = await renderPage(pdfDocument, pageNumber, renderWidth);
-                var pageTruth = truth[pageNumber] || { cxs: [], bxs: [] };
+
+                if (correctionsOnly) {
+                    const pixels = rendered.context.getImageData(0, 0, canvas.width, canvas.height).data;
+                    const stride = canvas.width * 4;
+                    const exclusions = BarlineBenchmarkExclusions.pageMask(pageTruth, [],
+                        exclusionPlan.filter(entry => entry.page === pageNumber));
+                    const reviewedCandidates = [];
+                    for (const [truthIndex, corrections] of staffCorrections) {
+                        if (exclusions.truthIndices.has(truthIndex)) continue;
+                        reviewedCandidates.push(await reviewedTrainingCandidates(
+                            pageTruth, truthIndex, pageNumber, stride, pixels, runtimeMetadata, corrections, true));
+                    }
+                    sourceResult.pages.push({ page: pageNumber, width: canvas.width, height: canvas.height, reviewedCandidates });
+                    rendered.page.cleanup();
+                    canvas.width = 1;
+                    canvas.height = 1;
+                    continue;
+                }
 
                 opt$$module$synpdf = Object.assign({}, opt_default$$module$synpdf, {
                     advncd: 1,
@@ -615,7 +705,7 @@
                     for (var truthIndex = 0; truthIndex < gtSystems.length; truthIndex++) {
                         if (exclusions.truthIndices.has(truthIndex)) continue;
                         pageResult.reviewedCandidates.push(await reviewedTrainingCandidates(
-                            pageTruth, truthIndex, pageNumber, stride, pixels, runtimeMetadata));
+                            pageTruth, truthIndex, pageNumber, stride, pixels, runtimeMetadata, staffCorrections.get(truthIndex)));
                     }
                 }
 
@@ -691,7 +781,7 @@
                 if (!geometryOnly) {
                     setStatus('Initializing the ONNX CNN runtime…');
                     onnxResources = await BarlinePatchCNN.loadAsync();
-                    if (!onnxResources || !onnxResources.session || !onnxResources.metadata) {
+                    if (!onnxResources?.metadata || (!onnxResources.session && !onnxResources.workerPool)) {
                         throw new Error('ONNX CNN initialization failed; refusing the slow JavaScript fallback');
                     }
                 }
