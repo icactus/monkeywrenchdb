@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const folder = path.join(__dirname, '../synpdf_182/editmode');
 const tools = fs.readFileSync(path.join(folder, 'edit-mode-tools.js'), 'utf8');
+const core = fs.readFileSync(path.join(folder, 'synpdf-edit-mode.js'), 'utf8');
 const detector = require(path.join(folder, 'barline-detect-v2.js'));
 const clone = value => JSON.parse(JSON.stringify(value));
 function definition(name) {
@@ -50,6 +51,7 @@ function setup({blank = false,slope = 0,divisi = false,sparse = false,notes = fa
         'applyExistingBoundaryXs','applyRenderGeometryToSystem','getSystemSortTop',
         'getSystemEnvelopeLines','getSystemTopBottomAtX','estimateSpatiumFromEnvelopeLines','getSystemEstimatedSpatium',
         'findNearestSystemIndexForPoint','getDivisiSingleStaves','detectStaffBundleAroundPoint','refitSystemAtPoint',
+        'systemSupportsRenderGeometryFit','refitDetectedStaves',
         'findStaffAtPoint','findClickedStaffGeometry','collectMergedSystemBarlineCandidates','detectMergedSystemBarlines',
         'normalizeDetectedSystemBarlines','staffEditNeighborBars','saveStaffEdit','insertClickedStaff',
         'handleDeleteStaffClick','handleSCxs','handleYCxs']) {
@@ -78,6 +80,42 @@ test('Y refits in place without duplicating a system or its barlines', () => {
     assert.equal(h.metrics()[1].bxs.length,1);
     assert.deepEqual(h.metrics()[1].bxs[0],h.bars);
     assert.deepEqual(h.metrics()[2],h.original[2]);
+});
+
+test('fresh grouped and single-staff scans refit a displaced staff like a center Y click', () => {
+    const h = setup({slope: 12, seedSlope: 0});
+    h.click(400, 122, 'y');
+    const expected = h.metrics()[1];
+    const scan = core.slice(core.indexOf('function scanPageMetrics$$module$synpdf('),
+        core.indexOf('function createPageAnalysis$$module$synpdf('));
+    vm.runInContext(scan, h.c);
+    const multiBand = [];
+    Object.assign(h.c, {
+        opt$$module$synpdf: {}, skipn$$module$synpdf: 0,
+        countPix$$module$synpdf: () => clone(h.original[1]),
+        countPixMultiBands$$module$synpdf: (_image, _slice, { analysis }) => {
+            multiBand.push(analysis.skipBarlines);
+            return clone(h.original[1]);
+        }
+    });
+    for (const singleStaff of [0, 1]) {
+        h.c.opt$$module$synpdf.onestf = singleStaff;
+        const page = h.c.scanPageMetrics$$module$synpdf({ width: h.width }, 0, {
+            analysis: { pixelData: h.pixels }, skipBarlines: !!singleStaff
+        });
+        assert.deepEqual(clone(page), expected);
+    }
+    assert.deepEqual(multiBand, [true]);
+});
+
+test('automatic refitting leaves unsupported candidates and multi-staff systems intact', () => {
+    const grouped = staff(100);
+    grouped.cs = grouped.csl = grouped.csr = grouped.cs.concat(staff(160).cs);
+    const sparse = { ...staff(100), cs: [100, 192], csl: [100, 192], csr: [100, 192] };
+    const h = setup({ existing: [grouped, sparse, staff(270)], printed: [100, 160] });
+    const page = clone(h.original[1]);
+    h.c.refitDetectedStaves(page, h.c.getCurrentPageImageData());
+    assert.deepEqual(clone(page), h.original[1]);
 });
 
 test('clicks on printed lines recover a staff outside its old vertical box', () => {

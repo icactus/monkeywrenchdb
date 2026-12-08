@@ -234,12 +234,14 @@ test('grouped discovery retries the other quarter only after an empty scan and r
         countPix$$module$synpdf: () => { calls.push(c.opt$$module$synpdf.eerst); return c.opt$$module$synpdf.eerst ? detected : { cxs: [], bxs: [] }; }
     });
     vm.runInContext(definition('scanPageMetrics$$module$synpdf'), c);
-    assert.equal(c.scanPageMetrics$$module$synpdf({}, 0), detected);
+    vm.runInContext(definition('scanGroupedPageMetrics$$module$synpdf'), c);
+    const options = { analysis: {} };
+    assert.equal(c.scanPageMetrics$$module$synpdf({}, 0, options), detected);
     assert.deepEqual(calls, [0,1]);
     assert.equal(c.opt$$module$synpdf.eerst, 0);
     calls.length = 0;
     c.countPix$$module$synpdf = () => { calls.push(1); return detected; };
-    assert.equal(c.scanPageMetrics$$module$synpdf({}, 0), detected);
+    assert.equal(c.scanPageMetrics$$module$synpdf({}, 0, options), detected);
     assert.equal(calls.length, 1);
 });
 

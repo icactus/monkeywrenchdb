@@ -74,10 +74,10 @@ test('normal loading uses grouped discovery until single-staff mode is explicitl
     let selected;
     context.countPixMultiBands$$module$synpdf = () => { selected = 'multi'; return {}; };
     context.countPix$$module$synpdf = () => { selected = 'legacy'; return { cxs: [{}], bxs: [[]] }; };
-    context.scanPageMetrics$$module$synpdf({}, 0);
+    context.scanPageMetrics$$module$synpdf({}, 0, { analysis: {} });
     assert.equal(selected, 'legacy');
     context.opt$$module$synpdf.onestf = 1;
-    context.scanPageMetrics$$module$synpdf({}, 0);
+    context.scanPageMetrics$$module$synpdf({}, 0, { analysis: {} });
     assert.equal(selected, 'multi');
 });
 

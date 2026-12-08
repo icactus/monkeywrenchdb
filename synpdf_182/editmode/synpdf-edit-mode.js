@@ -1726,12 +1726,19 @@ function drawRes$$module$synpdf(colorIntensityArr, imgWidth, imgHeight, pixelDat
 // Loading, option changes, and CNN preparation use the same staff discovery.
 // Normal loading keeps systems grouped; single-staff discovery is explicitly enabled.
 function scanPageMetrics$$module$synpdf(image, sliceIndex, scanOptions) {
-    if (opt$$module$synpdf.onestf) return countPixMultiBands$$module$synpdf(image, sliceIndex, scanOptions);
-    var initialSkip = skipn$$module$synpdf;
-    var analysis = scanOptions && scanOptions.analysis ? scanOptions.analysis : undefined;
-    if (analysis && scanOptions.skipBarlines) {
-        analysis = Object.assign({}, analysis, { skipBarlines: true });
+    var analysis = scanOptions?.analysis || createPageAnalysis$$module$synpdf(image);
+    if (scanOptions?.skipBarlines) analysis = Object.assign({}, analysis, { skipBarlines: true });
+    var page = opt$$module$synpdf.onestf
+        ? countPixMultiBands$$module$synpdf(image, sliceIndex, { analysis: analysis })
+        : scanGroupedPageMetrics$$module$synpdf(image, sliceIndex, analysis);
+    if (page.cxs?.length && typeof refitDetectedStaves === 'function' && typeof BarlineDetectV2 !== 'undefined') {
+        refitDetectedStaves(page, { pixelData: analysis.pixelData, stride: image.width * 4, width: image.width });
     }
+    return page;
+}
+
+function scanGroupedPageMetrics$$module$synpdf(image, sliceIndex, analysis) {
+    var initialSkip = skipn$$module$synpdf;
     var primary = countPix$$module$synpdf(image, sliceIndex, analysis);
     if (primary.cxs.length || opt$$module$synpdf.staffScanBand) return primary;
     // A movement's final system can occupy only the left quarter of the page.

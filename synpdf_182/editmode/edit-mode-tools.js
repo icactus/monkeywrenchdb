@@ -5377,6 +5377,58 @@ function refitSystemAtPoint(system, barlines, x, y, image) {
     return result;
 }
 
+function refitDetectedStaves(page, image) {
+    const { pixelData, stride, width } = image;
+    const height = Math.floor(pixelData.length / stride);
+
+    function inkCoverage(system) {
+        const left = system.csl || system.cs;
+        const right = system.csr || system.cs;
+        return left.map(function (line, index) {
+            let hits = 0;
+            for (let sample = 0; sample < 32; sample++) {
+                const fraction = (sample + 0.5) / 32;
+                const x = Math.round(system.xs.x1 + fraction * (system.xs.x2 - system.xs.x1));
+                const y = Math.round(line + fraction * (right[index] - line));
+                if (x < 0 || x >= width || y < 0 || y >= height) continue;
+                const offset = y * stride + x * 4;
+                if (pixelData[offset] + pixelData[offset + 1] + pixelData[offset + 2] < 648) hits++;
+            }
+            return hits / 32;
+        });
+    }
+
+    function alignment(coverage) {
+        return Math.min(...coverage) + coverage.reduce((sum, hits) => sum + hits, 0) / coverage.length;
+    }
+
+    page.cxs = page.cxs.map(function (system) {
+        // Grouped systems can contain several staves. Only refit single-staff candidates.
+        if (system.autoDivisi || system.cs.length < 4 || system.cs.length > 7 ||
+            !systemSupportsRenderGeometryFit(system)) return system;
+        const { x1, x2 } = system.xs;
+        const original = inkCoverage(system);
+        if (original.length === 5 && Math.min(...original) >= 0.875) return system;
+        const originalAlignment = alignment(original);
+
+        for (const fraction of [0.5, 1 / 3, 2 / 3]) {
+            const x = Math.round(x1 + fraction * (x2 - x1));
+            const { top, bottom } = getSystemTopBottomAtX(system, x);
+            const y = Math.round((top + bottom) / 2);
+            const fitted = refitSystemAtPoint(system, null, x, y, image);
+            if (!fitted) continue;
+            const bounds = getSystemTopBottomAtX(fitted, x);
+            const spacing = (bounds.bottom - bounds.top) / 4;
+            // The estimated center must still belong to this bundle. A much
+            // shorter fit can be one member of a noisy or partial grouped scan.
+            if (Math.abs(y - (bounds.top + bounds.bottom) / 2) > 1.5 * spacing ||
+                bottom - top > 6 * spacing) continue;
+            if (original.length !== 5 || alignment(inkCoverage(fitted)) > originalAlignment) return fitted;
+        }
+        return system;
+    });
+}
+
 function handleYCxs(event) {
     if (!YisActive) {
         return false;
