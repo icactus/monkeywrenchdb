@@ -108,8 +108,20 @@ test('buildExceptionQueue respects presets, live edits, signed continuations, an
     const tight = review.buildExceptionQueue(metrics, { preset: 'tight' });
     assert.deepEqual(tight.map(i => i.kind), ['nms_conflict', 'gap_staff', 'trimmed_end']);
 
+    // Default sort groups by type (borderline_reject -> low_accept -> nms_conflict -> wide_measure -> gap_staff -> trimmed_end)
     const balanced = review.buildExceptionQueue(metrics, { preset: 'balanced' });
     assert.deepEqual(balanced.map(i => i.kind), [
+        'borderline_reject',
+        'low_accept',
+        'nms_conflict',
+        'wide_measure',
+        'gap_staff',
+        'trimmed_end'
+    ]);
+
+    // Explicit page order preserves chronological x order
+    const byPage = review.buildExceptionQueue(metrics, { preset: 'balanced', sort: 'page' });
+    assert.deepEqual(byPage.map(i => i.kind), [
         'nms_conflict',
         'low_accept',
         'borderline_reject',
@@ -397,8 +409,9 @@ test('multimeasure rest signals: auto-split suppression of narrow_measure, TACET
     ];
 
     // Balanced (no ref mismatch): 11-bar auto-fill (p=0.99) is silent; no phantom narrow_measure on its 20px splits!
+    // Default type grouping orders mmr_tacet before mmr_suggest
     const balanced = review.buildExceptionQueue(metrics, { preset: 'balanced' });
-    assert.deepEqual(balanced.map(i => i.kind), ['mmr_suggest', 'mmr_tacet']);
+    assert.deepEqual(balanced.map(i => i.kind), ['mmr_tacet', 'mmr_suggest']);
 
     // If reference count says 3 fewer (delta = -3), the 11-bar rest's alt=14 (+3) surfaces at highest risk!
     const withRef = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -3, sort: 'risk' });
@@ -550,4 +563,39 @@ test('browser two-stage presence CNN path splits touching 2-digit numerals and s
     assert.equal(mmr[1].c, 0);
     assert.equal(mmr[1].k, 'tacet');
     assert.equal(mmr[1].auto, 0);
+});
+
+test('combined divisi staves (autoDivisi, trainingDivisi, sig.divisi, tall 2-line envelopes) are excluded from Exception Review', () => {
+    const metrics = [
+        2000,
+        {
+            cxs: [
+                // Normal single staff (height = 64)
+                { cs: [100, 116, 132, 148, 164], xs: { x1: 100, x2: 1900 } },
+                // Auto-combined divisi
+                { cs: [240, 420], xs: { x1: 100, x2: 1900 }, autoDivisi: { width: 2000, staves: [] } },
+                // Manually merged divisi (trainingDivisi)
+                { cs: [500, 680], xs: { x1: 100, x2: 1900 }, trainingDivisi: true },
+                // Older tall 2-line combined envelope (height = 180 > 1.65 * 64) without explicit flag
+                { cs: [760, 940], xs: { x1: 100, x2: 1900 } }
+            ],
+            bxs: [
+                [100, 500, 1000, 1900],
+                [100, 500, 1000, 1900],
+                [100, 500, 1000, 1900],
+                [100, 500, 1000, 1900]
+            ],
+            reviewSignals: [
+                { t: 0.394, sp: 16, gap: 0, trim: 0, divisi: 0, acc: [{ x: 500, s: 0.55 }], rej: [], nms: [] },
+                { t: 0.394, sp: 16, gap: 0, trim: 0, divisi: 1, acc: [{ x: 500, s: 0.55 }], rej: [{ x: 750, s: 0.25 }], nms: [] },
+                { t: 0.394, sp: 16, gap: 0, trim: 0, divisi: 1, acc: [{ x: 500, s: 0.55 }], rej: [{ x: 750, s: 0.25 }], nms: [] },
+                { t: 0.394, sp: 16, gap: 0, trim: 0, divisi: 0, acc: [{ x: 500, s: 0.55 }], rej: [{ x: 750, s: 0.25 }], nms: [] }
+            ]
+        }
+    ];
+
+    const queue = review.buildExceptionQueue(metrics, { preset: 'thorough' });
+    assert.ok(queue.length > 0);
+    assert.equal(queue.every(i => i.systemIndex === 0), true);
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 3, 500, 1), null);
 });

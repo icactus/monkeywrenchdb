@@ -35,6 +35,32 @@
         }
     };
 
+    const KIND_ORDER = {
+        borderline_reject: 1,
+        low_accept: 2,
+        nms_conflict: 3,
+        narrow_measure: 4,
+        wide_measure: 5,
+        mmr_tacet: 6,
+        mmr_suggest: 7,
+        mmr_verify: 8,
+        gap_staff: 9,
+        trimmed_end: 10
+    };
+
+    const KIND_GROUP_LABELS = {
+        borderline_reject: 'Missed barlines',
+        low_accept: 'Uncertain barlines',
+        nms_conflict: 'Close barlines',
+        narrow_measure: 'Narrow measures',
+        wide_measure: 'Wide measures',
+        mmr_tacet: 'TACET rests',
+        mmr_suggest: 'Suggested rests',
+        mmr_verify: 'Auto-filled rests',
+        gap_staff: 'Gap staves',
+        trimmed_end: 'Trimmed ends'
+    };
+
     function median(values) {
         if (!values.length) return 0;
         const sorted = values.slice().sort((a, b) => a - b);
@@ -68,16 +94,47 @@
         return false;
     }
 
+    function estimateMedianSingleStaffHeight(metrics) {
+        const heights = [];
+        if (!Array.isArray(metrics)) return 0;
+        for (let p = 1; p < metrics.length; p++) {
+            const cxs = metrics[p]?.cxs;
+            if (!Array.isArray(cxs)) continue;
+            for (const st of cxs) {
+                if (!st || st.autoDivisi || st.trainingDivisi) continue;
+                const lines = Array.isArray(st.cs) ? st.cs : [];
+                if (lines.length === 5) {
+                    const h = Math.abs(lines[4] - lines[0]);
+                    if (Number.isFinite(h) && h > 0) heights.push(h);
+                }
+            }
+        }
+        return median(heights);
+    }
+
+    function isDivisiSystem(system, sig, medianSingleHeight) {
+        if (!system || typeof system !== 'object') return false;
+        if (system.autoDivisi || system.trainingDivisi || sig?.divisi) return true;
+        const lines = Array.isArray(system.cs) ? system.cs : [];
+        if (lines.length > 5) return true;
+        if (lines.length === 2 && medianSingleHeight > 0) {
+            const h = Math.abs(lines[1] - lines[0]);
+            if (Number.isFinite(h) && h > medianSingleHeight * 1.65) return true;
+        }
+        return false;
+    }
+
     function buildExceptionQueue(metrics, options) {
         options = options || {};
         const presetName = PRESETS[options.preset] ? options.preset : 'balanced';
         const preset = PRESETS[presetName];
         const dismissed = options.dismissed instanceof Set ? options.dismissed : new Set();
-        const sortMode = options.sort === 'risk' ? 'risk' : 'page';
+        const sortMode = options.sort === 'risk' ? 'risk' : (options.sort === 'page' ? 'page' : 'type');
         if (!Array.isArray(metrics) || metrics.length < 2 || !(metrics[0] > 0)) return [];
 
         const width = metrics[0];
         const narrowPxFloor = 3 * width / 1000;
+        const medianSingleHeight = estimateMedianSingleStaffHeight(metrics);
         const items = [];
 
         for (let pageNumber = 1; pageNumber < metrics.length; pageNumber++) {
@@ -92,6 +149,7 @@
                 if (!system || !Array.isArray(bars) || bars.length < 2) continue;
 
                 const sig = signals[systemIndex] || null;
+                if (isDivisiSystem(system, sig, medianSingleHeight)) continue;
                 const spatium = estimateSpatium(system, sig, width);
                 const minGap = Math.max(3, 2 * spatium);
                 const matchTol = Math.max(4, 0.6 * spatium);
@@ -344,8 +402,14 @@
 
         if (sortMode === 'risk') {
             items.sort((a, b) => (b.risk - a.risk) || (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x));
-        } else {
+        } else if (sortMode === 'page') {
             items.sort((a, b) => (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x));
+        } else {
+            items.sort((a, b) =>
+                ((KIND_ORDER[a.kind] || 99) - (KIND_ORDER[b.kind] || 99)) ||
+                ((b.mmrAltMatchesRef ? 1 : 0) - (a.mmrAltMatchesRef ? 1 : 0)) ||
+                (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x)
+            );
         }
         return items;
     }
@@ -459,7 +523,8 @@
         const system = page?.cxs?.[systemIndex];
         const bars = page?.bxs?.[systemIndex];
         if (!system || !Array.isArray(bars) || bars.length < 2) return null;
-        if (system.autoDivisi || system.trainingDivisi) return null;
+        const sig = Array.isArray(page.reviewSignals) ? page.reviewSignals[systemIndex] : null;
+        if (isDivisiSystem(system, sig, estimateMedianSingleStaffHeight(metrics))) return null;
         const leftAbs = Math.abs(bars[0]);
         const rightAbs = Math.abs(bars[bars.length - 1]);
         if (!Number.isFinite(metricX) || metricX <= leftAbs + 1 || metricX >= rightAbs - 1) return null;
@@ -515,7 +580,7 @@
     const state = {
         open: false,
         preset: 'balanced',
-        sort: 'page',
+        sort: 'type',
         hideOverlays: false,
         index: 0,
         queue: [],
@@ -530,7 +595,7 @@
     };
 
     let dialog, triggerBtn, progressPill, countBanner, presetSelect, sortSelect,
-        noticeEl, bodyEl, actionsEl, stripCanvas, loadingEl, metaBadge, metaLoc,
+        typeBarEl, noticeEl, bodyEl, actionsEl, stripCanvas, loadingEl, metaBadge, metaLoc,
         metaDetail, canvasHint;
 
     function getMetrics() {
@@ -1259,6 +1324,57 @@
         actionsEl.append(leftGroup, rightGroup);
     }
 
+    function renderTypeBar(activeItem) {
+        if (!typeBarEl) return;
+        const total = state.queue.length;
+        if (!total) {
+            typeBarEl.hidden = true;
+            typeBarEl.innerHTML = '';
+            return;
+        }
+        const groups = [];
+        const byKind = new Map();
+        for (let i = 0; i < total; i++) {
+            const k = state.queue[i].kind;
+            let entry = byKind.get(k);
+            if (!entry) {
+                entry = { kind: k, firstIndex: i, count: 0 };
+                byKind.set(k, entry);
+                groups.push(entry);
+            }
+            entry.count++;
+        }
+        // In non-type sort modes, display pills in stable KIND_ORDER
+        if (state.sort !== 'type') {
+            groups.sort((a, b) => (KIND_ORDER[a.kind] || 99) - (KIND_ORDER[b.kind] || 99));
+        }
+        typeBarEl.hidden = false;
+        typeBarEl.innerHTML = '';
+        for (const g of groups) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'er-type-pill' + (activeItem && activeItem.kind === g.kind ? ' is-active' : '');
+            btn.dataset.kind = g.kind;
+            if (activeItem && activeItem.kind === g.kind) {
+                btn.setAttribute('aria-current', 'true');
+            }
+            const labelSpan = document.createElement('span');
+            labelSpan.textContent = KIND_GROUP_LABELS[g.kind] || g.kind;
+            const countSpan = document.createElement('span');
+            countSpan.className = 'er-type-pill-count';
+            countSpan.textContent = String(g.count);
+            btn.append(labelSpan, countSpan);
+            btn.addEventListener('click', () => {
+                state.pinnedItem = null;
+                state.index = g.firstIndex;
+                btn.blur();
+                renderDialog();
+                dialog?.focus?.();
+            });
+            typeBarEl.appendChild(btn);
+        }
+    }
+
     function renderDialog() {
         if (!dialog || !state.open) return;
         syncCountBanner();
@@ -1271,9 +1387,25 @@
 
         const item = getActiveItem();
         const total = state.queue.length;
-        progressPill.textContent = state.pinnedItem
-            ? (total ? `Edited · ${total} remaining` : 'Edited · press A to finish')
-            : (total ? `${state.index + 1} of ${total} remaining` : 'All clear');
+        renderTypeBar(item);
+        if (state.pinnedItem) {
+            progressPill.textContent = total ? `Edited · ${total} remaining` : 'Edited · press A to finish';
+        } else if (!total) {
+            progressPill.textContent = 'All clear';
+        } else if (state.sort === 'type' && item) {
+            let groupPos = 0, groupTotal = 0;
+            for (let i = 0; i < total; i++) {
+                if (state.queue[i].kind === item.kind) {
+                    groupTotal++;
+                    if (i <= state.index) groupPos = groupTotal;
+                }
+            }
+            progressPill.textContent = groupTotal < total
+                ? `${groupPos} of ${groupTotal} in group · ${total} left`
+                : `${state.index + 1} of ${total} remaining`;
+        } else {
+            progressPill.textContent = `${state.index + 1} of ${total} remaining`;
+        }
 
         if (!item) {
             const countState = countBanner?.dataset.state;
@@ -1444,7 +1576,7 @@
         sortLabel.textContent = 'Order';
         sortSelect = document.createElement('select');
         sortSelect.id = 'er-sort-select';
-        [['page', 'Page order'], ['risk', 'Highest risk']].forEach(([val, text]) => {
+        [['type', 'Grouped by type'], ['page', 'Page order'], ['risk', 'Highest risk']].forEach(([val, text]) => {
             const opt = document.createElement('option');
             opt.value = val;
             opt.textContent = text;
@@ -1470,6 +1602,11 @@
 
         controls.append(presetLabel, sortLabel, closeBtn);
         header.append(titleGroup, controls);
+
+        typeBarEl = document.createElement('div');
+        typeBarEl.id = 'er-type-bar';
+        typeBarEl.className = 'er-type-bar';
+        typeBarEl.hidden = true;
 
         noticeEl = document.createElement('div');
         noticeEl.className = 'er-notice';
@@ -1500,7 +1637,7 @@
         actionsEl = document.createElement('div');
         actionsEl.className = 'er-actions';
 
-        dialog.append(header, noticeEl, bodyEl, actionsEl);
+        dialog.append(header, typeBarEl, noticeEl, bodyEl, actionsEl);
         dialog.addEventListener('close', () => {
             state.open = false;
             updateTriggerButton();

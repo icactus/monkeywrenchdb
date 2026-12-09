@@ -1798,7 +1798,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
         sp: Math.round(spatium * 100) / 100,
         gap: options.gapRecovered ? 1 : 0,
         trim: options.trimmedEnd ? 1 : 0,
-        divisi: system && system.autoDivisi ? 1 : 0,
+        divisi: system && (system.autoDivisi || system.trainingDivisi) ? 1 : 0,
         acc: accepted,
         rej: rejected,
         nms: nmsConflicts
