@@ -410,6 +410,7 @@
         hideOverlays: false,
         index: 0,
         queue: [],
+        pinnedItem: null,
         dismissed: new Set(),
         undoStack: [],
         stats: { confirmed: 0, added: 0, removed: 0, swapped: 0 },
@@ -440,10 +441,15 @@
             !window.SynpdfAutoBarlines?.running);
     }
 
+    function getActiveItem() {
+        return state.pinnedItem || state.queue[state.index] || null;
+    }
+
     function resetSessionIfDocChanged() {
         const key = currentDocKey();
         if (key !== state.documentKey) {
             state.documentKey = key;
+            state.pinnedItem = null;
             state.dismissed.clear();
             state.undoStack = [];
             state.stats = { confirmed: 0, added: 0, removed: 0, swapped: 0 };
@@ -729,8 +735,9 @@
     }
 
     function actDismissNoLog() {
-        const item = state.queue[state.index];
+        const item = getActiveItem();
         if (!item) return;
+        state.pinnedItem = null;
         state.dismissed.add(item.id);
         state.stats.confirmed++;
         recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed', hasHardCase: false });
@@ -740,14 +747,18 @@
     }
 
     function actConfirm() {
-        const item = state.queue[state.index];
+        const item = getActiveItem();
         if (!item) return;
+        const wasPinned = Boolean(state.pinnedItem);
+        state.pinnedItem = null;
         const metrics = getMetrics();
         let hardCase = null;
-        if (item.kind === 'low_accept') {
-            hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 1);
-        } else if (item.kind === 'borderline_reject') {
-            hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 0);
+        if (!wasPinned) {
+            if (item.kind === 'low_accept') {
+                hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 1);
+            } else if (item.kind === 'borderline_reject') {
+                hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 0);
+            }
         }
         state.dismissed.add(item.id);
         state.stats.confirmed++;
@@ -765,8 +776,9 @@
     }
 
     function actAddCandidate() {
-        const item = state.queue[state.index];
+        const item = getActiveItem();
         if (!item) return;
+        state.pinnedItem = null;
         const targetX = item.kind === 'nms_conflict' ? item.altX : item.x;
         const metrics = getMetrics();
         const res = addBarlineToMetrics(metrics, item.page, item.systemIndex, targetX);
@@ -802,8 +814,9 @@
     }
 
     function actRemoveBarline() {
-        const item = state.queue[state.index];
+        const item = getActiveItem();
         if (!item) return;
+        state.pinnedItem = null;
         const targetX = item.kind === 'narrow_measure' ? item.removableX : item.x;
         if (!Number.isFinite(targetX)) {
             actOpenOnPage();
@@ -843,8 +856,9 @@
     }
 
     function actSwapBarline() {
-        const item = state.queue[state.index];
+        const item = getActiveItem();
         if (!item || item.kind !== 'nms_conflict') return;
+        state.pinnedItem = null;
         const metrics = getMetrics();
         const res = swapBarlineInMetrics(metrics, item.page, item.systemIndex, item.x, item.altX, Math.max(6, item.spatium * 0.7));
         state.dismissed.add(item.id);
@@ -885,6 +899,7 @@
         }
         recomputeQueue(false);
         if (entry.id) {
+            state.pinnedItem = null;
             const idx = state.queue.findIndex(item => item.id === entry.id);
             if (idx >= 0) state.index = idx;
         }
@@ -893,13 +908,18 @@
     }
 
     function actStep(delta) {
-        if (!state.queue.length) return;
+        state.pinnedItem = null;
+        if (!state.queue.length) {
+            renderDialog();
+            return;
+        }
         state.index = (state.index + delta + state.queue.length) % state.queue.length;
         renderDialog();
     }
 
     function actOpenOnPage() {
-        const item = state.queue[state.index];
+        const item = getActiveItem();
+        state.pinnedItem = null;
         closeDialog();
         if (!item) return;
         if (typeof window.setPagenum$$module$synpdf === 'function') {
@@ -973,8 +993,9 @@
                 yJson: Math.round((bounds.top + bounds.bottom) / 2)
             });
         }
-        renderCurrentCardCanvas(item);
+        state.pinnedItem = item;
         updateTriggerButton();
+        renderDialog();
     }
 
     function buildActionButtons(item) {
@@ -995,7 +1016,11 @@
         }
 
         if (item) {
-            if (item.kind === 'low_accept') {
+            if (state.pinnedItem) {
+                leftGroup.append(
+                    makeBtn('Done / Next', 'A', 'er-btn-primary', actConfirm)
+                );
+            } else if (item.kind === 'low_accept') {
                 leftGroup.append(
                     makeBtn('Keep barline', 'A', 'er-btn-primary', actConfirm),
                     makeBtn('Remove barline', 'X', 'er-btn-danger', actRemoveBarline),
@@ -1049,10 +1074,13 @@
             noticeEl.textContent = 'No CNN confidence scores are saved on this draft yet — showing structural anomalies only. Click Rerun detection to include borderline CNN barline scores.';
         }
 
+        const item = getActiveItem();
         const total = state.queue.length;
-        progressPill.textContent = total ? `${state.index + 1} of ${total} remaining` : 'All clear';
+        progressPill.textContent = state.pinnedItem
+            ? (total ? `Edited · ${total} remaining` : 'Edited · press A to finish')
+            : (total ? `${state.index + 1} of ${total} remaining` : 'All clear');
 
-        if (!total) {
+        if (!item) {
             const countState = countBanner?.dataset.state;
             const canWiden = state.preset !== 'thorough' && hasSignals;
             bodyEl.innerHTML = '';
@@ -1114,7 +1142,6 @@
             return;
         }
 
-        const item = state.queue[state.index];
         // Ensure card skeleton exists inside bodyEl
         if (!bodyEl.contains(stripCanvas)) {
             bodyEl.innerHTML = '';
@@ -1162,6 +1189,7 @@
 
     function closeDialog() {
         state.open = false;
+        state.pinnedItem = null;
         if (dialog?.open) {
             if (typeof dialog.close === 'function') dialog.close();
             else dialog.removeAttribute('open');
@@ -1206,6 +1234,7 @@
         presetSelect.value = state.preset;
         presetSelect.addEventListener('change', () => {
             state.preset = presetSelect.value;
+            state.pinnedItem = null;
             presetSelect.blur();
             recomputeQueue(false);
             renderDialog();
@@ -1227,6 +1256,7 @@
         sortSelect.value = state.sort;
         sortSelect.addEventListener('change', () => {
             state.sort = sortSelect.value;
+            state.pinnedItem = null;
             sortSelect.blur();
             recomputeQueue(true);
             renderDialog();
@@ -1303,7 +1333,7 @@
         // Modal is open: capture review shortcuts so main editor keys don't fire behind it
         const key = event.key;
         const lower = key.toLowerCase();
-        const item = state.queue[state.index];
+        const item = getActiveItem();
 
         if (lower === 'z') {
             event.preventDefault();
@@ -1316,7 +1346,7 @@
         if (lower === 'a' || key === 'Enter') {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (item.kind === 'borderline_reject') actAddCandidate();
+            if (!state.pinnedItem && item.kind === 'borderline_reject') actAddCandidate();
             else actConfirm();
         } else if (lower === 'x' || key === 'Backspace') {
             event.preventDefault();
