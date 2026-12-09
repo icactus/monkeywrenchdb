@@ -1,28 +1,32 @@
 /**
- * multimeasure-rest-detect.js — Browser-side 2000-px multimeasure rest detector
+ * multimeasure-rest-detect.js — Browser-side 2000-px two-stage ONNX multimeasure rest detector
  *
- * Mirrors scripts/detect_multimeasure_rests.py 1:1 using staff-interior geometry
- * plus the 28x28 11-class ONNX digit CNN (../models/rest-digit-cnn.onnx) via
- * ONNX Runtime Web (ort).
+ * Mirrors scripts/detect_multimeasure_rests.py 1:1 using ONNX Runtime Web (ort):
+ *   Stage 1 (../models/mmr-presence-cnn.onnx): 64x96 measure crop -> P(is_multimeasure_rest)
+ *     (falls back to staff-interior geometry rules if presence model is unavailable)
+ *   Stage 2 (../models/rest-digit-cnn.onnx): 28x28 11-class digit reader with touching
+ *     2-digit splitting + 3x3 morph-close retry for broken antique strokes -> bar count
  *
  * Auto-fills high-confidence restSplitXs (p >= 0.85) and attaches compact
  * reviewSignals[s].mmr entries for Exception Review (including TACET / unreadable
- * H-bars and alternate digit hypotheses for piece-math matching).
+ * multimeasure rests and alternate digit hypotheses for piece-math matching).
  */
 (function (global) {
     'use strict';
 
+    var PRESENCE_TRIGGER = 0.40;
+    var PRESENCE_TACET_PROB = 0.65;
     var AUTO_APPLY_PROB = 0.85;
     var SUGGEST_PROB = 0.50;
     var REVIEW_BELOW_PROB = 0.96;
 
-    var sessionState = {
-        promise: null,
-        session: null,
-        inputName: null,
-        outputName: null,
-        failed: false
-    };
+    var PRESENCE_H = 64;
+    var PRESENCE_W = 96;
+    var PRESENCE_ABOVE_SP = 3.6;
+    var PRESENCE_BELOW_SP = 1.4;
+
+    var digitSessionState = { promise: null, session: null, inputName: null, outputName: null, failed: false };
+    var presenceSessionState = { promise: null, session: null, inputName: null, outputName: null, failed: false };
 
     function resolveAbsoluteUrl(url) {
         if (!url || typeof url !== 'string') return url;
@@ -43,13 +47,18 @@
         return !!(cfg && cfg.enabled && cfg.modelUrl && global.ort && global.ort.InferenceSession);
     }
 
-    async function getSession() {
-        if (sessionState.session) return sessionState.session;
-        if (sessionState.failed) return null;
-        if (!isAvailable()) return null;
-        if (!sessionState.promise) {
-            sessionState.promise = (async function () {
-                var cfg = getConfig();
+    function isPresenceAvailable() {
+        var cfg = getConfig();
+        return !!(isAvailable() && cfg.presenceModelUrl);
+    }
+
+    async function createCachedSession(state, modelUrl, label) {
+        if (state.session) return state.session;
+        if (state.failed) return null;
+        if (!modelUrl || !global.ort || !global.ort.InferenceSession) return null;
+        if (!state.promise) {
+            state.promise = (async function () {
+                var cfg = getConfig() || {};
                 try {
                     if (global.ort.env && global.ort.env.wasm) {
                         if (cfg.wasmRoot && !global.ort.env.wasm.wasmPaths) {
@@ -59,7 +68,7 @@
                             global.ort.env.wasm.numThreads = 1;
                         }
                     }
-                    var modelSource = resolveAbsoluteUrl(cfg.modelUrl);
+                    var modelSource = resolveAbsoluteUrl(modelUrl);
                     if (typeof fetch === 'function') {
                         try {
                             var resp = await fetch(modelSource);
@@ -72,18 +81,48 @@
                         executionProviders: ['wasm'],
                         graphOptimizationLevel: 'all'
                     });
-                    sessionState.session = session;
-                    sessionState.inputName = (session.inputNames && session.inputNames[0]) || 'input';
-                    sessionState.outputName = (session.outputNames && session.outputNames[0]) || null;
+                    state.session = session;
+                    state.inputName = (session.inputNames && session.inputNames[0]) || 'input';
+                    state.outputName = (session.outputNames && session.outputNames[0]) || null;
                     return session;
                 } catch (err) {
-                    sessionState.failed = true;
-                    console.warn('[MultimeasureRestDetect] ONNX session init failed:', err && err.message ? err.message : err);
+                    state.failed = true;
+                    console.warn('[MultimeasureRestDetect] ' + label + ' ONNX init failed:', err && err.message ? err.message : err);
                     return null;
                 }
             })();
         }
-        return sessionState.promise;
+        return state.promise;
+    }
+
+    async function getSession() {
+        var cfg = getConfig();
+        return createCachedSession(digitSessionState, cfg && cfg.modelUrl, 'digit');
+    }
+
+    async function getPresenceSession() {
+        var cfg = getConfig();
+        return createCachedSession(presenceSessionState, cfg && cfg.presenceModelUrl, 'presence');
+    }
+
+    async function predictPresenceOnnx(crops) {
+        var n = crops.length;
+        if (!n) return new Float32Array(0);
+        var session = await getPresenceSession();
+        if (!session) return null;
+        var cropSize = PRESENCE_H * PRESENCE_W;
+        var batch = new Float32Array(n * cropSize);
+        for (var i = 0; i < n; i++) {
+            batch.set(crops[i], i * cropSize);
+        }
+        var tensor = new global.ort.Tensor('float32', batch, [n, PRESENCE_H, PRESENCE_W, 1]);
+        var feeds = {};
+        feeds[presenceSessionState.inputName] = tensor;
+        var outMap = await session.run(feeds);
+        var outTensor = presenceSessionState.outputName && outMap[presenceSessionState.outputName]
+            ? outMap[presenceSessionState.outputName]
+            : outMap[Object.keys(outMap)[0]];
+        return outTensor.data;
     }
 
     async function predictBlobsOnnx(blobs) {
@@ -97,10 +136,10 @@
         }
         var tensor = new global.ort.Tensor('float32', batch, [n, 28, 28, 1]);
         var feeds = {};
-        feeds[sessionState.inputName] = tensor;
+        feeds[digitSessionState.inputName] = tensor;
         var outMap = await session.run(feeds);
-        var outTensor = sessionState.outputName && outMap[sessionState.outputName]
-            ? outMap[sessionState.outputName]
+        var outTensor = digitSessionState.outputName && outMap[digitSessionState.outputName]
+            ? outMap[digitSessionState.outputName]
             : outMap[Object.keys(outMap)[0]];
         var data = outTensor.data;
         var rows = new Array(n);
@@ -119,6 +158,88 @@
         return gray;
     }
 
+    function resizeGrayToFloatInk(srcGray, srcW, srcH, dstW, dstH, useArea) {
+        var out = new Float32Array(dstW * dstH);
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return out;
+        if (useArea) {
+            var scaleX = srcW / dstW;
+            var scaleY = srcH / dstH;
+            for (var dy = 0; dy < dstH; dy++) {
+                var sy0 = dy * scaleY;
+                var sy1 = (dy + 1) * scaleY;
+                var iy0 = Math.floor(sy0);
+                var iy1 = Math.min(srcH, Math.ceil(sy1));
+                for (var dx = 0; dx < dstW; dx++) {
+                    var sx0 = dx * scaleX;
+                    var sx1 = (dx + 1) * scaleX;
+                    var ix0 = Math.floor(sx0);
+                    var ix1 = Math.min(srcW, Math.ceil(sx1));
+                    var sum = 0.0;
+                    var wsum = 0.0;
+                    for (var sy = iy0; sy < iy1; sy++) {
+                        var wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0);
+                        var rowOff = sy * srcW;
+                        for (var sx = ix0; sx < ix1; sx++) {
+                            var wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0);
+                            var wt = wx * wy;
+                            sum += srcGray[rowOff + sx] * wt;
+                            wsum += wt;
+                        }
+                    }
+                    var val = wsum > 0 ? Math.round(sum / wsum) : 255;
+                    out[dy * dstW + dx] = (255.0 - val) / 255.0;
+                }
+            }
+        } else {
+            for (var by = 0; by < dstH; by++) {
+                var fy = (by + 0.5) * (srcH / dstH) - 0.5;
+                var yLo = Math.max(0, Math.min(srcH - 1, Math.floor(fy)));
+                var yHi = Math.max(0, Math.min(srcH - 1, yLo + 1));
+                var ty = Math.max(0, Math.min(1, fy - yLo));
+                for (var bx = 0; bx < dstW; bx++) {
+                    var fx = (bx + 0.5) * (srcW / dstW) - 0.5;
+                    var xLo = Math.max(0, Math.min(srcW - 1, Math.floor(fx)));
+                    var xHi = Math.max(0, Math.min(srcW - 1, xLo + 1));
+                    var tx = Math.max(0, Math.min(1, fx - xLo));
+                    var v00 = srcGray[yLo * srcW + xLo];
+                    var v01 = srcGray[yLo * srcW + xHi];
+                    var v10 = srcGray[yHi * srcW + xLo];
+                    var v11 = srcGray[yHi * srcW + xHi];
+                    var v0 = v00 + (v01 - v00) * tx;
+                    var v1 = v10 + (v11 - v10) * tx;
+                    var interp = Math.round(v0 + (v1 - v0) * ty);
+                    out[by * dstW + bx] = (255.0 - interp) / 255.0;
+                }
+            }
+        }
+        return out;
+    }
+
+    function extractPresenceCrop(gray, gw, gh, x0, x1, top, bot, sp) {
+        var y0 = Math.round(top - PRESENCE_ABOVE_SP * sp);
+        var y1 = Math.round(bot + PRESENCE_BELOW_SP * sp);
+        var pw = x1 - x0;
+        var ph = y1 - y0;
+        if (pw <= 2 || ph <= 4) return null;
+        var sy0 = Math.max(0, y0);
+        var sy1 = Math.min(gh, y1);
+        var sx0 = Math.max(0, x0);
+        var sx1 = Math.min(gw, x1);
+        if (sy1 <= sy0 || sx1 <= sx0) return null;
+
+        var patch = new Uint8Array(pw * ph);
+        patch.fill(255);
+        for (var y = sy0; y < sy1; y++) {
+            var dstRow = (y - y0) * pw + (sx0 - x0);
+            var srcRow = y * gw + sx0;
+            for (var x = 0; x < sx1 - sx0; x++) {
+                patch[dstRow + x] = gray[srcRow + x];
+            }
+        }
+        var useArea = pw > PRESENCE_W || ph > PRESENCE_H;
+        return resizeGrayToFloatInk(patch, pw, ph, PRESENCE_W, PRESENCE_H, useArea);
+    }
+
     function normalizeDigitBlob(cropGray, w, h) {
         var out = new Float32Array(28 * 28);
         if (w <= 0 || h <= 0) return out;
@@ -127,58 +248,48 @@
         var nh = Math.max(1, Math.round(h * scale));
         var y0 = Math.floor((28 - nh) / 2);
         var x0 = Math.floor((28 - nw) / 2);
-
-        if (scale < 1.0) {
-            // Area averaging (matches cv2.INTER_AREA)
-            var scaleX = w / nw;
-            var scaleY = h / nh;
-            for (var dy = 0; dy < nh; dy++) {
-                var sy0 = dy * scaleY;
-                var sy1 = (dy + 1) * scaleY;
-                var iy0 = Math.floor(sy0);
-                var iy1 = Math.min(h, Math.ceil(sy1));
-                for (var dx = 0; dx < nw; dx++) {
-                    var sx0 = dx * scaleX;
-                    var sx1 = (dx + 1) * scaleX;
-                    var ix0 = Math.floor(sx0);
-                    var ix1 = Math.min(w, Math.ceil(sx1));
-                    var sum = 0.0;
-                    var wsum = 0.0;
-                    for (var sy = iy0; sy < iy1; sy++) {
-                        var wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0);
-                        var rowOff = sy * w;
-                        for (var sx = ix0; sx < ix1; sx++) {
-                            var wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0);
-                            var wt = wx * wy;
-                            sum += cropGray[rowOff + sx] * wt;
-                            wsum += wt;
-                        }
-                    }
-                    var val = wsum > 0 ? Math.round(sum / wsum) : 255;
-                    out[(y0 + dy) * 28 + (x0 + dx)] = (255.0 - val) / 255.0;
-                }
+        var resized = resizeGrayToFloatInk(cropGray, w, h, nw, nh, scale < 1.0);
+        for (var dy = 0; dy < nh; dy++) {
+            for (var dx = 0; dx < nw; dx++) {
+                out[(y0 + dy) * 28 + (x0 + dx)] = resized[dy * nw + dx];
             }
-        } else {
-            // Bilinear interpolation (matches cv2.INTER_LINEAR)
-            for (var by = 0; by < nh; by++) {
-                var fy = (by + 0.5) * (h / nh) - 0.5;
-                var yLo = Math.max(0, Math.min(h - 1, Math.floor(fy)));
-                var yHi = Math.max(0, Math.min(h - 1, yLo + 1));
-                var ty = Math.max(0, Math.min(1, fy - yLo));
-                for (var bx = 0; bx < nw; bx++) {
-                    var fx = (bx + 0.5) * (w / nw) - 0.5;
-                    var xLo = Math.max(0, Math.min(w - 1, Math.floor(fx)));
-                    var xHi = Math.max(0, Math.min(w - 1, xLo + 1));
-                    var tx = Math.max(0, Math.min(1, fx - xLo));
-                    var v00 = cropGray[yLo * w + xLo];
-                    var v01 = cropGray[yLo * w + xHi];
-                    var v10 = cropGray[yHi * w + xLo];
-                    var v11 = cropGray[yHi * w + xHi];
-                    var v0 = v00 + (v01 - v00) * tx;
-                    var v1 = v10 + (v11 - v10) * tx;
-                    var interp = Math.round(v0 + (v1 - v0) * ty);
-                    out[(y0 + by) * 28 + (x0 + bx)] = (255.0 - interp) / 255.0;
+        }
+        return out;
+    }
+
+    function morphClose3x3(bw, w, h) {
+        var dil = new Uint8Array(w * h);
+        for (var y = 0; y < h; y++) {
+            var yLo = y > 0 ? y - 1 : 0;
+            var yHi = y + 1 < h ? y + 1 : h - 1;
+            for (var x = 0; x < w; x++) {
+                var xLo = x > 0 ? x - 1 : 0;
+                var xHi = x + 1 < w ? x + 1 : w - 1;
+                var hit = 0;
+                for (var ny = yLo; ny <= yHi && !hit; ny++) {
+                    var row = ny * w;
+                    for (var nx = xLo; nx <= xHi; nx++) {
+                        if (bw[row + nx]) { hit = 1; break; }
+                    }
                 }
+                dil[y * w + x] = hit;
+            }
+        }
+        var out = new Uint8Array(w * h);
+        for (var y2 = 0; y2 < h; y2++) {
+            var yLo2 = y2 > 0 ? y2 - 1 : 0;
+            var yHi2 = y2 + 1 < h ? y2 + 1 : h - 1;
+            for (var x2 = 0; x2 < w; x2++) {
+                var xLo2 = x2 > 0 ? x2 - 1 : 0;
+                var xHi2 = x2 + 1 < w ? x2 + 1 : w - 1;
+                var all = 1;
+                for (var ny2 = yLo2; ny2 <= yHi2 && all; ny2++) {
+                    var row2 = ny2 * w;
+                    for (var nx2 = xLo2; nx2 <= xHi2; nx2++) {
+                        if (!dil[row2 + nx2]) { all = 0; break; }
+                    }
+                }
+                out[y2 * w + x2] = all;
             }
         }
         return out;
@@ -188,7 +299,7 @@
         var total = w * h;
         var labels = new Int32Array(total);
         var queue = new Int32Array(total);
-        var stats = []; // 1-based: stats[lbl - 1]
+        var stats = [];
         var nextLabel = 0;
 
         for (var idx = 0; idx < total; idx++) {
@@ -300,7 +411,7 @@
         return [estTop + bestShift, estBot + bestShift, sp];
     }
 
-    function detectInteriorSymbol(gray, gw, gh, x0, x1, top, sp, isSysStart) {
+    function skipSystemStartPrefix(gray, gw, gh, x0, x1, top, sp, isSysStart) {
         var scanX0 = x0;
         if (isSysStart && (x1 - x0) > Math.floor(4.0 * sp)) {
             var sp3Y0 = Math.max(0, Math.round(top + 3.22 * sp));
@@ -328,7 +439,11 @@
                 scanX0 = Math.min(x1 - Math.floor(1.4 * sp), x0 + lastIdx + Math.floor(0.30 * sp));
             }
         }
+        return scanX0;
+    }
 
+    function detectInteriorSymbol(gray, gw, gh, x0, x1, top, sp, isSysStart) {
+        var scanX0 = skipSystemStartPrefix(gray, gw, gh, x0, x1, top, sp, isSysStart);
         var w = x1 - scanX0;
         if (w < Math.floor(1.0 * sp)) {
             return { kind: null, scanX0: scanX0, blockXs: [] };
@@ -372,7 +487,6 @@
             return { kind: null, scanX0: scanX0, blockXs: [] };
         }
 
-        // 1. Horizontal H-bar centered on line 2
         var midBand = bandDark(1.74, 2.26);
         var aboveBar = bandDark(1.12, 1.48);
         var belowBar = bandDark(2.52, 2.88);
@@ -392,7 +506,6 @@
             return { kind: strong ? 'hbar_strong' : 'hbar', scanX0: scanX0, blockXs: [] };
         }
 
-        // 2. Diagonal/slanted H-bar across s1..s2
         var diagY0 = Math.max(0, Math.round(top + 1.15 * sp));
         var diagY1 = Math.min(gh, Math.max(diagY0 + 1, Math.round(top + 2.85 * sp)));
         var diagH = diagY1 - diagY0;
@@ -429,7 +542,6 @@
             }
         }
 
-        // 3. Breitkopf/Boosey vertical rest blocks (2-bar or 4-bar)
         var runs = [];
         var curStart = -1;
         for (var bi = 0; bi < w; bi++) {
@@ -463,13 +575,69 @@
         return { kind: null, scanX0: scanX0, blockXs: [] };
     }
 
-    function extractCandidateBlobs(gray, gw, gh, scanX0, x1, top, sp, blockXs) {
-        var y0 = Math.max(0, Math.round(top - 3.3 * sp));
-        var y1 = Math.min(gh, Math.max(y0 + 5, Math.round(top - 0.10 * sp)));
+    function splitTouchingBlob(subGray, bx, by, w, h) {
+        var lo = Math.max(2, Math.round(0.25 * w));
+        var hi = Math.min(w - 2, Math.round(0.75 * w));
+        if (hi <= lo) return null;
+        var bestCol = lo;
+        var bestInk = Infinity;
+        for (var x = lo; x < hi; x++) {
+            var ink = 0;
+            for (var y = 0; y < h; y++) {
+                if (subGray[y * w + x] < 175) ink++;
+            }
+            if (ink < bestInk) {
+                bestInk = ink;
+                bestCol = x;
+            }
+        }
+        var ranges = [[0, bestCol], [bestCol, w]];
+        var parts = [];
+        for (var r = 0; r < 2; r++) {
+            var sx0 = ranges[r][0], sx1 = ranges[r][1];
+            var minX = sx1, maxX = -1, minY = h, maxY = -1, cnt = 0;
+            for (var py = 0; py < h; py++) {
+                var row = py * w;
+                for (var px = sx0; px < sx1; px++) {
+                    if (subGray[row + px] < 175) {
+                        cnt++;
+                        if (px < minX) minX = px;
+                        if (px > maxX) maxX = px;
+                        if (py < minY) minY = py;
+                        if (py > maxY) maxY = py;
+                    }
+                }
+            }
+            if (cnt < 4 || maxX < minX || maxY < minY) return null;
+            var pw = maxX - minX + 1;
+            var ph = maxY - minY + 1;
+            var crop = new Uint8Array(pw * ph);
+            for (var cy = 0; cy < ph; cy++) {
+                var sRow = (minY + cy) * w + minX;
+                var dRow = cy * pw;
+                for (var cx = 0; cx < pw; cx++) {
+                    crop[dRow + cx] = subGray[sRow + cx];
+                }
+            }
+            parts.push({
+                x: bx + minX,
+                y: by + minY,
+                w: pw,
+                h: ph,
+                by_bot: by + maxY + 1,
+                blob: normalizeDigitBlob(crop, pw, ph)
+            });
+        }
+        return parts;
+    }
+
+    function extractCandidateBlobs(gray, gw, gh, scanX0, x1, top, sp, blockXs, morphClose) {
+        var y0 = Math.max(0, Math.round(top - 4.2 * sp));
+        var y1 = Math.min(gh, Math.max(y0 + 5, Math.round(top - 0.08 * sp)));
         var bh = y1 - y0;
         var bwW = x1 - scanX0;
         if (bh <= 4 || bwW <= 4) {
-            return { cands: [], nearTopInk: null, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp };
+            return { cands: [], splitPairs: [], nearTopInk: null, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp };
         }
 
         var bw = new Uint8Array(bh * bwW);
@@ -480,9 +648,11 @@
                 if (gray[gOff + x] < 165) bw[bOff + x] = 1;
             }
         }
+        if (morphClose) {
+            bw = morphClose3x3(bw, bwW, bh);
+        }
         var cc = connectedComponents8(bw, bwW, bh);
 
-        // Identify hollow rehearsal boxes
         var boxes = [];
         for (var i = 0; i < cc.stats.length; i++) {
             var st = cc.stats[i];
@@ -510,13 +680,14 @@
         }
 
         var cands = [];
+        var splitPairs = [];
         for (var j = 0; j < cc.stats.length; j++) {
             var c = cc.stats[j];
-            if (c.y <= 0 || c.x <= 0 || c.x + c.w >= bwW) continue;
-            if (c.h < 0.72 * sp || c.h > 2.4 * sp || c.w < 0.15 * sp || c.w > 1.7 * sp || c.area < 0.11 * sp * sp) {
+            if (c.x <= 0 || c.x + c.w >= bwW) continue;
+            if (c.h < 0.65 * sp || c.h > 2.6 * sp || c.w < 0.15 * sp || c.w > 2.6 * sp || c.area < 0.10 * sp * sp) {
                 continue;
             }
-            if (bh - (c.y + c.h) > 1.5 * sp) continue;
+            if (bh - (c.y + c.h) > 2.2 * sp) continue;
             var midX = c.x + 0.5 * c.w;
             var midY = c.y + 0.5 * c.h;
             var insideBox = false;
@@ -538,6 +709,7 @@
                     crop[dstOff + rx] = cc.labels[srcLblOff + rx] === c.label ? gray[srcGrayOff + rx] : 255;
                 }
             }
+            var candIdx = cands.length;
             cands.push({
                 x: c.x,
                 y: c.y,
@@ -546,12 +718,33 @@
                 by_bot: c.y + c.h,
                 blob: normalizeDigitBlob(crop, c.w, c.h)
             });
+            if (c.w >= 1.15 * c.h && c.w >= 0.90 * sp) {
+                var parts = splitTouchingBlob(crop, c.x, c.y, c.w, c.h);
+                if (parts) {
+                    splitPairs.push({ candIdx: candIdx, parts: parts });
+                }
+            }
         }
 
-        return { cands: cands, nearTopInk: nearTopInk, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp };
+        return { cands: cands, splitPairs: splitPairs, nearTopInk: nearTopInk, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp };
     }
 
-    function decodeNumeralFromProbs(ctx, probsList) {
+    function decodeSingleProb(pr) {
+        var pNonDig = Number(pr[10]);
+        var best1Idx = 0, best1Val = -1, best2Idx = 1, best2Val = -1;
+        for (var d = 0; d < 10; d++) {
+            var v = Number(pr[d]);
+            if (v > best1Val) {
+                best2Idx = best1Idx; best2Val = best1Val;
+                best1Idx = d; best1Val = v;
+            } else if (v > best2Val) {
+                best2Idx = d; best2Val = v;
+            }
+        }
+        return { pNonDig: pNonDig, top2: [[best1Idx, best1Val], [best2Idx, best2Val]] };
+    }
+
+    function decodeNumeralFromProbs(ctx, probsList, useClutterGuard) {
         var nearTopInk = ctx.nearTopInk;
         var bwW = ctx.bwW;
         var bh = ctx.bh;
@@ -560,7 +753,7 @@
         var blockXs = ctx.blockXs;
 
         function totalClutter() {
-            if (!nearTopInk || bwW <= 0) return false;
+            if (!useClutterGuard || !nearTopInk || bwW <= 0) return false;
             var sum = 0;
             for (var i = 0; i < bwW; i++) sum += nearTopInk[i];
             return (sum / Math.max(1, bwW)) > 0.35;
@@ -570,31 +763,50 @@
             return { hyps: [], cluttered: totalClutter() };
         }
 
+        var splitMap = {};
+        var splitBase = ctx.cands.length;
+        for (var spIdx = 0; spIdx < ctx.splitPairs.length; spIdx++) {
+            var pair = ctx.splitPairs[spIdx];
+            splitMap[pair.candIdx] = { off: splitBase + spIdx * 2, parts: pair.parts };
+        }
+
         var digitBlobs = [];
         for (var i = 0; i < ctx.cands.length; i++) {
             var pr = probsList[i];
             if (!pr) continue;
-            var pNonDig = Number(pr[10]);
-            if (pNonDig > 0.65) continue;
-            var best1Idx = 0, best1Val = -1, best2Idx = 1, best2Val = -1;
-            for (var d = 0; d < 10; d++) {
-                var v = Number(pr[d]);
-                if (v > best1Val) {
-                    best2Idx = best1Idx; best2Val = best1Val;
-                    best1Idx = d; best1Val = v;
-                } else if (v > best2Val) {
-                    best2Idx = d; best2Val = v;
+            var dec = decodeSingleProb(pr);
+            var unsplitScore = dec.pNonDig <= 0.65 ? (dec.top2[0][1] * (1.0 - dec.pNonDig)) : 0.0;
+
+            var useSplit = false;
+            var spEntry = splitMap[i];
+            if (spEntry && probsList[spEntry.off] && probsList[spEntry.off + 1]) {
+                var lDec = decodeSingleProb(probsList[spEntry.off]);
+                var rDec = decodeSingleProb(probsList[spEntry.off + 1]);
+                if (lDec.pNonDig <= 0.65 && rDec.pNonDig <= 0.65) {
+                    var splitScore = Math.sqrt(
+                        (lDec.top2[0][1] * (1.0 - lDec.pNonDig)) *
+                        (rDec.top2[0][1] * (1.0 - rDec.pNonDig))
+                    );
+                    if (splitScore > unsplitScore && splitScore >= 0.45) {
+                        useSplit = true;
+                        var lPart = spEntry.parts[0], rPart = spEntry.parts[1];
+                        digitBlobs.push({ x: lPart.x, y: lPart.y, w: lPart.w, h: lPart.h, by_bot: lPart.by_bot, top2: lDec.top2, p_digit: 1.0 - lDec.pNonDig });
+                        digitBlobs.push({ x: rPart.x, y: rPart.y, w: rPart.w, h: rPart.h, by_bot: rPart.by_bot, top2: rDec.top2, p_digit: 1.0 - rDec.pNonDig });
+                    }
                 }
             }
-            digitBlobs.push({
-                x: ctx.cands[i].x,
-                y: ctx.cands[i].y,
-                w: ctx.cands[i].w,
-                h: ctx.cands[i].h,
-                by_bot: ctx.cands[i].by_bot,
-                top2: [[best1Idx, best1Val], [best2Idx, best2Val]],
-                p_digit: 1.0 - pNonDig
-            });
+
+            if (!useSplit && dec.pNonDig <= 0.65 && ctx.cands[i].w <= 1.75 * sp) {
+                digitBlobs.push({
+                    x: ctx.cands[i].x,
+                    y: ctx.cands[i].y,
+                    w: ctx.cands[i].w,
+                    h: ctx.cands[i].h,
+                    by_bot: ctx.cands[i].by_bot,
+                    top2: dec.top2,
+                    p_digit: 1.0 - dec.pNonDig
+                });
+            }
         }
 
         if (!digitBlobs.length) {
@@ -652,16 +864,18 @@
             }
         }
 
-        var clX0 = Math.max(0, bestCl[0].x - Math.floor(0.4 * sp));
-        var clX1 = Math.min(bwW, bestCl[bestCl.length - 1].x + bestCl[bestCl.length - 1].w + Math.floor(0.4 * sp));
-        var clutterSum = 0;
-        for (var cx2 = 0; cx2 < bwW; cx2++) {
-            if (cx2 >= clX0 && cx2 < clX1) continue;
-            clutterSum += nearTopInk[cx2];
-        }
-        var outsideCols = Math.max(1, bwW - (clX1 - clX0));
-        if (clutterSum / outsideCols > 0.35) {
-            return { hyps: [], cluttered: true };
+        if (useClutterGuard && nearTopInk) {
+            var clX0 = Math.max(0, bestCl[0].x - Math.floor(0.4 * sp));
+            var clX1 = Math.min(bwW, bestCl[bestCl.length - 1].x + bestCl[bestCl.length - 1].w + Math.floor(0.4 * sp));
+            var clutterSum = 0;
+            for (var cx2 = 0; cx2 < bwW; cx2++) {
+                if (cx2 >= clX0 && cx2 < clX1) continue;
+                clutterSum += nearTopInk[cx2];
+            }
+            var outsideCols = Math.max(1, bwW - (clX1 - clX0));
+            if (clutterSum / outsideCols > 0.35) {
+                return { hyps: [], cluttered: true };
+            }
         }
 
         var hyps = [[0, 1.0]];
@@ -686,6 +900,18 @@
             }
         }
         return { hyps: valid, cluttered: false };
+    }
+
+    function pushCtxBlobs(candCtx, targetBlobs) {
+        var start = targetBlobs.length;
+        for (var ci = 0; ci < candCtx.cands.length; ci++) {
+            targetBlobs.push(candCtx.cands[ci].blob);
+        }
+        for (var si = 0; si < candCtx.splitPairs.length; si++) {
+            targetBlobs.push(candCtx.splitPairs[si].parts[0].blob);
+            targetBlobs.push(candCtx.splitPairs[si].parts[1].blob);
+        }
+        return { start: start, count: targetBlobs.length - start };
     }
 
     function suppressConsecutiveCounters(systemDetections) {
@@ -724,165 +950,12 @@
         bars.sort(function (a, b) { return Math.abs(a) - Math.abs(b); });
     }
 
-    /**
-     * Detect multimeasure rests on one scanned page.
-     *
-     * @param {ImageData|{gray:Uint8Array,width:number,height:number}} imageSource
-     * @param {object} pageData - { cxs, bxs, reviewSignals }
-     * @param {number} metricWidth - coordinate space width (e.g. 2000)
-     * @param {object} [options] - { autoApply?: boolean, predictFn?: function(blobs) }
-     */
-    async function detectPage(imageSource, pageData, metricWidth, options) {
-        options = options || {};
-        var autoApply = options.autoApply !== false;
-        var predictFn = typeof options.predictFn === 'function' ? options.predictFn : predictBlobsOnnx;
-
-        if (!pageData || !Array.isArray(pageData.cxs) || !Array.isArray(pageData.bxs) ||
-            !pageData.cxs.length || pageData.cxs.length !== pageData.bxs.length) {
-            return pageData;
-        }
-
-        var gw, gh, gray;
-        if (imageSource && imageSource.gray instanceof Uint8Array) {
-            gray = imageSource.gray;
-            gw = imageSource.width;
-            gh = imageSource.height;
-        } else if (imageSource && (imageSource.data || imageSource.pixelData) && imageSource.width) {
-            var rgba = imageSource.data || imageSource.pixelData;
-            gw = imageSource.width;
-            gh = imageSource.height || Math.floor(rgba.length / (imageSource.stride || (gw * 4)));
-            gray = rgbaToGray(rgba, gw, gh);
-        } else {
-            return pageData;
-        }
-
-        if (!options.predictFn && !isAvailable()) {
-            return pageData;
-        }
-
-        var scale = gw / Math.max(1, Number(metricWidth) || gw);
-        var cxs = pageData.cxs;
-        var bxs = pageData.bxs;
-        var signals = Array.isArray(pageData.reviewSignals) && pageData.reviewSignals.length === cxs.length
-            ? pageData.reviewSignals
-            : new Array(cxs.length).fill(null);
-        pageData.reviewSignals = signals;
-
-        // Pass 1: find interior rest symbols and collect all candidate digit blobs for a single batched ONNX run.
-        var pendingMeasures = [];
-        var allBlobs = [];
-
-        for (var sIdx = 0; sIdx < cxs.length; sIdx++) {
-            var staff = cxs[sIdx];
-            var bars = bxs[sIdx];
-            var edges = staffEdges(staff);
-            if (!edges || !Array.isArray(bars) || bars.length < 2 || !staff.xs) continue;
-
-            var xStart = Number(staff.xs.x1);
-            var xEnd = Number(staff.xs.x2);
-            var origBars = bars.slice();
-
-            for (var bIdx = 0; bIdx < origBars.length - 1; bIdx++) {
-                var leftRaw = origBars[bIdx];
-                var rightRaw = origBars[bIdx + 1];
-                if (leftRaw < 0 || rightRaw < 0) continue;
-                var left = Number(leftRaw);
-                var right = Number(rightRaw);
-                if (right - left < 4) continue;
-
-                var r = Math.max(0, Math.min(1, (0.5 * (left + right) - xStart) / Math.max(1.0, xEnd - xStart)));
-                var estTop = ((1.0 - r) * edges[0][0] + r * edges[1][0]) * scale;
-                var estBot = ((1.0 - r) * edges[0][1] + r * edges[1][1]) * scale;
-                var sp0 = (estBot - estTop) / 4.0;
-                var inset = Math.max(4, Math.round(0.28 * sp0));
-                var x0 = Math.max(0, Math.round(left * scale) + inset);
-                var x1 = Math.min(gw, Math.round(right * scale) - inset);
-                if (x1 - x0 < Math.floor(1.2 * sp0)) continue;
-
-                var refined = refineLocalStaff(gray, gw, gh, x0, x1, estTop, estBot);
-                var top = refined[0], sp = refined[2];
-                var isSysStart = Math.abs(left - xStart) < 2.0;
-                var sym = detectInteriorSymbol(gray, gw, gh, x0, x1, top, sp, isSysStart);
-                if (!sym.kind) continue;
-
-                var candCtx = extractCandidateBlobs(gray, gw, gh, sym.scanX0, x1, top, sp, sym.blockXs);
-                var blobStart = allBlobs.length;
-                for (var ci = 0; ci < candCtx.cands.length; ci++) {
-                    allBlobs.push(candCtx.cands[ci].blob);
-                }
-                pendingMeasures.push({
-                    sIdx: sIdx,
-                    edges: edges,
-                    barIdx: bIdx,
-                    left: left,
-                    right: right,
-                    symKind: sym.kind,
-                    candCtx: candCtx,
-                    blobStart: blobStart,
-                    blobCount: candCtx.cands.length
-                });
-            }
-        }
-
-        if (!pendingMeasures.length) {
-            return pageData;
-        }
-
-        // Pass 2: single batched ONNX digit classification for the whole page.
-        var allProbs = allBlobs.length ? await predictFn(allBlobs) : [];
-        if (allBlobs.length && !allProbs) {
-            return pageData;
-        }
-
-        // Pass 3: decode counts per system, apply consecutive-counter veto, auto-fill splits, emit reviewSignals.mmr.
-        var bySystem = {};
-        for (var pm = 0; pm < pendingMeasures.length; pm++) {
-            var item = pendingMeasures[pm];
-            var sliceProbs = item.blobCount ? allProbs.slice(item.blobStart, item.blobStart + item.blobCount) : [];
-            var decoded = decodeNumeralFromProbs(item.candCtx, sliceProbs);
-            if (decoded.cluttered) continue;
-
-            var baseKind = (item.symKind === 'hbar' || item.symKind === 'hbar_strong') ? 'hbar' : item.symKind;
-            var det = null;
-            if (decoded.hyps.length && decoded.hyps[0][1] >= SUGGEST_PROB) {
-                var candC = decoded.hyps[0][0];
-                var candP = decoded.hyps[0][1];
-                if (baseKind === 'block' && candC > 12) continue;
-                var alt = null;
-                if (decoded.hyps.length > 1 && decoded.hyps[1][1] >= 0.10) {
-                    alt = [Math.round(decoded.hyps[1][0]), Math.round(decoded.hyps[1][1] * 10000) / 10000];
-                }
-                det = {
-                    bar_idx: item.barIdx,
-                    x0: Math.round(item.left * 10) / 10,
-                    x1: Math.round(item.right * 10) / 10,
-                    count: Math.round(candC),
-                    p: Math.round(candP * 10000) / 10000,
-                    kind: baseKind,
-                    alt: alt
-                };
-            } else if (item.symKind === 'hbar_strong') {
-                det = {
-                    bar_idx: item.barIdx,
-                    x0: Math.round(item.left * 10) / 10,
-                    x1: Math.round(item.right * 10) / 10,
-                    count: 0,
-                    p: 0.0,
-                    kind: 'tacet',
-                    alt: null
-                };
-            }
-            if (det) {
-                if (!bySystem[item.sIdx]) bySystem[item.sIdx] = { edges: item.edges, dets: [] };
-                bySystem[item.sIdx].dets.push(det);
-            }
-        }
-
+    function commitSystemDetections(pageData, cxs, bxs, signals, bySystem, autoApply, useCounterVeto) {
         var systemKeys = Object.keys(bySystem);
         for (var sk = 0; sk < systemKeys.length; sk++) {
             var sysIdx = Number(systemKeys[sk]);
             var group = bySystem[sysIdx];
-            var dets = suppressConsecutiveCounters(group.dets);
+            var dets = useCounterVeto ? suppressConsecutiveCounters(group.dets) : group.dets;
             if (!dets.length) continue;
 
             var mmrEntries = [];
@@ -918,16 +991,321 @@
             }
             signals[sysIdx].mmr = mmrEntries;
         }
-
         return pageData;
     }
 
+    /**
+     * Detect multimeasure rests on one scanned page.
+     *
+     * @param {ImageData|{gray:Uint8Array,width:number,height:number}|{pixelData,width,height,stride}} imageSource
+     * @param {object} pageData - { cxs, bxs, reviewSignals }
+     * @param {number} metricWidth - coordinate space width (e.g. 2000)
+     * @param {object} [options] - { autoApply?: boolean, predictFn?: fn, presencePredictFn?: fn }
+     */
+    async function detectPage(imageSource, pageData, metricWidth, options) {
+        options = options || {};
+        var autoApply = options.autoApply !== false;
+        var predictFn = typeof options.predictFn === 'function' ? options.predictFn : predictBlobsOnnx;
+        var hasCustomPresence = typeof options.presencePredictFn === 'function';
+        var usePresenceCnn = hasCustomPresence || (!options.predictFn && isPresenceAvailable());
+        var presencePredictFn = hasCustomPresence ? options.presencePredictFn : predictPresenceOnnx;
+
+        if (!pageData || !Array.isArray(pageData.cxs) || !Array.isArray(pageData.bxs) ||
+            !pageData.cxs.length || pageData.cxs.length !== pageData.bxs.length) {
+            return pageData;
+        }
+
+        var gw, gh, gray;
+        if (imageSource && imageSource.gray instanceof Uint8Array) {
+            gray = imageSource.gray;
+            gw = imageSource.width;
+            gh = imageSource.height;
+        } else if (imageSource && (imageSource.data || imageSource.pixelData) && imageSource.width) {
+            var rgba = imageSource.data || imageSource.pixelData;
+            gw = imageSource.width;
+            gh = imageSource.height || Math.floor(rgba.length / (imageSource.stride || (gw * 4)));
+            gray = rgbaToGray(rgba, gw, gh);
+        } else {
+            return pageData;
+        }
+
+        if (!options.predictFn && !isAvailable()) {
+            return pageData;
+        }
+
+        var scale = gw / Math.max(1, Number(metricWidth) || gw);
+        var cxs = pageData.cxs;
+        var bxs = pageData.bxs;
+        var signals = Array.isArray(pageData.reviewSignals) && pageData.reviewSignals.length === cxs.length
+            ? pageData.reviewSignals
+            : new Array(cxs.length).fill(null);
+        pageData.reviewSignals = signals;
+
+        // Two-stage ONNX path: Stage 1 (64x96 presence CNN) -> Stage 2 (28x28 digit CNN + morph-close retry)
+        if (usePresenceCnn) {
+            var measures = [];
+            var crops = [];
+            for (var sIdx = 0; sIdx < cxs.length; sIdx++) {
+                var staff = cxs[sIdx];
+                var bars = bxs[sIdx];
+                var edges = staffEdges(staff);
+                if (!edges || !Array.isArray(bars) || bars.length < 2 || !staff.xs) continue;
+
+                var xStart = Number(staff.xs.x1);
+                var xEnd = Number(staff.xs.x2);
+                var origBars = bars.slice();
+
+                for (var bIdx = 0; bIdx < origBars.length - 1; bIdx++) {
+                    var leftRaw = origBars[bIdx];
+                    var rightRaw = origBars[bIdx + 1];
+                    if (leftRaw < 0 || rightRaw < 0) continue;
+                    var left = Number(leftRaw);
+                    var right = Number(rightRaw);
+                    if (right - left < 4) continue;
+
+                    var r = Math.max(0, Math.min(1, (0.5 * (left + right) - xStart) / Math.max(1.0, xEnd - xStart)));
+                    var estTop = ((1.0 - r) * edges[0][0] + r * edges[1][0]) * scale;
+                    var estBot = ((1.0 - r) * edges[0][1] + r * edges[1][1]) * scale;
+                    var sp0 = (estBot - estTop) / 4.0;
+                    var inset = Math.max(2, Math.round(0.15 * sp0));
+                    var x0 = Math.max(0, Math.round(left * scale) + inset);
+                    var x1 = Math.min(gw, Math.round(right * scale) - inset);
+                    if (x1 - x0 < Math.max(6, Math.floor(0.8 * sp0))) continue;
+
+                    var refined = refineLocalStaff(gray, gw, gh, x0, x1, estTop, estBot);
+                    var top = refined[0], bot = refined[1], sp = refined[2];
+                    var crop = extractPresenceCrop(gray, gw, gh, x0, x1, top, bot, sp);
+                    if (!crop) continue;
+
+                    measures.push({
+                        sIdx: sIdx,
+                        edges: edges,
+                        barIdx: bIdx,
+                        left: left,
+                        right: right,
+                        x0: x0,
+                        x1: x1,
+                        top: top,
+                        sp: sp,
+                        isSysStart: Math.abs(left - xStart) < 2.0
+                    });
+                    crops.push(crop);
+                }
+            }
+
+            if (measures.length) {
+                var presProbs = await presencePredictFn(crops);
+                if (presProbs) {
+                    var flagged = [];
+                    var digitBlobs1 = [];
+                    for (var mi = 0; mi < measures.length; mi++) {
+                        var pPres = Number(presProbs[mi]);
+                        if (pPres < PRESENCE_TRIGGER) continue;
+                        var m = measures[mi];
+                        var scanX0 = skipSystemStartPrefix(gray, gw, gh, m.x0, m.x1, m.top, m.sp, m.isSysStart);
+                        var candCtx = extractCandidateBlobs(gray, gw, gh, scanX0, m.x1, m.top, m.sp, [], false);
+                        var spanInfo = pushCtxBlobs(candCtx, digitBlobs1);
+                        flagged.push({
+                            m: m,
+                            pPres: pPres,
+                            scanX0: scanX0,
+                            candCtx: candCtx,
+                            blobStart: spanInfo.start,
+                            blobCount: spanInfo.count,
+                            hyps: []
+                        });
+                    }
+
+                    if (!flagged.length) return pageData;
+
+                    var probs1 = digitBlobs1.length ? await predictFn(digitBlobs1) : [];
+                    if (digitBlobs1.length && !probs1) return pageData;
+
+                    // Decode pass 1; queue morph-close retry ONLY for flagged rests with no clear numeral
+                    var retryItems = [];
+                    var digitBlobs2 = [];
+                    for (var fi = 0; fi < flagged.length; fi++) {
+                        var fItem = flagged[fi];
+                        var slice1 = fItem.blobCount ? probs1.slice(fItem.blobStart, fItem.blobStart + fItem.blobCount) : [];
+                        var dec1 = decodeNumeralFromProbs(fItem.candCtx, slice1, false);
+                        fItem.hyps = dec1.hyps;
+                        if (!(dec1.hyps.length && dec1.hyps[0][1] >= SUGGEST_PROB)) {
+                            var retryCtx = extractCandidateBlobs(gray, gw, gh, fItem.scanX0, fItem.m.x1, fItem.m.top, fItem.m.sp, [], true);
+                            if (retryCtx.cands.length) {
+                                var rSpan = pushCtxBlobs(retryCtx, digitBlobs2);
+                                retryItems.push({ fItem: fItem, candCtx: retryCtx, blobStart: rSpan.start, blobCount: rSpan.count });
+                            }
+                        }
+                    }
+
+                    if (retryItems.length && digitBlobs2.length) {
+                        var probs2 = await predictFn(digitBlobs2);
+                        if (probs2) {
+                            for (var ri = 0; ri < retryItems.length; ri++) {
+                                var rItem = retryItems[ri];
+                                var slice2 = probs2.slice(rItem.blobStart, rItem.blobStart + rItem.blobCount);
+                                var dec2 = decodeNumeralFromProbs(rItem.candCtx, slice2, false);
+                                if (dec2.hyps.length && (!rItem.fItem.hyps.length || dec2.hyps[0][1] > rItem.fItem.hyps[0][1])) {
+                                    rItem.fItem.hyps = dec2.hyps;
+                                }
+                            }
+                        }
+                    }
+
+                    var bySystemCnn = {};
+                    for (var fi2 = 0; fi2 < flagged.length; fi2++) {
+                        var fl = flagged[fi2];
+                        var hyps = fl.hyps;
+                        var det = null;
+                        if (hyps.length && hyps[0][1] >= SUGGEST_PROB) {
+                            var candC = hyps[0][0];
+                            var combP = fl.pPres * hyps[0][1];
+                            var alt = null;
+                            if (hyps.length > 1 && hyps[1][1] >= 0.10) {
+                                alt = [Math.round(hyps[1][0]), Math.round(fl.pPres * hyps[1][1] * 10000) / 10000];
+                            }
+                            det = {
+                                bar_idx: fl.m.barIdx,
+                                x0: Math.round(fl.m.left * 10) / 10,
+                                x1: Math.round(fl.m.right * 10) / 10,
+                                count: Math.round(candC),
+                                p: Math.round(combP * 10000) / 10000,
+                                kind: 'cnn',
+                                alt: alt
+                            };
+                        } else if (fl.pPres >= PRESENCE_TACET_PROB) {
+                            det = {
+                                bar_idx: fl.m.barIdx,
+                                x0: Math.round(fl.m.left * 10) / 10,
+                                x1: Math.round(fl.m.right * 10) / 10,
+                                count: 0,
+                                p: Math.round(fl.pPres * 10000) / 10000,
+                                kind: 'tacet',
+                                alt: null
+                            };
+                        }
+                        if (det) {
+                            if (!bySystemCnn[fl.m.sIdx]) bySystemCnn[fl.m.sIdx] = { edges: fl.m.edges, dets: [] };
+                            bySystemCnn[fl.m.sIdx].dets.push(det);
+                        }
+                    }
+                    return commitSystemDetections(pageData, cxs, bxs, signals, bySystemCnn, autoApply, false);
+                }
+            }
+        }
+
+        // Fallback geometry-only Stage 1 when presence ONNX is unavailable
+        var pendingMeasures = [];
+        var allBlobs = [];
+        for (var gsIdx = 0; gsIdx < cxs.length; gsIdx++) {
+            var gStaff = cxs[gsIdx];
+            var gBars = bxs[gsIdx];
+            var gEdges = staffEdges(gStaff);
+            if (!gEdges || !Array.isArray(gBars) || gBars.length < 2 || !gStaff.xs) continue;
+
+            var gXStart = Number(gStaff.xs.x1);
+            var gXEnd = Number(gStaff.xs.x2);
+            var gOrigBars = gBars.slice();
+
+            for (var gbIdx = 0; gbIdx < gOrigBars.length - 1; gbIdx++) {
+                var gLeftRaw = gOrigBars[gbIdx];
+                var gRightRaw = gOrigBars[gbIdx + 1];
+                if (gLeftRaw < 0 || gRightRaw < 0) continue;
+                var gLeft = Number(gLeftRaw);
+                var gRight = Number(gRightRaw);
+                if (gRight - gLeft < 4) continue;
+
+                var gr = Math.max(0, Math.min(1, (0.5 * (gLeft + gRight) - gXStart) / Math.max(1.0, gXEnd - gXStart)));
+                var gEstTop = ((1.0 - gr) * gEdges[0][0] + gr * gEdges[1][0]) * scale;
+                var gEstBot = ((1.0 - gr) * gEdges[0][1] + gr * gEdges[1][1]) * scale;
+                var gSp0 = (gEstBot - gEstTop) / 4.0;
+                var gInset = Math.max(4, Math.round(0.28 * gSp0));
+                var gX0 = Math.max(0, Math.round(gLeft * scale) + gInset);
+                var gX1 = Math.min(gw, Math.round(gRight * scale) - gInset);
+                if (gX1 - gX0 < Math.floor(1.2 * gSp0)) continue;
+
+                var gRefined = refineLocalStaff(gray, gw, gh, gX0, gX1, gEstTop, gEstBot);
+                var gTop = gRefined[0], gSp = gRefined[2];
+                var gIsSysStart = Math.abs(gLeft - gXStart) < 2.0;
+                var sym = detectInteriorSymbol(gray, gw, gh, gX0, gX1, gTop, gSp, gIsSysStart);
+                if (!sym.kind) continue;
+
+                var gCandCtx = extractCandidateBlobs(gray, gw, gh, sym.scanX0, gX1, gTop, gSp, sym.blockXs, false);
+                var gSpan = pushCtxBlobs(gCandCtx, allBlobs);
+                pendingMeasures.push({
+                    sIdx: gsIdx,
+                    edges: gEdges,
+                    barIdx: gbIdx,
+                    left: gLeft,
+                    right: gRight,
+                    symKind: sym.kind,
+                    candCtx: gCandCtx,
+                    blobStart: gSpan.start,
+                    blobCount: gSpan.count
+                });
+            }
+        }
+
+        if (!pendingMeasures.length) return pageData;
+        var allProbs = allBlobs.length ? await predictFn(allBlobs) : [];
+        if (allBlobs.length && !allProbs) return pageData;
+
+        var bySystemGeo = {};
+        for (var pm = 0; pm < pendingMeasures.length; pm++) {
+            var item = pendingMeasures[pm];
+            var sliceProbs = item.blobCount ? allProbs.slice(item.blobStart, item.blobStart + item.blobCount) : [];
+            var decoded = decodeNumeralFromProbs(item.candCtx, sliceProbs, true);
+            if (decoded.cluttered) continue;
+
+            var baseKind = (item.symKind === 'hbar' || item.symKind === 'hbar_strong') ? 'hbar' : item.symKind;
+            var gDet = null;
+            if (decoded.hyps.length && decoded.hyps[0][1] >= SUGGEST_PROB) {
+                var gCandC = decoded.hyps[0][0];
+                var gCandP = decoded.hyps[0][1];
+                if (baseKind === 'block' && gCandC > 12) continue;
+                var gAlt = null;
+                if (decoded.hyps.length > 1 && decoded.hyps[1][1] >= 0.10) {
+                    gAlt = [Math.round(decoded.hyps[1][0]), Math.round(decoded.hyps[1][1] * 10000) / 10000];
+                }
+                gDet = {
+                    bar_idx: item.barIdx,
+                    x0: Math.round(item.left * 10) / 10,
+                    x1: Math.round(item.right * 10) / 10,
+                    count: Math.round(gCandC),
+                    p: Math.round(gCandP * 10000) / 10000,
+                    kind: baseKind,
+                    alt: gAlt
+                };
+            } else if (item.symKind === 'hbar_strong') {
+                gDet = {
+                    bar_idx: item.barIdx,
+                    x0: Math.round(item.left * 10) / 10,
+                    x1: Math.round(item.right * 10) / 10,
+                    count: 0,
+                    p: 0.0,
+                    kind: 'tacet',
+                    alt: null
+                };
+            }
+            if (gDet) {
+                if (!bySystemGeo[item.sIdx]) bySystemGeo[item.sIdx] = { edges: item.edges, dets: [] };
+                bySystemGeo[item.sIdx].dets.push(gDet);
+            }
+        }
+        return commitSystemDetections(pageData, cxs, bxs, signals, bySystemGeo, autoApply, true);
+    }
+
     var api = {
+        PRESENCE_TRIGGER: PRESENCE_TRIGGER,
+        PRESENCE_TACET_PROB: PRESENCE_TACET_PROB,
         AUTO_APPLY_PROB: AUTO_APPLY_PROB,
         SUGGEST_PROB: SUGGEST_PROB,
         REVIEW_BELOW_PROB: REVIEW_BELOW_PROB,
         isAvailable: isAvailable,
+        isPresenceAvailable: isPresenceAvailable,
         getSession: getSession,
+        getPresenceSession: getPresenceSession,
+        extractPresenceCrop: extractPresenceCrop,
         detectPage: detectPage,
         normalizeDigitBlob: normalizeDigitBlob,
         applyRestSplitsToSystem: applyRestSplitsToSystem,

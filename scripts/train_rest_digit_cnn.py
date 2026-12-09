@@ -41,7 +41,8 @@ FONT_CANDIDATES = [
     '/usr/share/fonts/type1/gsfonts/c059013l.pfb',  # Century Schoolbook Roman
 ]
 
-NON_DIGIT_CHARS = list('ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz()[].,-+#fmpz>^~/:;')
+# Exclude I, l, O, o from non-digits because isolated vertical/oval strokes are indistinguishable from 1 and 0.
+NON_DIGIT_CHARS = list('ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz()[].,-+#fmpz>^~/:;')
 
 
 def normalize_blob(crop_gray):
@@ -90,20 +91,33 @@ def render_synthetic_glyph(ch, font, rng):
     return normalize_blob(arr[ys.min():ys.max() + 1, xs.min():xs.max() + 1])
 
 
-def mine_real_catalog_digits(catalog_path, exclude_pieces):
+def mine_real_catalog_digits(catalog_path, exclude_pieces, dataset_dir=None):
     """Mine real engraved digits from labeled catalog parts (excluding holdout pieces)."""
-    if not catalog_path.is_file():
-        return [], []
-    records = json.loads(catalog_path.read_text())
+    items = []
+    if dataset_dir is not None and (dataset_dir / 'manifest.json').is_file():
+        manifest = json.loads((dataset_dir / 'manifest.json').read_text())['manifest']
+        for rec in manifest:
+            if rec.get('piece_id') in exclude_pieces:
+                continue
+            mid = rec['metric_id']
+            met_p = dataset_dir / 'data/metrics' / f'{mid}.json'
+            rel_pdf = rec['pdf_path'].replace('/home/monkcdmb/public_html/', '')
+            pdf_p = dataset_dir / rel_pdf
+            if pdf_p.is_file() and met_p.is_file():
+                items.append((pdf_p, met_p))
+    elif catalog_path.is_file():
+        records = json.loads(catalog_path.read_text())
+        for rec in records:
+            if rec.get('piece_id') in exclude_pieces:
+                continue
+            src = f"metric-{rec['metric_id']}"
+            pdf_p = ROOT / 'pdfs' / f'{src}.pdf'
+            met_p = ROOT / 'data/metrics/cnn-training' / f'{src}.json'
+            if pdf_p.is_file() and met_p.is_file():
+                items.append((pdf_p, met_p))
+
     xs_real, ys_real = [], []
-    for rec in records:
-        if rec.get('piece_id') in exclude_pieces:
-            continue
-        src = f"metric-{rec['metric_id']}"
-        pdf_p = ROOT / 'pdfs' / f'{src}.pdf'
-        met_p = ROOT / 'data/metrics/cnn-training' / f'{src}.json'
-        if not pdf_p.is_file() or not met_p.is_file():
-            continue
+    for pdf_p, met_p in items:
         metrics = json.loads(met_p.read_text())
         mw = float(metrics[0])
         scale = 2000.0 / mw
@@ -111,14 +125,14 @@ def mine_real_catalog_digits(catalog_path, exclude_pieces):
         grays = {}
         for pno in range(1, len(metrics)):
             page = metrics[pno]
-            if not page:
+            if not isinstance(page, dict):
                 continue
-            for staff, bars in zip(page['cxs'], page['bxs']):
+            for staff, bars in zip(page.get('cxs') or [], page.get('bxs') or []):
                 edges = mmr.staff_edges(staff)
                 if edges is None:
                     continue
                 for left, right, count in mmr.printed_spans(bars, staff.get('restSplitXs', [])):
-                    if count < 2 or count > 99:
+                    if count < 2 or count > 299:
                         continue
                     if pno not in grays:
                         pm = doc[pno - 1].get_pixmap(
@@ -132,9 +146,9 @@ def mine_real_catalog_digits(catalog_path, exclude_pieces):
                     top = float((1 - r) * edges[0][0] + r * edges[1][0]) * scale
                     bot = float((1 - r) * edges[0][1] + r * edges[1][1]) * scale
                     sp = (bot - top) / 4.0
-                    inset = max(4, int(round(0.25 * sp)))
+                    inset = max(4, int(round(0.20 * sp)))
                     x0, x1 = max(0, int(round(left * scale)) + inset), min(gray.shape[1], int(round(right * scale)) - inset)
-                    y0, y1 = max(0, int(round(top - 3.3 * sp))), max(1, int(round(top - 0.08 * sp)))
+                    y0, y1 = max(0, int(round(top - 4.2 * sp))), max(1, int(round(top - 0.08 * sp)))
                     if x1 - x0 < 10 or y1 - y0 < 6:
                         continue
                     band = gray[y0:y1, x0:x1]
@@ -144,11 +158,11 @@ def mine_real_catalog_digits(catalog_path, exclude_pieces):
                     blobs = []
                     for lbl in range(1, n_lbl):
                         bx, by, w, h, area = stats[lbl]
-                        if by <= 0 or bx <= 0 or bx + w >= bw_w:
+                        if bx <= 0 or bx + w >= bw_w:
                             continue
-                        if h < 0.72 * sp or h > 2.4 * sp or w < 0.15 * sp or w > 1.7 * sp or area < 0.11 * sp * sp:
+                        if h < 0.72 * sp or h > 2.6 * sp or w < 0.15 * sp or w > 1.7 * sp or area < 0.11 * sp * sp:
                             continue
-                        if bh - (by + h) > 1.5 * sp:
+                        if bh - (by + h) > 2.2 * sp:
                             continue
                         sub = band[by:by + h, bx:bx + w].copy()
                         sub[labels[by:by + h, bx:bx + w] != lbl] = 255
@@ -187,6 +201,7 @@ def main():
     parser.add_argument('--out', type=Path, default=ROOT / 'synpdf_182/models/rest-digit-cnn.onnx')
     parser.add_argument('--keras-out', type=Path, default=ROOT / 'synpdf_182/models/rest-digit-cnn.keras')
     parser.add_argument('--catalog', type=Path, default=ROOT / 'artifacts/barline-prep-20261205/catalog-parts.json')
+    parser.add_argument('--dataset-dir', type=Path, default=None, help='Optional manifest dataset directory with downloaded PDFs/metrics')
     parser.add_argument('--exclude-pieces', default='156,309', help='Comma-separated holdout piece IDs')
     parser.add_argument('--seed', type=int, default=42)
     args = parser.parse_args()
@@ -216,7 +231,7 @@ def main():
             w_list.append(1.0)
 
     exclude = {int(v) for v in args.exclude_pieces.split(',') if v.strip()}
-    real_x, real_y = mine_real_catalog_digits(args.catalog, exclude)
+    real_x, real_y = mine_real_catalog_digits(args.catalog, exclude, dataset_dir=args.dataset_dir)
     print(f'Synthetic glyphs: {len(X_list)} | Real catalog digits (excl {sorted(exclude)}): {len(real_x)}', flush=True)
     for g, lbl in zip(real_x, real_y):
         X_list.append(g)

@@ -54,6 +54,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $pianoBarlineCnnOnnxEnabled = $pianoBarlineCnnOnnxVer > 0 && $pianoBarlineCnnOnnxMetaVer > 0;
     $restDigitCnnOnnxVer = file_exists('../models/rest-digit-cnn.onnx') ? filemtime('../models/rest-digit-cnn.onnx') : 0;
     $restDigitCnnOnnxEnabled = $restDigitCnnOnnxVer > 0;
+    $mmrPresenceCnnOnnxVer = file_exists('../models/mmr-presence-cnn.onnx') ? filemtime('../models/mmr-presence-cnn.onnx') : 0;
     $onnxWasmRoot = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/synpdf_182/editmode/synpdf-edit-mode.php'), '/\\') . '/vendor/onnxruntime/';
     $ortWasmScriptUrl = $onnxWasmRoot . 'ort.wasm.min.js?v=' . $ortJsVer;
     $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
@@ -80,6 +81,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
         window.RestDigitCnnOnnxConfig = {
             enabled: <?php echo $restDigitCnnOnnxEnabled ? 'true' : 'false'; ?>,
             modelUrl: <?php echo json_encode('../models/rest-digit-cnn.onnx?v=' . ($restDigitCnnOnnxVer ?: time())); ?>,
+            presenceModelUrl: <?php echo $mmrPresenceCnnOnnxVer > 0 ? json_encode('../models/mmr-presence-cnn.onnx?v=' . $mmrPresenceCnnOnnxVer) : 'null'; ?>,
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>
         };
     </script>
@@ -87,7 +89,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=4"></script>
     <script src="synpdf-edit-mode.js?v=113"></script>
-    <script src="multimeasure-rest-detect.js?v=1"></script>
+    <script src="multimeasure-rest-detect.js?v=2"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=2" defer></script>
     <script src="part-count-check.js?v=7" defer></script>

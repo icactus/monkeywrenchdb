@@ -493,3 +493,61 @@ test('browser multimeasure-rest-detect finds H-bar rests, auto-applies splits, a
     assert.equal(mmr[1].k, 'tacet');
     assert.equal(mmr[1].auto, 0);
 });
+
+test('browser two-stage presence CNN path splits touching 2-digit numerals and surfaces TACET', async () => {
+    const mmrDetect = require(path.join(__dirname, '..', 'synpdf_182/editmode/multimeasure-rest-detect.js'));
+    const width = 1000;
+    const height = 260;
+    const gray = new Uint8Array(width * height).fill(255);
+    const fillRect = (x0, y0, x1, y1, val = 0) => {
+        for (let y = Math.max(0, y0); y < Math.min(height, y1); y++) {
+            for (let x = Math.max(0, x0); x < Math.min(width, x1); x++) {
+                gray[y * width + x] = val;
+            }
+        }
+    };
+    const sp = 16;
+    for (let k = 0; k < 5; k++) fillRect(60, 100 + k * sp, 940, 100 + k * sp + 2, 20);
+    // Measure 1 (100..400): touching 2-digit numeral blob above staff (w=34, h=22 with a 1-px bridge in middle)
+    fillRect(230, 68, 245, 90, 0);
+    fillRect(245, 78, 248, 80, 0); // 1-px bridge joining digits
+    fillRect(248, 68, 264, 90, 0);
+    // Measure 2 (400..700): no numeral above staff (TACET)
+
+    const pageData = {
+        cxs: [{ cs: [100, 116, 132, 148, 164], xs: { x1: 60, x2: 940 } }],
+        bxs: [[60, 100, 400, 700, 940]],
+        reviewSignals: [null]
+    };
+
+    // 4 measures on staff: [60..100], [100..400], [400..700], [700..940]
+    const presencePredictFn = async (crops) => {
+        assert.equal(crops.length, 4);
+        assert.equal(crops[0].length, 64 * 96);
+        return new Float32Array([0.01, 0.99, 0.98, 0.02]);
+    };
+    // Blob 0 = unsplit touching blob -> non_digit; blobs 1 & 2 = split halves -> '1' and '2' => 12 bars!
+    const predictFn = async (blobs) => blobs.map((_b, idx) => {
+        const p = new Float32Array(11);
+        if (idx === 0) p[10] = 0.85;
+        else if (idx === 1) p[1] = 0.96;
+        else if (idx === 2) p[2] = 0.95;
+        else p[10] = 0.95;
+        return p;
+    });
+
+    await mmrDetect.detectPage({ gray, width, height }, pageData, width, {
+        autoApply: true,
+        presencePredictFn,
+        predictFn
+    });
+    const mmr = pageData.reviewSignals[0].mmr;
+    assert.equal(mmr.length, 2);
+    assert.equal(mmr[0].c, 12);
+    assert.equal(mmr[0].k, 'cnn');
+    assert.equal(mmr[0].auto, 1);
+    assert.equal(pageData.cxs[0].restSplitXs.length, 11);
+    assert.equal(mmr[1].c, 0);
+    assert.equal(mmr[1].k, 'tacet');
+    assert.equal(mmr[1].auto, 0);
+});
