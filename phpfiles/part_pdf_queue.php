@@ -233,6 +233,24 @@ function mwPdfQueueCopyExclusive(string $source, string $destination): void {
     } catch (Throwable $error) { fclose($stream); fclose($input); unlink($destination); throw $error; }
     fclose($stream); fclose($input);
 }
+function mwPdfQueueSanitizeHardCases(array $raw, int $pages): array {
+    $events = [];
+    foreach ($raw as $event) {
+        if (!is_array($event)) continue;
+        $page = $event['page'] ?? null;
+        $x = $event['x'] ?? null;
+        $y = $event['y'] ?? null;
+        $label = $event['label'] ?? null;
+        if (!is_int($page) || $page < 1 || $page > $pages) continue;
+        if ((!is_int($x) && !is_float($x)) || !is_finite((float) $x) || $x < 0 || $x > 1000) continue;
+        if ((!is_int($y) && !is_float($y)) || !is_finite((float) $y) || $y < 0) continue;
+        if ($label !== 0 && $label !== 1) continue;
+        $rx = round((float) $x, 1);
+        $ry = round((float) $y, 1);
+        $events[$page . ':' . $rx . ':' . $ry] = ['page' => $page, 'x' => $rx, 'y' => $ry, 'label' => $label];
+    }
+    return array_values($events);
+}
 function mwPdfQueuePublish(array $item, string $folder, mysqli $db, string $webroot, array $input): array {
     if ($item['status'] === 'completed') { mwPdfQueueCleanupFiles($folder); return $item; }
     if ($item['status'] !== 'ready') throw new InvalidArgumentException('This PDF is not ready to submit.');
@@ -245,13 +263,18 @@ function mwPdfQueuePublish(array $item, string $folder, mysqli $db, string $webr
     $metrics = json_decode($input['metrics'] ?? '', true, 512, JSON_THROW_ON_ERROR);
     if (!is_array($metrics)) throw new InvalidArgumentException('Missing reviewed page geometry.');
     if (is_array($metrics[1] ?? null)) {
-        unset($metrics[1]['cnnTraining']);
+        $reviewHardCases = is_array($metrics[1]['reviewHardCases'] ?? null) ? $metrics[1]['reviewHardCases'] : [];
+        unset($metrics[1]['cnnTraining'], $metrics[1]['cnnCorrections'], $metrics[1]['reviewHardCases']);
         // Older drafts may already contain unmarked rest splits. A newly
         // uploaded part enters the corpus only when its final review is submitted.
         if (!empty($item['cnn_training_annotations']) && empty($details['skip_barline_detection']) &&
             empty($details['private_tutorial']) && ($input['barline_preparation'] ?? null) === 'complete' &&
             preg_match('/^[a-f0-9]{64}$/D', $item['optimized_sha256'] ?? '')) {
             $metrics[1]['cnnTraining'] = ['pdfSha256' => $item['optimized_sha256'], 'renderWidth' => (int) ($metrics[0] ?? 0)];
+            $hardCaseEvents = mwPdfQueueSanitizeHardCases($reviewHardCases, (int) $item['pages']);
+            if ($hardCaseEvents) {
+                $metrics[1]['cnnCorrections'] = ['pdfSha256' => $item['optimized_sha256'], 'events' => $hardCaseEvents];
+            }
         }
     }
     $normalized = mwPdfQueueMetrics($metrics, $item['pages']);

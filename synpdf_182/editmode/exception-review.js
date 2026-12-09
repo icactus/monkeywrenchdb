@@ -329,14 +329,74 @@
         return { pageNumber, systemIndex, before, beforeRestSplits: removed.beforeRestSplits, removedX: removed.removedX, addedX: rounded };
     }
 
+    const CLOSENESS_KINDS = new Set(['nms_conflict', 'narrow_measure']);
+
+    function systemCenterAtX(system, x) {
+        if (!system) return null;
+        let lines = Array.isArray(system.cs) ? system.cs : [];
+        if (Array.isArray(system.csl) && system.csl.length >= 2 &&
+            Array.isArray(system.csr) && system.csr.length === system.csl.length &&
+            system.xs && system.xs.x2 > system.xs.x1) {
+            const fraction = (x - system.xs.x1) / (system.xs.x2 - system.xs.x1);
+            lines = system.csl.map((left, i) => left + fraction * (system.csr[i] - left));
+        }
+        const finite = lines.filter(Number.isFinite);
+        if (finite.length < 2) return null;
+        return (Math.min(...finite) + Math.max(...finite)) / 2;
+    }
+
+    function recordHardCaseInMetrics(metrics, pageNumber, systemIndex, metricX, label) {
+        if (!Array.isArray(metrics) || !(metrics[0] > 0) || !metrics[1] || (label !== 0 && label !== 1)) return null;
+        const page = metrics[pageNumber];
+        const system = page?.cxs?.[systemIndex];
+        const bars = page?.bxs?.[systemIndex];
+        if (!system || !Array.isArray(bars) || bars.length < 2) return null;
+        if (system.autoDivisi || system.trainingDivisi) return null;
+        const leftAbs = Math.abs(bars[0]);
+        const rightAbs = Math.abs(bars[bars.length - 1]);
+        if (!Number.isFinite(metricX) || metricX <= leftAbs + 1 || metricX >= rightAbs - 1) return null;
+        const metricY = systemCenterAtX(system, metricX);
+        if (!Number.isFinite(metricY) || metricY < 0) return null;
+
+        const scale = 1000 / metrics[0];
+        const x1000 = Math.round(metricX * scale * 10) / 10;
+        const y1000 = Math.round(metricY * scale * 10) / 10;
+        if (x1000 < 0 || x1000 > 1000 || y1000 < 0) return null;
+
+        const prevList = Array.isArray(metrics[1].reviewHardCases) ? metrics[1].reviewHardCases : null;
+        const beforeHardCases = prevList ? prevList.map(ev => ({ ...ev })) : null;
+        const nextList = prevList ? prevList.slice() : [];
+        const existingIdx = nextList.findIndex(ev =>
+            ev && ev.page === pageNumber && Math.abs(ev.x - x1000) <= 2 && Math.abs(ev.y - y1000) <= 6);
+        const entry = { page: pageNumber, x: x1000, y: y1000, label };
+        if (existingIdx >= 0) nextList[existingIdx] = entry;
+        else nextList.push(entry);
+        metrics[1].reviewHardCases = nextList;
+        return { beforeHardCases, entry };
+    }
+
+    function restoreHardCasesInMetrics(metrics, beforeHardCases) {
+        if (!metrics?.[1]) return;
+        if (beforeHardCases === null) delete metrics[1].reviewHardCases;
+        else metrics[1].reviewHardCases = beforeHardCases.map(ev => ({ ...ev }));
+    }
+
+    function countHardCases(metrics) {
+        return Array.isArray(metrics?.[1]?.reviewHardCases) ? metrics[1].reviewHardCases.length : 0;
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             PRESETS,
+            CLOSENESS_KINDS,
             hasReviewSignals,
             buildExceptionQueue,
             addBarlineToMetrics,
             removeBarlineFromMetrics,
-            swapBarlineInMetrics
+            swapBarlineInMetrics,
+            systemCenterAtX,
+            recordHardCaseInMetrics,
+            restoreHardCasesInMetrics
         };
     }
 
@@ -670,9 +730,23 @@
     function actConfirm() {
         const item = state.queue[state.index];
         if (!item) return;
+        const metrics = getMetrics();
+        let hardCase = null;
+        if (item.kind === 'low_accept') {
+            hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 1);
+        } else if (item.kind === 'borderline_reject') {
+            hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 0);
+        }
         state.dismissed.add(item.id);
         state.stats.confirmed++;
-        recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed' });
+        recordUndo({
+            type: 'dismiss',
+            id: item.id,
+            stat: 'confirmed',
+            hasHardCase: !!hardCase,
+            beforeHardCases: hardCase ? hardCase.beforeHardCases : undefined
+        });
+        if (hardCase) persistMetricsAfterEdit(item.page, null);
         recomputeQueue(false);
         renderDialog();
         updateTriggerButton();
@@ -684,12 +758,23 @@
         const targetX = item.kind === 'nms_conflict' ? item.altX : item.x;
         const metrics = getMetrics();
         const res = addBarlineToMetrics(metrics, item.page, item.systemIndex, targetX);
+        let hardCase = null;
+        if (res && item.kind === 'borderline_reject') {
+            hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, res.addedX, 1);
+        }
         state.dismissed.add(item.id);
         if (res) {
             state.stats.added++;
-            recordUndo({ type: 'edit', id: item.id, stat: 'added', ...res });
+            recordUndo({
+                type: 'edit',
+                id: item.id,
+                stat: 'added',
+                ...res,
+                hasHardCase: !!hardCase,
+                beforeHardCases: hardCase ? hardCase.beforeHardCases : undefined
+            });
             const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
-            persistMetricsAfterEdit(item.page, {
+            persistMetricsAfterEdit(item.page, CLOSENESS_KINDS.has(item.kind) ? null : {
                 pageNumber: item.page,
                 systemIndex: item.systemIndex,
                 action: 'add',
@@ -714,12 +799,23 @@
         }
         const metrics = getMetrics();
         const res = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, targetX, Math.max(6, item.spatium * 0.7));
+        let hardCase = null;
+        if (res && item.kind === 'low_accept') {
+            hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, res.removedX, 0);
+        }
         state.dismissed.add(item.id);
         if (res) {
             state.stats.removed++;
-            recordUndo({ type: 'edit', id: item.id, stat: 'removed', ...res });
+            recordUndo({
+                type: 'edit',
+                id: item.id,
+                stat: 'removed',
+                ...res,
+                hasHardCase: !!hardCase,
+                beforeHardCases: hardCase ? hardCase.beforeHardCases : undefined
+            });
             const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
-            persistMetricsAfterEdit(item.page, {
+            persistMetricsAfterEdit(item.page, CLOSENESS_KINDS.has(item.kind) ? null : {
                 pageNumber: item.page,
                 systemIndex: item.systemIndex,
                 action: 'delete',
@@ -753,10 +849,15 @@
     function actUndo() {
         const entry = state.undoStack.pop();
         if (!entry) return;
+        const metrics = getMetrics();
         if (entry.id) state.dismissed.delete(entry.id);
         if (entry.stat && state.stats[entry.stat] > 0) state.stats[entry.stat]--;
+        let mutated = false;
+        if (entry.hasHardCase) {
+            restoreHardCasesInMetrics(metrics, entry.beforeHardCases);
+            mutated = true;
+        }
         if (entry.type === 'edit') {
-            const metrics = getMetrics();
             const page = metrics?.[entry.pageNumber];
             if (page?.bxs?.[entry.systemIndex]) {
                 page.bxs[entry.systemIndex] = entry.before.slice();
@@ -764,8 +865,11 @@
                     if (entry.beforeRestSplits === null) delete page.cxs[entry.systemIndex].restSplitXs;
                     else page.cxs[entry.systemIndex].restSplitXs = entry.beforeRestSplits.slice();
                 }
-                persistMetricsAfterEdit(entry.pageNumber, null);
+                mutated = true;
             }
+        }
+        if (mutated) {
+            persistMetricsAfterEdit(entry.pageNumber || 1, null);
         }
         recomputeQueue(false);
         if (entry.id) {
@@ -814,12 +918,21 @@
         const metrics = getMetrics();
         const tol = Math.max(6, item.spatium * 0.65);
 
+        const isCloseness = CLOSENESS_KINDS.has(item.kind);
         const removed = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, metricX, tol);
         if (removed) {
+            const hardCase = isCloseness ? null : recordHardCaseInMetrics(metrics, item.page, item.systemIndex, removed.removedX, 0);
             state.stats.removed++;
-            recordUndo({ type: 'edit', id: null, stat: 'removed', ...removed });
+            recordUndo({
+                type: 'edit',
+                id: null,
+                stat: 'removed',
+                ...removed,
+                hasHardCase: !!hardCase,
+                beforeHardCases: hardCase ? hardCase.beforeHardCases : undefined
+            });
             const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
-            persistMetricsAfterEdit(item.page, {
+            persistMetricsAfterEdit(item.page, isCloseness ? null : {
                 pageNumber: item.page,
                 systemIndex: item.systemIndex,
                 action: 'delete',
@@ -829,10 +942,18 @@
         } else {
             const added = addBarlineToMetrics(metrics, item.page, item.systemIndex, metricX);
             if (!added) return;
+            const hardCase = isCloseness ? null : recordHardCaseInMetrics(metrics, item.page, item.systemIndex, added.addedX, 1);
             state.stats.added++;
-            recordUndo({ type: 'edit', id: null, stat: 'added', ...added });
+            recordUndo({
+                type: 'edit',
+                id: null,
+                stat: 'added',
+                ...added,
+                hasHardCase: !!hardCase,
+                beforeHardCases: hardCase ? hardCase.beforeHardCases : undefined
+            });
             const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
-            persistMetricsAfterEdit(item.page, {
+            persistMetricsAfterEdit(item.page, isCloseness ? null : {
                 pageNumber: item.page,
                 systemIndex: item.systemIndex,
                 action: 'add',
@@ -935,6 +1056,7 @@
                     <span>Added: ${state.stats.added}</span>
                     <span>Removed: ${state.stats.removed}</span>
                     ${state.stats.swapped ? `<span>Swapped: ${state.stats.swapped}</span>` : ''}
+                    <span>Hard cases logged: ${countHardCases(metrics)}</span>
                 </div>
             `;
             const btnRow = document.createElement('div');
@@ -998,7 +1120,12 @@
         metaBadge.textContent = item.label;
         metaLoc.textContent = `Page ${item.page} · System ${item.systemIndex + 1}`;
         metaDetail.textContent = item.detail;
-        canvasHint.innerHTML = '<span>Click directly on the staff strip to toggle a barline at any position.</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>';
+        const hcNote = CLOSENESS_KINDS.has(item.kind)
+            ? 'Closeness check (not logged as a CNN hard case).'
+            : (item.kind === 'low_accept' || item.kind === 'borderline_reject'
+                ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
+                : 'Click directly on the staff strip to toggle a barline at any position.');
+        canvasHint.innerHTML = `<span>${hcNote}</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>`;
         buildActionButtons(item);
         renderCurrentCardCanvas(item);
     }
@@ -1015,6 +1142,8 @@
         }
         renderDialog();
         updateTriggerButton();
+        // Focus the dialog itself instead of the Sensitivity <select> so A/X/Z/arrows work immediately.
+        if (typeof dialog.focus === 'function') dialog.focus();
     }
 
     function closeDialog() {
@@ -1030,6 +1159,7 @@
         if (dialog) return;
         dialog = document.createElement('dialog');
         dialog.id = 'exception-review-dialog';
+        dialog.tabIndex = -1;
         dialog.setAttribute('aria-labelledby', 'er-dialog-title');
 
         const header = document.createElement('div');
@@ -1062,9 +1192,11 @@
         presetSelect.value = state.preset;
         presetSelect.addEventListener('change', () => {
             state.preset = presetSelect.value;
+            presetSelect.blur();
             recomputeQueue(false);
             renderDialog();
             updateTriggerButton();
+            dialog?.focus?.();
         });
         presetLabel.appendChild(presetSelect);
 
@@ -1081,8 +1213,10 @@
         sortSelect.value = state.sort;
         sortSelect.addEventListener('change', () => {
             state.sort = sortSelect.value;
+            sortSelect.blur();
             recomputeQueue(true);
             renderDialog();
+            dialog?.focus?.();
         });
         sortLabel.appendChild(sortSelect);
 

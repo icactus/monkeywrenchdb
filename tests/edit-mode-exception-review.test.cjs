@@ -228,3 +228,103 @@ test('roundValuesInArray preserves fractional CNN probabilities inside reviewSig
     assert.equal(data[1].reviewSignals[0].acc[0].s, 0.9123);
     assert.equal(data[1].reviewSignals[0].rej[0].s, 0.1456);
 });
+
+test('recordHardCaseInMetrics normalizes sloped staff coords, dedupes, excludes divisi/endpoints, and supports undo', () => {
+    const metrics = [
+        2000,
+        {
+            cxs: [
+                {
+                    cs: [200, 264],
+                    csl: [200, 216, 232, 248, 264],
+                    csr: [240, 256, 272, 288, 304], // slopes down by 40px from x1=120 to x2=1880
+                    xs: { x1: 120, x2: 1880 }
+                },
+                {
+                    cs: [400, 464],
+                    xs: { x1: 120, x2: 1880 },
+                    autoDivisi: { width: 2000, staves: [] }
+                }
+            ],
+            bxs: [
+                [120, 1000, 1880],
+                [120, 1000, 1880]
+            ]
+        }
+    ];
+
+    // Midpoint x=1000 has fraction = 0.5 -> sloped lines [220..284] -> center y = 252 -> at 1000w: x=500, y=126
+    const first = review.recordHardCaseInMetrics(metrics, 1, 0, 1000, 1);
+    assert.ok(first);
+    assert.deepEqual(first.entry, { page: 1, x: 500, y: 126, label: 1 });
+    assert.equal(metrics[1].reviewHardCases.length, 1);
+
+    // Updating the same location replaces the entry instead of duplicating
+    const updated = review.recordHardCaseInMetrics(metrics, 1, 0, 1001, 0);
+    assert.ok(updated);
+    assert.equal(metrics[1].reviewHardCases.length, 1);
+    assert.equal(metrics[1].reviewHardCases[0].label, 0);
+
+    // Endpoints and autoDivisi staves are excluded
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 120, 1), null);
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 1880, 1), null);
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 1, 1000, 1), null);
+
+    // Closeness kinds are excluded from hard-case logging
+    assert.equal(review.CLOSENESS_KINDS.has('nms_conflict'), true);
+    assert.equal(review.CLOSENESS_KINDS.has('narrow_measure'), true);
+    assert.equal(review.CLOSENESS_KINDS.has('low_accept'), false);
+    assert.equal(review.CLOSENESS_KINDS.has('borderline_reject'), false);
+
+    // Undo restores prior list cleanly
+    review.restoreHardCasesInMetrics(metrics, first.beforeHardCases);
+    assert.equal('reviewHardCases' in metrics[1], false);
+});
+
+test('processMetricData strips raw reviewHardCases while keeping stamped cnnCorrections unscaled', () => {
+    const php = fs.readFileSync(path.join(__dirname, '..', 'phpfiles/metric-arr-functions.php'), 'utf8');
+    const conversion = php.slice(php.indexOf('function processMetricData('));
+    const input = [
+        2000,
+        {
+            cxs: [{ cs: [200, 264], xs: { x1: 120, x2: 1880 } }],
+            bxs: [[120, 600, 1880]],
+            reviewHardCases: [{ page: 1, x: 300.5, y: 116.2, label: 1 }],
+            cnnCorrections: {
+                pdfSha256: 'a'.repeat(64),
+                events: [{ page: 1, x: 300.5, y: 116.2, label: 1 }]
+            }
+        }
+    ];
+    const output = JSON.parse(execFileSync('php', ['-r', conversion + '\necho processMetricData(stream_get_contents(STDIN));'], {
+        input: JSON.stringify(input),
+        encoding: 'utf8'
+    }));
+    assert.equal('reviewHardCases' in output[1], false);
+    assert.deepEqual(output[1].cnnCorrections.events, [{ page: 1, x: 300.5, y: 116.2, label: 1 }]);
+});
+
+test('mwPdfQueueSanitizeHardCases filters invalid entries and deduplicates valid events', () => {
+    const php = fs.readFileSync(path.join(__dirname, '..', 'phpfiles/part_pdf_queue.php'), 'utf8');
+    const start = php.indexOf('function mwPdfQueueSanitizeHardCases(');
+    const end = php.indexOf('\nfunction mwPdfQueuePublish(', start);
+    assert.ok(start > 0 && end > start);
+    const fnCode = php.slice(start, end);
+    const raw = [
+        { page: 1, x: 300.14, y: 116.26, label: 1 },
+        { page: 1, x: 300.12, y: 116.29, label: 0 }, // rounds to same 300.1:116.3 -> replaces
+        { page: 0, x: 100, y: 100, label: 1 },       // invalid page
+        { page: 3, x: 100, y: 100, label: 1 },       // page > 2
+        { page: 2, x: 1005, y: 100, label: 1 },      // x > 1000
+        { page: 2, x: 250, y: 80, label: 2 },        // invalid label
+        { page: 2, x: 450.5, y: 92.0, label: 1 }
+    ];
+    const output = JSON.parse(execFileSync('php', ['-r', fnCode + '\necho json_encode(mwPdfQueueSanitizeHardCases(json_decode(stream_get_contents(STDIN), true), 2));'], {
+        input: JSON.stringify(raw),
+        encoding: 'utf8'
+    }));
+    assert.deepEqual(output, [
+        { page: 1, x: 300.1, y: 116.3, label: 0 },
+        { page: 2, x: 450.5, y: 92, label: 1 }
+    ]);
+});

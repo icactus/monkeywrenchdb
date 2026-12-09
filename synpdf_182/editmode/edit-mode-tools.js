@@ -1064,7 +1064,7 @@ function toggleWActivity() {
 //Makes sure deMetriek is only saving integers when using P
 function roundValuesInArray(obj) {
     for (var k in obj) {
-        if (k === 'reviewSignals') continue;
+        if (k === 'reviewSignals' || k === 'reviewHardCases') continue;
         if (typeof obj[k] === 'object' && obj[k] !== null) {
             roundValuesInArray(obj[k]);
         } else if (typeof obj[k] === 'number') {
