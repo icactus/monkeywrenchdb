@@ -305,9 +305,12 @@
         if (pendingJump) marks.push({ jmp: pendingJump.jmp });
         const placements = [];
         marks.forEach((jump, index) => {
+            const jmpSegment = info.segments.filter(s => s.printed === jump.jmp).at(-1);
+            const dstSegment = jump.dst === undefined ? null : info.measures[jump.dst];
+            const sameSegment = Boolean(dstSegment && jmpSegment === dstSegment);
             for (const [field, label, color, fraction] of [['jmp','Jump_','blue',.75], ['dst','Repeat_','red',0]]) {
                 if (jump[field] === undefined) continue;
-                const segment = field === 'jmp' ? info.segments.filter(s => s.printed === jump.jmp).at(-1) : info.measures[jump.dst];
+                const segment = field === 'jmp' ? jmpSegment : dstSegment;
                 const canvas = document.getElementById('canvas' + segment.page);
                 if (!canvas) continue;
                 const page = metrics[segment.page], bars = page.bxs[segment.system];
@@ -316,7 +319,7 @@
                 const scale = canvas.getBoundingClientRect().width / metrics[0];
                 placements.push({ text: label + (index + 1), color,
                     left: (canvas.offsetLeft || 0) + x * scale,
-                    top: (canvas.offsetTop || 0) + bounds.top * scale - 25 - index * 15 });
+                    top: (canvas.offsetTop || 0) + bounds.top * scale - 25 - index * 15 - (sameSegment && field === 'jmp' ? 15 : 0) });
             }
         });
         const signature = JSON.stringify([liveEditActive, partIdentity(), placements, metrics?.[1]?.partJumps, pendingJump?.jmp]);
@@ -324,9 +327,9 @@
         markSignature = signature;
         repeatTokens.forEach(token => token.remove?.()); repeatTokens = [];
         if (!liveEditActive) return;
-        if (info) jumpStatus.textContent = pendingJump ? `Jump_${info.jumps.length + 1}: long click the earlier Repeat_${info.jumps.length + 1} measure.`
+        if (info) jumpStatus.textContent = pendingJump ? `Jump_${info.jumps.length + 1}: long click the same or an earlier Repeat_${info.jumps.length + 1} measure.`
             : info.jumps.length ? `${info.jumps.length} Jump / Repeat pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed + ${info.added} repeated = ${info.order.length} measures.`
-                : 'Long click the Jump measure, then long click the earlier Repeat measure. G removes repeat marks.';
+                : 'Long click the Jump measure, then long click the same or an earlier Repeat measure. G removes repeat marks.';
         const container = document.getElementById('notation-scroll') || notation;
         placements.forEach(placement => {
             const token = document.createElement('div');

@@ -28,11 +28,39 @@ test('multiple backward jumps fire once each and cannot create an infinite loop'
     assert.deepEqual(jumps.inspect(metrics).order, [0,1,2,3,1,2,3,4,5,6,7,8,6,7,8,9,10,11]);
 });
 
-test('forward, same-measure, duplicate, fractional and out-of-bounds jumps are rejected atomically', () => {
+test('a same-measure Jump / Repeat pair duplicates that measure once without looping', () => {
+    const metrics = fixture();
+    jumps.save(metrics, [{ jmp: 3, dst: 3 }]);
+    const info = jumps.inspect(metrics);
+    assert.deepEqual(info.order, [0,1,2,3,3,4,5,6,7,8,9,10,11]);
+    assert.equal(info.printed, 12);
+    assert.equal(info.added, 1);
+    assert.equal(countDetixValues(metrics), 14);
+    const boxes = Array.from({ length: 12 }, (_, i) => ({ x: i * 100, y: 100, w: 100, h: 40, page: 1 }));
+    const expanded = jumps.expandBoxes(metrics, boxes);
+    assert.equal(expanded.length, 13);
+    assert.equal(expanded[3].printedMeasure, 3);
+    assert.equal(expanded[4].printedMeasure, 3);
+    assert.notEqual(expanded[3], expanded[4]);
+    assert(jumps.samePrintedMeasure(expanded, 3, 4));
+    assert(!jumps.samePrintedMeasure(expanded, 4, 5));
+
+    const shifted = structuredClone(metrics);
+    shifted[1].bxs[0].splice(1, 0, 50);
+    jumps.rebase(metrics, shifted);
+    assert.deepEqual(shifted[1].partJumps.jumps, [{ jmp: 4, dst: 4 }]);
+
+    const split = structuredClone(metrics);
+    split[1].bxs[0].splice(4, 0, 350);
+    jumps.rebase(metrics, split);
+    assert.deepEqual(split[1].partJumps.jumps, [{ jmp: 4, dst: 3 }]);
+});
+
+test('forward, duplicate, fractional and out-of-bounds jumps are rejected atomically', () => {
     const metrics = fixture();
     jumps.save(metrics, [{ jmp: 7, dst: 4 }]);
     const original = JSON.stringify(metrics);
-    for (const pair of [{jmp:3,dst:5}, {jmp:3,dst:3}, {jmp:12,dst:0}, {jmp:3,dst:-1}, {jmp:3.5,dst:0}]) {
+    for (const pair of [{jmp:3,dst:5}, {jmp:12,dst:0}, {jmp:3,dst:-1}, {jmp:3.5,dst:0}]) {
         assert.throws(() => jumps.save(metrics, [pair]));
         assert.equal(JSON.stringify(metrics), original);
     }

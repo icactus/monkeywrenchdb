@@ -87,11 +87,11 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
-    <script src="/js/part-jumps.js?v=4"></script>
+    <script src="/js/part-jumps.js?v=5"></script>
     <script src="synpdf-edit-mode.js?v=113"></script>
     <script src="multimeasure-rest-detect.js?v=2"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
-    <script src="part-jump-editor.js?v=2" defer></script>
+    <script src="part-jump-editor.js?v=3" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
     <script src="exception-review.js?v=5" defer></script>
     <script src="../models/ml-barline-model.js?v=26"></script>

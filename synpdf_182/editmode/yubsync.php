@@ -58,7 +58,7 @@ if ($yubsyncTutorial) {
         window.yubsyncCanEditScore = <?= json_encode($canEditSyncScore) ?>;</script>
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
-    <script src="/js/part-jumps.js?v=4"></script>
+    <script src="/js/part-jumps.js?v=5"></script>
     <script src="synpdf-full-yubsync2.js?v=83"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>

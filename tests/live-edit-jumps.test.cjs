@@ -79,6 +79,20 @@ for(const scale of [1,1.5]) test(`long clicks create backward jumps across pages
     assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.jumps,[{jmp:7,dst:2}]);
 });
 
+test('long clicking the same measure twice creates a single-measure repeat and stacks its labels',async()=>{
+    const h=setup(),before=copy(h.metrics);
+    h.press(2,500,120);
+    h.press(2,500,120);
+    assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:7,dst:7}]);
+    assert.deepEqual(h.metrics[2].bxs,before[2].bxs);
+    assert.match(h.status(),/10 printed \+ 1 repeated = 11/);
+    const tokens=h.tokens();
+    assert.deepEqual(tokens.map(node=>node.textContent),['Jump_1','Repeat_1']);
+    assert.notEqual(tokens[0].style.top,tokens[1].style.top);
+    await h.save();
+    assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.jumps,[{jmp:7,dst:7}]);
+});
+
 test('G removes pending and completed pairs; an incomplete Jump cannot be saved',async()=>{
     const h=setup();
     h.press(2,500,120);

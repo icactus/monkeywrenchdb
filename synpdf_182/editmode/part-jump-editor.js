@@ -38,11 +38,13 @@
         const marks = info.jumps.map(jump => ({ ...jump }));
         if (pending) marks.push({ jmp: pending.jmp });
         marks.forEach((jump, index) => {
+            const jmpAnchor = info.segments.filter(s => s.printed === jump.jmp).at(-1);
+            const dstAnchor = jump.dst === undefined ? null : info.measures[jump.dst];
+            const sameSegment = Boolean(dstAnchor && jmpAnchor === dstAnchor);
             for (const [field, label, color, fraction] of [['jmp', 'Jump_', 'blue', .75], ['dst', 'Repeat_', 'red', 0]]) {
                 if (jump[field] === undefined) continue;
-                const segment = info.measures[jump[field]];
                 // A Jump belongs at the end of a wrapped measure.
-                const anchor = field === 'jmp' ? info.segments.filter(s => s.printed === jump.jmp).at(-1) : segment;
+                const anchor = field === 'jmp' ? jmpAnchor : dstAnchor;
                 if (!anchor || anchor.page !== pageNumber) continue;
                 const system = page.cxs[anchor.system], bars = page.bxs[anchor.system];
                 const token = document.createElement('div');
@@ -50,13 +52,13 @@
                 token.textContent = label + (index + 1);
                 Object.assign(token.style, { position: 'absolute', pointerEvents: 'none', color,
                     left: (Math.abs(bars[anchor.bar]) + fraction * (Math.abs(bars[anchor.bar + 1]) - Math.abs(bars[anchor.bar]))) + 'px',
-                    top: (Math.min(...system.cs) - 25 - index * 15) + 'px' });
+                    top: (Math.min(...system.cs) - 25 - index * 15 - (sameSegment && field === 'jmp' ? 15 : 0)) + 'px' });
                 notation.appendChild(token);
             }
         });
-        status.textContent = pending ? `Jump_${info.jumps.length + 1}: long click an earlier measure to add Repeat_${info.jumps.length + 1}.`
+        status.textContent = pending ? `Jump_${info.jumps.length + 1}: long click the same or an earlier measure to add Repeat_${info.jumps.length + 1}.`
             : info.jumps.length ? `${info.jumps.length} Jump / Repeat pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed + ${info.added} repeated = ${info.order.length} measures.`
-                : 'Long click the Jump measure, then long click the earlier Repeat measure. G removes a pair of repeat marks.';
+                : 'Long click the Jump measure, then long click the same or an earlier Repeat measure. G removes a pair of repeat marks.';
         undo.disabled = !pending && !info.jumps.length;
     }
     function handleLongClick(point) {

@@ -41,8 +41,8 @@
         const bySource = new Map();
         for (const jump of jumps) {
             if (!Number.isInteger(jump.jmp) || !Number.isInteger(jump.dst) || jump.dst < 0 ||
-                jump.dst >= jump.jmp || jump.jmp >= data.measures.length || bySource.has(jump.jmp)) {
-                throw Error('Each Jump needs an earlier Repeat measure and a unique Jump measure.');
+                jump.dst > jump.jmp || jump.jmp >= data.measures.length || bySource.has(jump.jmp)) {
+                throw Error('Each Jump needs the same or an earlier Repeat measure and a unique Jump measure.');
             }
             bySource.set(jump.jmp, jump);
         }
