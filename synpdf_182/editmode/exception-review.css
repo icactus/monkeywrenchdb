@@ -193,6 +193,29 @@
     color: #166534;
 }
 
+.er-kind-badge[data-kind="mmr_verify"],
+.er-kind-badge[data-kind="mmr_suggest"],
+.er-kind-badge[data-kind="mmr_tacet"] {
+    background: #ccfbf1;
+    color: #115e59;
+}
+
+.er-mmr-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.er-mmr-input {
+    width: 64px;
+    padding: 6px 8px;
+    border: 1px solid #94a3b8;
+    border-radius: 6px;
+    font-size: 13px;
+    font-weight: 600;
+    text-align: center;
+}
+
 .er-location {
     font-size: 13px;
     color: #334155;

@@ -3378,6 +3378,13 @@ function schaalMetriek$$module$synpdf() {
                     if (typeof item.wx === 'number') item.wx = Math.round(item.wx * b * 10) / 10;
                 });
             });
+            if (Array.isArray(sig.mmr)) {
+                sig.mmr.forEach(function (item) {
+                    if (!item || typeof item !== 'object') return;
+                    if (typeof item.x0 === 'number') item.x0 = Math.round(item.x0 * b * 10) / 10;
+                    if (typeof item.x1 === 'number') item.x1 = Math.round(item.x1 * b * 10) / 10;
+                });
+            }
         }))
     })
 }

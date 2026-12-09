@@ -368,3 +368,128 @@ test('end-of-line and start-of-line double barlines within 2*spatium of endpoint
     const queue = review.buildExceptionQueue(olderMetrics, { preset: 'balanced' });
     assert.deepEqual(queue.map(i => i.x), [900]);
 });
+
+test('multimeasure rest signals: auto-split suppression of narrow_measure, TACET, ref-delta matching, and setRestSplitCountInMetrics', () => {
+    const metrics = [
+        2000,
+        {
+            cxs: [{ cs: [200, 216, 232, 248, 264], xs: { x1: 120, x2: 1880 }, restSplitXs: [220, 240, 260, 280, 300, 320, 340, 360, 380, 400] }],
+            bxs: [[120, 200, 220, 240, 260, 280, 300, 320, 340, 360, 380, 400, 420, 900, 1400, 1880]],
+            reviewSignals: [{
+                t: 0.394,
+                sp: 16,
+                gap: 0,
+                trim: 0,
+                divisi: 0,
+                acc: [],
+                rej: [],
+                nms: [],
+                mmr: [
+                    // 11-bar auto-filled rest (200..420, step=20px < 1.8*16=28.8px -> MUST NOT trigger narrow_measure!)
+                    { x0: 200, x1: 420, c: 11, p: 0.99, k: 'hbar', auto: 1, alt: [14, 0.20] },
+                    // Unapplied borderline suggestion (420..900)
+                    { x0: 420, x1: 900, c: 6, p: 0.72, k: 'block', auto: 0 },
+                    // Strong H-bar with TACET / no numeral (900..1400)
+                    { x0: 900, x1: 1400, c: 0, p: 0, k: 'tacet', auto: 0 }
+                ]
+            }]
+        }
+    ];
+
+    // Balanced (no ref mismatch): 11-bar auto-fill (p=0.99) is silent; no phantom narrow_measure on its 20px splits!
+    const balanced = review.buildExceptionQueue(metrics, { preset: 'balanced' });
+    assert.deepEqual(balanced.map(i => i.kind), ['mmr_suggest', 'mmr_tacet']);
+
+    // If reference count says 3 fewer (delta = -3), the 11-bar rest's alt=14 (+3) surfaces at highest risk!
+    const withRef = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -3, sort: 'risk' });
+    assert.equal(withRef[0].kind, 'mmr_verify');
+    assert.equal(withRef[0].mmrAltMatchesRef, true);
+    assert.equal(withRef[0].mmrAltCount, 14);
+
+    // Thorough shows all auto-filled rests even without ref mismatch
+    const thorough = review.buildExceptionQueue(metrics, { preset: 'thorough' });
+    assert.equal(thorough.some(i => i.kind === 'mmr_verify'), true);
+
+    // Applying count=4 on 420..900 inserts 3 evenly spaced virtual splits into bxs and restSplitXs
+    const applied = review.setRestSplitCountInMetrics(metrics, 1, 0, 420, 900, 4);
+    assert.ok(applied);
+    assert.deepEqual(metrics[1].cxs[0].restSplitXs.filter(x => x > 420 && x < 900), [540, 660, 780]);
+    assert.ok(metrics[1].bxs[0].includes(540) && metrics[1].bxs[0].includes(660) && metrics[1].bxs[0].includes(780));
+
+    // Reverting 200..420 back to 1 bar removes all 10 virtual splits cleanly while leaving 420..900 intact
+    const reverted = review.setRestSplitCountInMetrics(metrics, 1, 0, 200, 420, 1);
+    assert.ok(reverted);
+    assert.deepEqual(metrics[1].cxs[0].restSplitXs.filter(x => x > 200 && x < 420), []);
+    assert.deepEqual(metrics[1].cxs[0].restSplitXs.filter(x => x > 420 && x < 900), [540, 660, 780]);
+});
+
+test('schaalMetriek scales reviewSignals.mmr x0/x1 coordinates when width changes', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'synpdf_182/editmode/synpdf-edit-mode.js'), 'utf8');
+    const start = src.indexOf('function schaalMetriek$$module$synpdf()');
+    const end = src.indexOf('\n}', start) + 2;
+    const fnCode = src.slice(start, end);
+    const sandbox = {
+        opt$$module$synpdf: { pagewd: 1000 },
+        deMetriek$$module$synpdf: [
+            2000,
+            {
+                cxs: [{ cs: [200, 216], xs: { x1: 120, x2: 1880 }, restSplitXs: [400, 600] }],
+                bxs: [[120, 200, 400, 600, 800, 1880]],
+                reviewSignals: [{
+                    t: 0.394, sp: 16, gap: 0, trim: 0, divisi: 0, acc: [], rej: [], nms: [],
+                    mmr: [{ x0: 200, x1: 800, c: 3, p: 0.99, k: 'block', auto: 1 }]
+                }]
+            }
+        ]
+    };
+    vm.runInNewContext(`${fnCode}; schaalMetriek$$module$synpdf();`, sandbox);
+    assert.deepEqual(sandbox.deMetriek$$module$synpdf[1].cxs[0].restSplitXs, [200, 300]);
+    assert.equal(sandbox.deMetriek$$module$synpdf[1].reviewSignals[0].mmr[0].x0, 100);
+    assert.equal(sandbox.deMetriek$$module$synpdf[1].reviewSignals[0].mmr[0].x1, 400);
+});
+
+test('browser multimeasure-rest-detect finds H-bar rests, auto-applies splits, and flags TACET H-bars', async () => {
+    const mmrDetect = require(path.join(__dirname, '..', 'synpdf_182/editmode/multimeasure-rest-detect.js'));
+    const width = 1000;
+    const height = 260;
+    const gray = new Uint8Array(width * height).fill(255);
+    const fillRect = (x0, y0, x1, y1, val = 0) => {
+        for (let y = Math.max(0, y0); y < Math.min(height, y1); y++) {
+            for (let x = Math.max(0, x0); x < Math.min(width, x1); x++) {
+                gray[y * width + x] = val;
+            }
+        }
+    };
+    // 5 staff lines: top=100, sp=16 -> 100, 116, 132, 148, 164
+    const sp = 16;
+    for (let k = 0; k < 5; k++) fillRect(60, 100 + k * sp, 940, 100 + k * sp + 2, 20);
+    // Measure 1 (x=100..400): strong H-bar on line 2 (y=126..139) + numeral glyph above staff (y=68..90)
+    fillRect(180, 126, 320, 139, 0);
+    fillRect(242, 68, 258, 90, 0); // single digit blob above staff
+    // Measure 2 (x=400..700): strong H-bar on line 2 with NO numeral above -> TACET
+    fillRect(480, 126, 620, 139, 0);
+
+    const pageData = {
+        cxs: [{ cs: [100, 116, 132, 148, 164], xs: { x1: 60, x2: 940 } }],
+        bxs: [[60, 100, 400, 700, 940]],
+        reviewSignals: [null]
+    };
+
+    const predictFn = async (blobs) => blobs.map(() => {
+        const p = new Float32Array(11);
+        p[8] = 0.97; // class "8"
+        p[3] = 0.02;
+        return p;
+    });
+
+    await mmrDetect.detectPage({ gray, width, height }, pageData, width, { autoApply: true, predictFn });
+    const mmr = pageData.reviewSignals[0].mmr;
+    assert.equal(mmr.length, 2);
+    assert.equal(mmr[0].c, 8);
+    assert.equal(mmr[0].auto, 1);
+    assert.equal(mmr[0].k, 'hbar');
+    assert.equal(pageData.cxs[0].restSplitXs.length, 7);
+    assert.equal(mmr[1].c, 0);
+    assert.equal(mmr[1].k, 'tacet');
+    assert.equal(mmr[1].auto, 0);
+});

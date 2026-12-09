@@ -66,10 +66,15 @@ class Detector:
         self.metadata = json.loads(metadata.read_text())
         self.sources = [editor / name for name in ('synpdf-edit-mode.js', 'edit-mode-tools.js', 'barline-detect-v2.js')]
         self.adapter = Path(__file__).with_name('barline-worker-runner.js')
+        self.rest_detector_path = Path(__file__).with_name('detect_multimeasure_rests.py')
+        self.rest_model_path = models / 'rest-digit-cnn.onnx'
         self.part_jumps_source = webroot / 'js/part-jumps.js'
         fingerprint = hashlib.sha256()
         for path in [*self.sources, model, metadata, self.adapter, Path(__file__)]:
             fingerprint.update(path.read_bytes())
+        if self.rest_detector_path.is_file() and self.rest_model_path.is_file():
+            fingerprint.update(self.rest_detector_path.read_bytes())
+            fingerprint.update(self.rest_model_path.read_bytes())
         if self.part_jumps_source.is_file():
             fingerprint.update(self.part_jumps_source.read_bytes())
         self.fingerprint = fingerprint.hexdigest()
@@ -79,6 +84,15 @@ class Detector:
         options.add_session_config_entry('session.inter_op.allow_spinning', '0')
         self.session = ort.InferenceSession(str(model), options, providers=['CPUExecutionProvider'])
         self.input_name = self.session.get_inputs()[0].name
+        self.rest_digit_model = None
+        self.detect_page_rests = None
+        if self.rest_detector_path.is_file() and self.rest_model_path.is_file():
+            import importlib.util
+            spec = importlib.util.spec_from_file_location('detect_multimeasure_rests', self.rest_detector_path)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self.rest_digit_model = mod.RestDigitOnnx(self.rest_model_path)
+            self.detect_page_rests = mod.detect_page_multimeasure_rests
         self.definitions = '\n'.join(function for path in self.sources[:2] for function in editor_functions(path.read_text()))
         self.detector_source = self.sources[2].read_text()
 
@@ -206,6 +220,8 @@ def scan(source, output, webroot, width=2000, settings=None, seed=None):
                 gray = np.frombuffer(pixmap.samples, np.uint8).reshape(pixmap.height, pixmap.width)
                 result = detector.scan(gray, lambda done, total, phase='detection': emit('staff', page=number, done=done, total=total, phase=phase),
                                        settings, hints[number - 1] if number <= len(hints) else {})
+                if detector.rest_digit_model is not None and detector.detect_page_rests is not None:
+                    detector.detect_page_rests(gray, result, width, detector.rest_digit_model, auto_apply=True)
                 saved[str(number)] = result
                 write_json(checkpoint, {'fingerprint': fingerprint, 'pages': saved})
                 del gray, pixmap

@@ -10,7 +10,8 @@
             includeNms: true,
             includeWide: false,
             includeNarrow: true,
-            includeStructural: true
+            includeStructural: true,
+            mmrVerifyBelow: 0.85
         },
         balanced: {
             label: 'Balanced',
@@ -19,7 +20,8 @@
             includeNms: true,
             includeWide: true,
             includeNarrow: true,
-            includeStructural: true
+            includeStructural: true,
+            mmrVerifyBelow: 0.96
         },
         thorough: {
             label: 'Thorough',
@@ -28,7 +30,8 @@
             includeNms: true,
             includeWide: true,
             includeNarrow: true,
-            includeStructural: true
+            includeStructural: true,
+            mmrVerifyBelow: 1.01
         }
     };
 
@@ -178,10 +181,16 @@
                     }
                 }
 
-                // 4. Narrow & wide measure anomalies (always live from current bxs)
+                // 4. Narrow & wide measure anomalies (always live from current bxs, ignoring virtual restSplitXs)
+                const restSplitSet = new Set(
+                    Array.isArray(system.restSplitXs) ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10) : []
+                );
+                const printedAbsBars = absBars.filter((bx, idx) =>
+                    idx === 0 || idx === absBars.length - 1 || !restSplitSet.has(Math.round(bx * 10) / 10)
+                );
                 const measureWidths = [];
-                for (let b = 1; b < bars.length; b++) {
-                    const w = absBars[b] - absBars[b - 1];
+                for (let b = 1; b < printedAbsBars.length; b++) {
+                    const w = printedAbsBars[b] - printedAbsBars[b - 1];
                     if (Number.isFinite(w) && w > 0) measureWidths.push(w);
                 }
                 const medWidth = median(measureWidths);
@@ -190,7 +199,8 @@
                     const x1 = absBars[b];
                     const w = x1 - x0;
                     const isSplitContinuation = bars[b - 1] < 0 || bars[b] < 0;
-                    if (preset.includeNarrow && !isSplitContinuation && Number.isFinite(w) &&
+                    const touchesRestSplit = restSplitSet.has(Math.round(x0 * 10) / 10) || restSplitSet.has(Math.round(x1 * 10) / 10);
+                    if (preset.includeNarrow && !isSplitContinuation && !touchesRestSplit && Number.isFinite(w) &&
                         w <= Math.max(narrowPxFloor, 1.8 * spatium)) {
                         // Pick interior boundary to remove if user presses Remove
                         const removableX = b < bars.length - 1 ? x1 : (b > 1 ? x0 : null);
@@ -212,7 +222,7 @@
                             });
                         }
                     }
-                    if (preset.includeWide && measureWidths.length >= 3 && Number.isFinite(w) &&
+                    if (preset.includeWide && !touchesRestSplit && measureWidths.length >= 3 && Number.isFinite(w) &&
                         w > Math.max(2.4 * medWidth, 24 * spatium)) {
                         const id = `p${pageNumber}:s${systemIndex}:wide_measure:${Math.round(x0)}:${Math.round(x1)}`;
                         if (!dismissed.has(id)) {
@@ -230,6 +240,64 @@
                                 detail: `${Math.round(w)} px wide (${(w / medWidth).toFixed(1)}× system median). Check for a missed barline or multimeasure rest.`
                             });
                         }
+                    }
+                }
+
+                // 4b. Multimeasure rest signals (borderline auto-fills, unapplied suggestions, and TACET/no-numeral H-bars)
+                if (sig && Array.isArray(sig.mmr)) {
+                    const refDelta = Number.isFinite(options.referenceDelta) ? options.referenceDelta : null;
+                    for (const entry of sig.mmr) {
+                        if (!entry || !Number.isFinite(entry.x0) || !Number.isFinite(entry.x1) || entry.x1 <= entry.x0) continue;
+                        const currentSplits = (Array.isArray(system.restSplitXs) ? system.restSplitXs : [])
+                            .filter(rx => rx > entry.x0 + 1 && rx < entry.x1 - 1).length;
+                        const currentCount = currentSplits + 1;
+                        const isTacet = entry.k === 'tacet' || !entry.c;
+                        const isAuto = Boolean(entry.auto) || currentCount >= 2;
+                        const prob = Number.isFinite(entry.p) ? entry.p : 0;
+                        const altCount = Array.isArray(entry.alt) && Number.isInteger(entry.alt[0]) ? entry.alt[0] : null;
+                        const altProb = Array.isArray(entry.alt) && Number.isFinite(entry.alt[1]) ? entry.alt[1] : 0;
+                        const altMatchesRef = refDelta !== null && refDelta !== 0 && altCount !== null &&
+                            (altCount - currentCount) === -refDelta;
+
+                        if (!isTacet && isAuto && prob >= preset.mmrVerifyBelow && !altMatchesRef) continue;
+                        const kind = isTacet ? 'mmr_tacet' : (isAuto ? 'mmr_verify' : 'mmr_suggest');
+                        const id = `p${pageNumber}:s${systemIndex}:mmr:${Math.round(entry.x0)}:${Math.round(entry.x1)}`;
+                        if (dismissed.has(id)) continue;
+
+                        const suggestedCount = isTacet ? 0 : (currentCount >= 2 ? currentCount : entry.c);
+                        let label, detail;
+                        if (isTacet) {
+                            label = 'Multimeasure rest (TACET / no number)';
+                            detail = 'Detected a multimeasure rest bar with no readable numeral above it (likely TACET or smudged). Type the bar count and press Enter, or skip.';
+                        } else if (kind === 'mmr_verify') {
+                            label = `Auto-filled rest (${currentCount} bars)`;
+                            detail = `Auto-split as ${currentCount} bars (${(prob * 100).toFixed(1)}% confidence). Press A to keep, X to revert to 1 bar, or type a different count.`;
+                            if (altMatchesRef) {
+                                detail += ` Alternate reading ${altCount} would exactly match the reference measure count!`;
+                            }
+                        } else {
+                            label = `Suggested multimeasure rest (${entry.c} bars)`;
+                            detail = `Detected ${entry.c}-bar rest (${(prob * 100).toFixed(1)}% confidence, not auto-applied). Press A to apply ${entry.c}, X to ignore, or type a count.`;
+                        }
+                        items.push({
+                            id,
+                            kind,
+                            page: pageNumber,
+                            systemIndex,
+                            x: (entry.x0 + entry.x1) / 2,
+                            x0: entry.x0,
+                            x1: entry.x1,
+                            mmrCount: suggestedCount,
+                            mmrCurrentCount: currentCount,
+                            mmrProb: prob,
+                            mmrAltCount: altCount,
+                            mmrAltProb: altProb,
+                            mmrAltMatchesRef: altMatchesRef,
+                            spatium,
+                            risk: altMatchesRef ? 0.99 : (isTacet ? 0.90 : (1 - prob)),
+                            label,
+                            detail
+                        });
                     }
                 }
 
@@ -331,6 +399,45 @@
     }
 
     const CLOSENESS_KINDS = new Set(['nms_conflict', 'narrow_measure']);
+    const MMR_KINDS = new Set(['mmr_verify', 'mmr_suggest', 'mmr_tacet']);
+
+    function setRestSplitCountInMetrics(metrics, pageNumber, systemIndex, x0, x1, newCount) {
+        const page = metrics?.[pageNumber];
+        const system = page?.cxs?.[systemIndex];
+        const bars = page?.bxs?.[systemIndex];
+        if (!system || !Array.isArray(bars) || !Number.isInteger(newCount) || newCount < 1 || newCount > 299) return null;
+        if (!Number.isFinite(x0) || !Number.isFinite(x1) || x1 <= x0 + 1) return null;
+
+        const before = bars.slice();
+        const beforeRestSplits = Array.isArray(system.restSplitXs) ? system.restSplitXs.slice() : null;
+        const existingSplits = new Set(
+            (beforeRestSplits || []).filter(rx => rx > x0 + 1 && rx < x1 - 1).map(rx => Math.round(Math.abs(rx) * 10) / 10)
+        );
+
+        // Remove any prior virtual rest splits inside (x0, x1)
+        const nextBars = bars.filter(b => !existingSplits.has(Math.round(Math.abs(b) * 10) / 10));
+        const nextSplits = (beforeRestSplits || []).filter(rx => !(rx > x0 + 1 && rx < x1 - 1));
+
+        if (newCount >= 2) {
+            const step = (x1 - x0) / newCount;
+            const existingSet = new Set(nextBars.map(b => Math.round(Math.abs(b) * 10) / 10));
+            for (let i = 1; i < newCount; i++) {
+                const coord = Math.round((x0 + i * step) * 10) / 10;
+                if (!existingSet.has(coord)) {
+                    nextBars.push(coord);
+                    nextSplits.push(coord);
+                    existingSet.add(coord);
+                }
+            }
+            nextBars.sort((a, b) => Math.abs(a) - Math.abs(b));
+        }
+
+        page.bxs[systemIndex] = nextBars;
+        if (nextSplits.length > 0) system.restSplitXs = nextSplits;
+        else delete system.restSplitXs;
+
+        return { pageNumber, systemIndex, before, beforeRestSplits, x0, x1, newCount };
+    }
 
     function systemCenterAtX(system, x) {
         if (!system) return null;
@@ -390,11 +497,13 @@
         module.exports = {
             PRESETS,
             CLOSENESS_KINDS,
+            MMR_KINDS,
             hasReviewSignals,
             buildExceptionQueue,
             addBarlineToMetrics,
             removeBarlineFromMetrics,
             swapBarlineInMetrics,
+            setRestSplitCountInMetrics,
             systemCenterAtX,
             recordHardCaseInMetrics,
             restoreHardCasesInMetrics
@@ -458,6 +567,16 @@
         }
     }
 
+    function getReferenceCountDelta() {
+        const panel = document.getElementById('part-count-check');
+        const status = document.getElementById('part-count-status');
+        if (!panel || panel.dataset.state !== 'mismatch' || !status) return null;
+        const m = /(\d+)\s+(more|fewer)\b/i.exec(status.textContent || '');
+        if (!m) return null;
+        const n = parseInt(m[1], 10);
+        return m[2].toLowerCase() === 'more' ? n : -n;
+    }
+
     function recomputeQueue(keepCurrentId) {
         resetSessionIfDocChanged();
         const metrics = getMetrics();
@@ -465,7 +584,8 @@
         state.queue = buildExceptionQueue(metrics, {
             preset: state.preset,
             sort: state.sort,
-            dismissed: state.dismissed
+            dismissed: state.dismissed,
+            referenceDelta: getReferenceCountDelta()
         });
         if (currentId) {
             const idx = state.queue.findIndex(item => item.id === currentId);
@@ -591,10 +711,12 @@
 
         ctx.save();
 
-        // Highlight measure span for narrow/wide measures
-        if ((item.kind === 'narrow_measure' || item.kind === 'wide_measure') &&
+        // Highlight measure span for narrow/wide measures and multimeasure rests
+        if ((item.kind === 'narrow_measure' || item.kind === 'wide_measure' || MMR_KINDS.has(item.kind)) &&
             Number.isFinite(item.x0) && Number.isFinite(item.x1)) {
-            ctx.fillStyle = item.kind === 'narrow_measure' ? 'rgba(239, 68, 68, 0.16)' : 'rgba(14, 165, 233, 0.12)';
+            ctx.fillStyle = item.kind === 'narrow_measure'
+                ? 'rgba(239, 68, 68, 0.16)'
+                : (MMR_KINDS.has(item.kind) ? 'rgba(13, 148, 136, 0.14)' : 'rgba(14, 165, 233, 0.12)');
             ctx.fillRect(toX(item.x0), lineTop, Math.max(2, toX(item.x1) - toX(item.x0)), lineBot - lineTop);
         }
 
@@ -605,12 +727,16 @@
             ctx.strokeRect(toX(Math.abs(bars[0])), lineTop, toX(Math.abs(bars[bars.length - 1])) - toX(Math.abs(bars[0])), lineBot - lineTop);
         }
 
-        // Existing barlines
+        // Existing barlines (distinguish virtual rest splits in dashed teal)
+        const restSplitSet = new Set(
+            Array.isArray(system.restSplitXs) ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10) : []
+        );
         for (let i = 0; i < bars.length; i++) {
             const bx = Math.abs(bars[i]);
             const dx = toX(bx);
             if (dx < -4 || dx > stripCanvas.width + 4) continue;
             const isEndpoint = i === 0 || i === bars.length - 1;
+            const isRestSplit = !isEndpoint && restSplitSet.has(Math.round(bx * 10) / 10);
             const isTarget = (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'trimmed_end') &&
                 Math.abs(bx - item.x) <= 3;
 
@@ -619,6 +745,10 @@
                 ctx.fillRect(dx - 8, 0, 16, stripCanvas.height);
                 ctx.strokeStyle = '#d97706';
                 ctx.lineWidth = 3;
+            } else if (isRestSplit) {
+                ctx.strokeStyle = 'rgba(13, 148, 136, 0.85)';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([4, 3]);
             } else if (isEndpoint) {
                 ctx.strokeStyle = 'rgba(100, 116, 139, 0.75)';
                 ctx.lineWidth = 2;
@@ -689,16 +819,17 @@
             const pageCanvas = await renderPdfPageOffscreen(item.page, metricWidth);
             if (seq !== state.renderSeq || !pageCanvas) return;
             const bounds = getSystemVerticalBounds(system, item.spatium);
-            const padY = Math.max(36, item.spatium * 4.2);
-            const sy = Math.max(0, Math.floor(bounds.top - padY));
-            const ey = Math.min(pageCanvas.height, Math.ceil(bounds.bottom + padY));
+            const padTop = MMR_KINDS.has(item.kind) ? Math.max(52, item.spatium * 4.8) : Math.max(36, item.spatium * 4.2);
+            const padBot = Math.max(36, item.spatium * 3.8);
+            const sy = Math.max(0, Math.floor(bounds.top - padTop));
+            const ey = Math.min(pageCanvas.height, Math.ceil(bounds.bottom + padBot));
             const sh = Math.max(20, ey - sy);
 
             let sx, ex;
             if (item.kind === 'gap_staff') {
                 sx = Math.max(0, Math.floor((item.x0 || 0) - item.spatium * 3));
                 ex = Math.min(pageCanvas.width, Math.ceil((item.x1 || pageCanvas.width) + item.spatium * 3));
-            } else if (item.kind === 'wide_measure') {
+            } else if (item.kind === 'wide_measure' || MMR_KINDS.has(item.kind)) {
                 const pad = Math.max(80, item.spatium * 8);
                 sx = Math.max(0, Math.floor(item.x0 - pad));
                 ex = Math.min(pageCanvas.width, Math.ceil(item.x1 + pad));
@@ -853,6 +984,26 @@
         recomputeQueue(false);
         renderDialog();
         updateTriggerButton();
+    }
+
+    function actSetRestCount(newCount) {
+        const item = getActiveItem();
+        if (!item || !MMR_KINDS.has(item.kind)) return;
+        const parsed = parseInt(String(newCount), 10);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 299) return;
+        state.pinnedItem = null;
+        const metrics = getMetrics();
+        const res = setRestSplitCountInMetrics(metrics, item.page, item.systemIndex, item.x0, item.x1, parsed);
+        state.dismissed.add(item.id);
+        if (res) {
+            state.stats.confirmed++;
+            recordUndo({ type: 'edit', id: item.id, stat: 'confirmed', ...res, hasHardCase: false });
+            persistMetricsAfterEdit(item.page, null);
+        }
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+        if (dialog?.open && !dialog.querySelector('.er-mmr-input')) dialog.focus?.();
     }
 
     function actSwapBarline() {
@@ -1044,6 +1195,50 @@
                     makeBtn('Keep', 'A', 'er-btn-primary', actConfirm),
                     makeBtn('Remove interior barline', 'X', 'er-btn-danger', actRemoveBarline, !Number.isFinite(item.removableX))
                 );
+            } else if (MMR_KINDS.has(item.kind)) {
+                if (item.kind === 'mmr_verify') {
+                    leftGroup.append(
+                        makeBtn(`Keep ${item.mmrCurrentCount}`, 'A', 'er-btn-primary', actConfirm),
+                        makeBtn('Not a rest (1)', 'X', 'er-btn-danger', () => actSetRestCount(1))
+                    );
+                } else if (item.kind === 'mmr_suggest') {
+                    leftGroup.append(
+                        makeBtn(`Apply ${item.mmrCount}`, 'A', 'er-btn-primary', () => actSetRestCount(item.mmrCount)),
+                        makeBtn('Ignore (1)', 'X', '', actConfirm)
+                    );
+                } else {
+                    leftGroup.append(
+                        makeBtn('Skip / 1 bar', 'X', '', actConfirm)
+                    );
+                }
+                if (item.mmrAltMatchesRef && item.mmrAltCount >= 2) {
+                    leftGroup.append(
+                        makeBtn(`Use ${item.mmrAltCount} (matches ref!)`, '', 'er-btn-secondary', () => actSetRestCount(item.mmrAltCount))
+                    );
+                }
+                const form = document.createElement('form');
+                form.className = 'er-mmr-form';
+                const numInput = document.createElement('input');
+                numInput.type = 'number';
+                numInput.min = '1';
+                numInput.max = '299';
+                numInput.className = 'er-mmr-input';
+                numInput.placeholder = 'Bars';
+                numInput.setAttribute('aria-label', 'Multimeasure rest bar count');
+                if (item.mmrCount >= 2) numInput.value = String(item.mmrCount);
+                const applyBtn = document.createElement('button');
+                applyBtn.type = 'submit';
+                applyBtn.className = 'er-btn' + (item.kind === 'mmr_tacet' ? ' er-btn-primary' : '');
+                applyBtn.textContent = 'Set bars';
+                form.append(numInput, applyBtn);
+                form.addEventListener('submit', ev => {
+                    ev.preventDefault();
+                    actSetRestCount(numInput.value);
+                });
+                leftGroup.append(form);
+                if (item.kind === 'mmr_tacet') {
+                    setTimeout(() => { numInput.focus(); numInput.select(); }, 30);
+                }
             } else {
                 leftGroup.append(
                     makeBtn('Looks good', 'A', 'er-btn-primary', actConfirm)
@@ -1163,9 +1358,11 @@
         metaDetail.textContent = item.detail;
         const hcNote = CLOSENESS_KINDS.has(item.kind)
             ? 'Closeness check (not logged as a CNN hard case).'
-            : (item.kind === 'low_accept' || item.kind === 'borderline_reject'
-                ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
-                : 'Click directly on the staff strip to toggle a barline at any position.');
+            : (MMR_KINDS.has(item.kind)
+                ? 'Dashed teal = virtual rest splits. Type a number or use A/X to adjust.'
+                : (item.kind === 'low_accept' || item.kind === 'borderline_reject'
+                    ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
+                    : 'Click directly on the staff strip to toggle a barline at any position.'));
         canvasHint.innerHTML = `<span>${hcNote}</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>`;
         buildActionButtons(item);
         renderCurrentCardCanvas(item);
@@ -1347,13 +1544,23 @@
             event.preventDefault();
             event.stopImmediatePropagation();
             if (!state.pinnedItem && item.kind === 'borderline_reject') actAddCandidate();
-            else actConfirm();
+            else if (!state.pinnedItem && item.kind === 'mmr_suggest') actSetRestCount(item.mmrCount);
+            else if (item.kind !== 'mmr_tacet') actConfirm();
         } else if (lower === 'x' || key === 'Backspace') {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (item.kind === 'borderline_reject') actConfirm();
+            if (item.kind === 'borderline_reject' || item.kind === 'mmr_suggest' || item.kind === 'mmr_tacet') actConfirm();
+            else if (item.kind === 'mmr_verify') actSetRestCount(1);
             else if (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'narrow_measure') actRemoveBarline();
             else actConfirm();
+        } else if (/^[0-9]$/.test(key) && MMR_KINDS.has(item.kind)) {
+            const numInput = dialog?.querySelector('.er-mmr-input');
+            if (numInput) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                numInput.value = key;
+                numInput.focus();
+            }
         } else if (lower === 'd' && (item.kind === 'low_accept' || item.kind === 'borderline_reject')) {
             event.preventDefault();
             event.stopImmediatePropagation();

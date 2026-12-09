@@ -6554,6 +6554,24 @@ $(document).ready(function () {
                 runMode === 'cnn_only' ? [] : systemRenderGeometry
             );
 
+            if (runMode === 'cnn_only' && typeof SynpdfMultimeasureRestDetect !== 'undefined' &&
+                typeof SynpdfMultimeasureRestDetect.detectPage === 'function' &&
+                SynpdfMultimeasureRestDetect.isAvailable && SynpdfMultimeasureRestDetect.isAvailable()) {
+                try {
+                    const mmrMetricWidth = Number(deMetriek$$module$synpdf[0]) || width;
+                    const mmrHeight = pageImageData.height || Math.floor(pixelData.length / stride);
+                    await SynpdfMultimeasureRestDetect.detectPage(
+                        { data: pixelData, width: width, height: mmrHeight },
+                        pageData,
+                        mmrMetricWidth,
+                        { autoApply: true }
+                    );
+                    if (options.isCurrent && !options.isCurrent()) return false;
+                } catch (mmrErr) {
+                    console.warn('[MultimeasureRestDetect] page ' + pagenum + ' skipped:', mmrErr);
+                }
+            }
+
             // Persist the updated live metric array before re-rendering.
             if (!options.skipPersist && !persistMetricData()) {
                 alert("Could not save updated barlines. Aborting refresh.");

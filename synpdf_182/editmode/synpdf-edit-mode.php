@@ -31,7 +31,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Edit Mode</title>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
-    <link rel="stylesheet" href="exception-review.css?v=1">
+    <link rel="stylesheet" href="exception-review.css?v=2">
     <script src="part-pdf-queue.js?v=22" defer></script>
     <script src="auto-barline-detection.js?v=7" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
@@ -52,6 +52,8 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $pianoBarlineCnnOnnxVer = file_exists('../models/piano-barline-patch-cnn.onnx') ? filemtime('../models/piano-barline-patch-cnn.onnx') : 0;
     $pianoBarlineCnnOnnxMetaVer = file_exists('../models/piano-barline-patch-cnn.onnx.json') ? filemtime('../models/piano-barline-patch-cnn.onnx.json') : 0;
     $pianoBarlineCnnOnnxEnabled = $pianoBarlineCnnOnnxVer > 0 && $pianoBarlineCnnOnnxMetaVer > 0;
+    $restDigitCnnOnnxVer = file_exists('../models/rest-digit-cnn.onnx') ? filemtime('../models/rest-digit-cnn.onnx') : 0;
+    $restDigitCnnOnnxEnabled = $restDigitCnnOnnxVer > 0;
     $onnxWasmRoot = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/synpdf_182/editmode/synpdf-edit-mode.php'), '/\\') . '/vendor/onnxruntime/';
     $ortWasmScriptUrl = $onnxWasmRoot . 'ort.wasm.min.js?v=' . $ortJsVer;
     $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
@@ -75,15 +77,21 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
             ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
             ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
         };
+        window.RestDigitCnnOnnxConfig = {
+            enabled: <?php echo $restDigitCnnOnnxEnabled ? 'true' : 'false'; ?>,
+            modelUrl: <?php echo json_encode('../models/rest-digit-cnn.onnx?v=' . ($restDigitCnnOnnxVer ?: time())); ?>,
+            wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>
+        };
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=4"></script>
-    <script src="synpdf-edit-mode.js?v=112"></script>
+    <script src="synpdf-edit-mode.js?v=113"></script>
+    <script src="multimeasure-rest-detect.js?v=1"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=2" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
-    <script src="exception-review.js?v=4" defer></script>
+    <script src="exception-review.js?v=5" defer></script>
     <script src="../models/ml-barline-model.js?v=26"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <?php if ($pianoBarlineCnnBrowserJsVer > 0) { ?>
