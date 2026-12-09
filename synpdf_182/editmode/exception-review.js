@@ -128,6 +128,7 @@
                 if (preset.includeNms && sig && Array.isArray(sig.nms)) {
                     for (const entry of sig.nms) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.wx)) continue;
+                        if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
                         const hasWinner = internal.some(bx => Math.abs(bx - entry.wx) <= matchTol);
                         const hasAlt = internal.some(bx => Math.abs(bx - entry.x) <= matchTol);
                         if (!hasWinner || hasAlt) continue;
@@ -157,7 +158,7 @@
                     for (const entry of sig.rej) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
                         if (entry.s < preset.rejectAbove) continue;
-                        if (entry.x <= leftAbs + matchTol || entry.x >= rightAbs - matchTol) continue;
+                        if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
                         if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue; // Already added
                         const id = `p${pageNumber}:s${systemIndex}:borderline_reject:${Math.round(entry.x)}`;
                         if (dismissed.has(id)) continue;
@@ -727,6 +728,17 @@
         if (state.undoStack.length > 100) state.undoStack.shift();
     }
 
+    function actDismissNoLog() {
+        const item = state.queue[state.index];
+        if (!item) return;
+        state.dismissed.add(item.id);
+        state.stats.confirmed++;
+        recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed', hasHardCase: false });
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
     function actConfirm() {
         const item = state.queue[state.index];
         if (!item) return;
@@ -986,12 +998,14 @@
             if (item.kind === 'low_accept') {
                 leftGroup.append(
                     makeBtn('Keep barline', 'A', 'er-btn-primary', actConfirm),
-                    makeBtn('Remove barline', 'X', 'er-btn-danger', actRemoveBarline)
+                    makeBtn('Remove barline', 'X', 'er-btn-danger', actRemoveBarline),
+                    makeBtn('Dismiss (no log)', 'D', '', actDismissNoLog)
                 );
             } else if (item.kind === 'borderline_reject') {
                 leftGroup.append(
                     makeBtn('Add barline', 'A', 'er-btn-primary', actAddCandidate),
-                    makeBtn('Ignore', 'X', '', actConfirm)
+                    makeBtn('Ignore', 'X', '', actConfirm),
+                    makeBtn('Dismiss (no log)', 'D', '', actDismissNoLog)
                 );
             } else if (item.kind === 'nms_conflict') {
                 leftGroup.append(
@@ -1310,6 +1324,10 @@
             if (item.kind === 'borderline_reject') actConfirm();
             else if (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'narrow_measure') actRemoveBarline();
             else actConfirm();
+        } else if (lower === 'd' && (item.kind === 'low_accept' || item.kind === 'borderline_reject')) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actDismissNoLog();
         } else if (lower === 's' && item.kind === 'nms_conflict') {
             event.preventDefault();
             event.stopImmediatePropagation();

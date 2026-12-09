@@ -328,3 +328,43 @@ test('mwPdfQueueSanitizeHardCases filters invalid entries and deduplicates valid
         { page: 2, x: 450.5, y: 92, label: 1 }
     ]);
 });
+
+test('end-of-line and start-of-line double barlines within 2*spatium of endpoints are never flagged as missed barlines', () => {
+    const system = {
+        cs: [200, 216, 232, 248, 264], // spatium = 16 -> minGap = 32
+        xs: { x1: 120, x2: 1880 }
+    };
+    const finalBarlines = [120, 600, 1200, 1880];
+    const diagnostics = [
+        { x: 140, cnnScore: 0.28, vetoReason: 'cnn_low_score' },  // 20px from left endpoint (<32) -> ignore
+        { x: 1860, cnnScore: 0.278, vetoReason: 'cnn_low_score' }, // inner stroke of final double bar (<32 from 1880) -> ignore
+        { x: 900, cnnScore: 0.278, vetoReason: 'cnn_low_score' }   // genuine interior candidate -> keep
+    ];
+    const sig = buildSystemReviewSignals(system, finalBarlines, diagnostics, { threshold: 0.394 });
+    assert.deepEqual(JSON.parse(JSON.stringify(sig.rej)), [{ x: 900, s: 0.278 }]);
+
+    // Even on an older draft that already stored x=1860 in sig.rej, buildExceptionQueue filters it out
+    const olderMetrics = [
+        2000,
+        {
+            cxs: [system],
+            bxs: [finalBarlines],
+            reviewSignals: [{
+                t: 0.394,
+                sp: 16,
+                gap: 0,
+                trim: 0,
+                divisi: 0,
+                acc: [],
+                rej: [
+                    { x: 140, s: 0.28 },
+                    { x: 1860, s: 0.278 },
+                    { x: 900, s: 0.278 }
+                ],
+                nms: []
+            }]
+        }
+    ];
+    const queue = review.buildExceptionQueue(olderMetrics, { preset: 'balanced' });
+    assert.deepEqual(queue.map(i => i.x), [900]);
+});

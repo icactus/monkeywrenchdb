@@ -1733,6 +1733,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
 
     var rawRejected = diagList.filter(function (d) {
         if (d.cnnScore >= threshold || d.cnnScore < 0.02) return false;
+        if (d.x <= leftAbs + minGap || d.x >= rightAbs - minGap) return false;
         for (var k = 0; k < internal.length; k++) {
             if (Math.abs(d.x - internal[k]) < minGap) return false;
         }
@@ -1765,6 +1766,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     for (var n = 0; n < diagList.length; n++) {
         var cand = diagList[n];
         if (cand.cnnScore < threshold) continue;
+        if (cand.x <= leftAbs + minGap || cand.x >= rightAbs - minGap) continue;
         if (!internal.length) continue;
         var nearestFx = internal[0], nearestDist = Math.abs(cand.x - internal[0]);
         for (var m = 1; m < internal.length; m++) {
