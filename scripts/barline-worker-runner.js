@@ -34,13 +34,26 @@ async function scanServerPage(width, height, grayHex) {
     var jobs = buildDivisiDetectionJobs(page.cxs, page.bxs, image, page.divisiSingles);
     page.cxs = jobs.map(job => job.system);
     page.bxs = [];
+    page.reviewSignals = [];
+    var sameQuarterCount = Array.isArray(page.quarterSources) && page.quarterSources.length === jobs.length;
     for (var index = 0; index < jobs.length; index++) {
         _progress(index, jobs.length, 'detection');
         var job = jobs[index];
+        var diagnostics = [];
         var detected = job.legacyBarlines || await BarlineDetectV2.findBarLinesV2(
             job.system, width * 4, pixels, width,
-            { allowV1Fallback: false, classifierMode: 'cnn_only', cnnThreshold: .394 });
-        page.bxs.push(normalizeDetectedSystemBarlines(job.system, detected, job.bxs, job.legacyBarlines ? undefined : image));
+            { allowV1Fallback: false, classifierMode: 'cnn_only', cnnThreshold: .394, diagnostics });
+        var rightBefore = Array.isArray(job.bxs) && job.bxs.length > 0
+            ? Math.abs(job.bxs[job.bxs.length - 1])
+            : Math.abs(job.system.xs.x2 || 0);
+        var normalized = normalizeDetectedSystemBarlines(job.system, detected, job.bxs, job.legacyBarlines ? undefined : image);
+        var rightAfter = normalized.length > 0 ? Math.abs(normalized[normalized.length - 1]) : rightBefore;
+        page.bxs.push(normalized);
+        page.reviewSignals.push(buildSystemReviewSignals(job.system, normalized, diagnostics, {
+            threshold: .394,
+            gapRecovered: sameQuarterCount && page.quarterSources[index] === 'gap_scan',
+            trimmedEnd: !job.legacyBarlines && rightAfter < rightBefore - 0.5
+        }));
     }
     for (var index = 0; index < page.cxs.length; index++) {
         _progress(index, page.cxs.length, 'geometry');

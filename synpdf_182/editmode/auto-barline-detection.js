@@ -60,7 +60,10 @@
         preparation = value;
         running = value === 'running';
         if (rerun) rerun.disabled = running;
-        if (!running) loading.hide('preparation');
+        if (!running) {
+            loading.hide('preparation');
+            window.SynpdfExceptionReview?.refresh?.();
+        }
     }
     function needsPreparation(draft) {
         if (!draft) return false;
@@ -166,7 +169,7 @@
     });
     document.addEventListener('synpdf:part-submitted', () => report(''));
 
-    const editingKeys = new Set(['q', 'w', 'e', 'r', 'y', 's', 'd', 'o', 'j', 'PageDown', 'PageUp', '+', '=', '-', '_', '.', '/']);
+    const editingKeys = new Set(['q', 'w', 'e', 'r', 'y', 's', 'd', 'o', 'j', 'v', 'PageDown', 'PageUp', '+', '=', '-', '_', '.', '/']);
     function guardEditing(event) {
         if ((running || loading.active) && !event.ctrlKey && !event.metaKey && !event.altKey &&
             editingKeys.has(event.key?.length === 1 ? event.key.toLowerCase() : event.key) &&

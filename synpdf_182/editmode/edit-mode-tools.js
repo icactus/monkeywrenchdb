@@ -1064,6 +1064,7 @@ function toggleWActivity() {
 //Makes sure deMetriek is only saving integers when using P
 function roundValuesInArray(obj) {
     for (var k in obj) {
+        if (k === 'reviewSignals') continue;
         if (typeof obj[k] === 'object' && obj[k] !== null) {
             roundValuesInArray(obj[k]);
         } else if (typeof obj[k] === 'number') {
@@ -1328,6 +1329,7 @@ function setBatchButtonState(isRunning, currentPage, lastPage, activeMode) {
             : idleLabel);
     });
     $('#run-cnn-btn, #run-v2-btn, #run-geom-btn, #export-td-btn, #pdf-edit-toolbar button, #pdf-width-value, #addnewmetricform input[type=submit]').prop('disabled', isRunning);
+    if (!isRunning && typeof window !== 'undefined') window.SynpdfExceptionReview?.refresh?.();
     const currentPageButton = $('#run-cnn-btn');
     currentPageButton.text(isRunning && activeMode === 'cnn_page' ? 'Detecting barlines…' :
         currentPageButton.attr('data-idle-label') || 'Detect barlines (current page)');
@@ -1472,6 +1474,9 @@ function removeDuplicateFittedStaves(pageData, seeds, diagnostics) {
     pageData.bxs = select(pageData.bxs);
     if (pageData.quarterSources && pageData.quarterSources.length === systems.length) {
         pageData.quarterSources = select(pageData.quarterSources);
+    }
+    if (pageData.reviewSignals && pageData.reviewSignals.length === systems.length) {
+        pageData.reviewSignals = select(pageData.reviewSignals);
     }
     if (diagnostics) diagnostics.splice(0, diagnostics.length, ...select(diagnostics));
 }
@@ -1685,6 +1690,117 @@ function normalizeDetectedSystemBarlines(system, detectedBarlines, existingBarli
     }
 
     return normalized;
+}
+
+function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
+    options = options || {};
+    var threshold = Number.isFinite(options.threshold) ? options.threshold : 0.394;
+    var bars = Array.isArray(finalBarlines) ? finalBarlines : [];
+    var leftAbs = bars.length > 0 ? Math.abs(bars[0]) : Math.abs(system?.xs?.x1 || 0);
+    var rightAbs = bars.length > 1 ? Math.abs(bars[bars.length - 1]) : Math.abs(system?.xs?.x2 || 0);
+    var internal = bars.length > 2 ? bars.slice(1, -1).map(Math.abs) : [];
+    var spatium = typeof getSystemEstimatedSpatium === 'function' ? getSystemEstimatedSpatium(system) : 0;
+    if (!Number.isFinite(spatium) || spatium <= 0) {
+        var lines = system?.csl?.length >= 5 ? system.csl : (system?.cs || []);
+        spatium = lines.length >= 2 ? Math.abs(lines[lines.length - 1] - lines[0]) / Math.max(1, lines.length - 1) : 7;
+    }
+    var minGap = Math.max(3, 2 * spatium);
+    var boundaryTol = Math.max(2, Math.min(spatium * 0.6, (rightAbs - leftAbs) * 0.008));
+    var matchTol = Math.max(3, 0.5 * spatium);
+    var nmsMinDx = Math.max(4, 0.6 * spatium);
+    var round1 = function (v) { return Math.round(v * 10) / 10; };
+    var round4 = function (v) { return Math.round(v * 10000) / 10000; };
+    var diagList = Array.isArray(diagnostics) ? diagnostics.filter(function (d) {
+        return d && Number.isFinite(d.x) && Number.isFinite(d.cnnScore) &&
+            d.x > leftAbs + boundaryTol && d.x < rightAbs - boundaryTol;
+    }) : [];
+
+    var accepted = [];
+    for (var i = 0; i < internal.length; i++) {
+        var fx = internal[i];
+        var best = null, bestDist = Infinity;
+        for (var j = 0; j < diagList.length; j++) {
+            var dist = Math.abs(diagList[j].x - fx);
+            if (dist < bestDist) {
+                bestDist = dist;
+                best = diagList[j];
+            }
+        }
+        if (best && bestDist <= matchTol) {
+            accepted.push({ x: round1(fx), s: round4(best.cnnScore) });
+        }
+    }
+
+    var rawRejected = diagList.filter(function (d) {
+        if (d.cnnScore >= threshold || d.cnnScore < 0.02) return false;
+        for (var k = 0; k < internal.length; k++) {
+            if (Math.abs(d.x - internal[k]) < minGap) return false;
+        }
+        return true;
+    }).sort(function (a, b) { return a.x - b.x; });
+
+    var rejected = [];
+    var cluster = [];
+    function flushRejected() {
+        if (!cluster.length) return;
+        var winner = cluster[0];
+        for (var c = 1; c < cluster.length; c++) {
+            if (cluster[c].cnnScore > winner.cnnScore) winner = cluster[c];
+        }
+        rejected.push({ x: round1(winner.x), s: round4(winner.cnnScore) });
+        cluster = [];
+    }
+    for (var r = 0; r < rawRejected.length; r++) {
+        if (!cluster.length || rawRejected[r].x - cluster[cluster.length - 1].x >= minGap) {
+            flushRejected();
+            cluster.push(rawRejected[r]);
+        } else {
+            cluster.push(rawRejected[r]);
+        }
+    }
+    flushRejected();
+
+    var nmsConflicts = [];
+    var nmsByWinner = new Map();
+    for (var n = 0; n < diagList.length; n++) {
+        var cand = diagList[n];
+        if (cand.cnnScore < threshold) continue;
+        if (!internal.length) continue;
+        var nearestFx = internal[0], nearestDist = Math.abs(cand.x - internal[0]);
+        for (var m = 1; m < internal.length; m++) {
+            var d = Math.abs(cand.x - internal[m]);
+            if (d < nearestDist) {
+                nearestDist = d;
+                nearestFx = internal[m];
+            }
+        }
+        if (nearestDist < nmsMinDx || nearestDist >= minGap + 6) continue;
+        var prev = nmsByWinner.get(nearestFx);
+        if (!prev || cand.cnnScore > prev.cnnScore) {
+            nmsByWinner.set(nearestFx, cand);
+        }
+    }
+    nmsByWinner.forEach(function (cand, winnerFx) {
+        var winnerEntry = accepted.find(function (a) { return Math.abs(a.x - winnerFx) <= 1; });
+        nmsConflicts.push({
+            x: round1(cand.x),
+            s: round4(cand.cnnScore),
+            wx: round1(winnerFx),
+            ws: winnerEntry ? winnerEntry.s : null
+        });
+    });
+    nmsConflicts.sort(function (a, b) { return a.x - b.x; });
+
+    return {
+        t: round4(threshold),
+        sp: Math.round(spatium * 100) / 100,
+        gap: options.gapRecovered ? 1 : 0,
+        trim: options.trimmedEnd ? 1 : 0,
+        divisi: system && system.autoDivisi ? 1 : 0,
+        acc: accepted,
+        rej: rejected,
+        nms: nmsConflicts
+    };
 }
 
 function getSystemBoundaryXs(system, existingBarlines) {
@@ -5631,6 +5747,12 @@ function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, di
     if (page.quarterSources?.length === page.cxs.length + removeCount - (system ? 1 : 0)) {
         page.quarterSources.splice(index, removeCount, ...(system ? ['manual'] : []));
     }
+    if (page.reviewSignals?.length === page.cxs.length + removeCount - (system ? 1 : 0)) {
+        const replacement = system && diagnostics && typeof buildSystemReviewSignals === 'function'
+            ? [buildSystemReviewSignals(system, bars, diagnostics, { threshold: 0.394 })]
+            : (system ? [null] : []);
+        page.reviewSignals.splice(index, removeCount, ...replacement);
+    }
     if (before) {
         try {
             SynpdfPartJumps.rebase(before, metrics);
@@ -6394,12 +6516,30 @@ $(document).ready(function () {
                     });
                 });
             }
+            const trimmedEnds = new Array(v2Barlines.length).fill(false);
             pageData.bxs = v2Barlines.map(function (detectedBarlines, index) {
                 delete pageData.cxs[index].restSplitXs;
                 const imageForEnding = runMode === 'cnn_only' && !detectionJobs[index].legacyBarlines ? pageImageData : undefined;
-                return normalizeDetectedSystemBarlines(pageData.cxs[index], detectedBarlines, detectionJobs[index].bxs, imageForEnding);
+                const existing = detectionJobs[index].bxs;
+                const rightBefore = Array.isArray(existing) && existing.length > 0
+                    ? Math.abs(existing[existing.length - 1])
+                    : Math.abs(pageData.cxs[index]?.xs?.x2 || 0);
+                const normalized = normalizeDetectedSystemBarlines(pageData.cxs[index], detectedBarlines, existing, imageForEnding);
+                const rightAfter = normalized.length > 0 ? Math.abs(normalized[normalized.length - 1]) : rightBefore;
+                if (imageForEnding && rightAfter < rightBefore - 0.5) trimmedEnds[index] = true;
+                return normalized;
             });
             if (runMode === 'cnn_only') {
+                if (typeof buildSystemReviewSignals === 'function') {
+                    const sameQuarterCount = Array.isArray(pageData.quarterSources) && pageData.quarterSources.length === pageData.cxs.length;
+                    pageData.reviewSignals = pageData.cxs.map(function (system, index) {
+                        return buildSystemReviewSignals(system, pageData.bxs[index], systemDiagnostics[index], {
+                            threshold: detectionOpts.cnnThreshold,
+                            gapRecovered: sameQuarterCount && pageData.quarterSources[index] === 'gap_scan',
+                            trimmedEnd: trimmedEnds[index]
+                        });
+                    });
+                }
                 // Refit after detection, just like the staff geometry button.
                 pageData = fitPageSystemsWithStandardGeometry(pageData, pageImageData, true);
                 removeDuplicateFittedStaves(pageData, systemsForDetection, systemDiagnostics);
@@ -6422,6 +6562,7 @@ $(document).ready(function () {
                 // Re-render and apply the new barline values onto the page
                 requestRefresh({ preferLiveData: true });
             }
+            if (typeof window !== 'undefined') window.SynpdfExceptionReview?.refresh?.();
             const totalMs = performance.now() - pagePerfStart;
             const perfSummary = systemPerf.reduce(function (acc, entry) {
                 if (!entry) return acc;

@@ -1,0 +1,1253 @@
+/* Exception-only triage mode inside Edit Mode. */
+(function () {
+    'use strict';
+
+    const PRESETS = {
+        tight: {
+            label: 'Tight',
+            acceptBelow: 0.90,
+            rejectAbove: 0.15,
+            includeNms: true,
+            includeWide: false,
+            includeNarrow: true,
+            includeStructural: true
+        },
+        balanced: {
+            label: 'Balanced',
+            acceptBelow: 0.98,
+            rejectAbove: 0.08,
+            includeNms: true,
+            includeWide: true,
+            includeNarrow: true,
+            includeStructural: true
+        },
+        thorough: {
+            label: 'Thorough',
+            acceptBelow: 0.995,
+            rejectAbove: 0.02,
+            includeNms: true,
+            includeWide: true,
+            includeNarrow: true,
+            includeStructural: true
+        }
+    };
+
+    function median(values) {
+        if (!values.length) return 0;
+        const sorted = values.slice().sort((a, b) => a - b);
+        const mid = Math.floor(sorted.length / 2);
+        return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+    }
+
+    function estimateSpatium(system, sig, width) {
+        if (sig && Number.isFinite(sig.sp) && sig.sp > 0) return sig.sp;
+        const lines = system?.csl?.length >= 5 ? system.csl : (system?.cs || []);
+        if (lines.length === 2) {
+            const sp = Math.abs(lines[1] - lines[0]) / 4;
+            if (Number.isFinite(sp) && sp > 0) return sp;
+        } else if (lines.length > 2) {
+            const gaps = [];
+            for (let i = 1; i < lines.length; i++) {
+                const g = lines[i] - lines[i - 1];
+                if (Number.isFinite(g) && g > 0) gaps.push(g);
+            }
+            if (gaps.length) return median(gaps);
+        }
+        return 7 * (width || 1000) / 1000;
+    }
+
+    function hasReviewSignals(metrics) {
+        if (!Array.isArray(metrics) || metrics.length < 2) return false;
+        for (let p = 1; p < metrics.length; p++) {
+            const list = metrics[p]?.reviewSignals;
+            if (Array.isArray(list) && list.some(Boolean)) return true;
+        }
+        return false;
+    }
+
+    function buildExceptionQueue(metrics, options) {
+        options = options || {};
+        const presetName = PRESETS[options.preset] ? options.preset : 'balanced';
+        const preset = PRESETS[presetName];
+        const dismissed = options.dismissed instanceof Set ? options.dismissed : new Set();
+        const sortMode = options.sort === 'risk' ? 'risk' : 'page';
+        if (!Array.isArray(metrics) || metrics.length < 2 || !(metrics[0] > 0)) return [];
+
+        const width = metrics[0];
+        const narrowPxFloor = 3 * width / 1000;
+        const items = [];
+
+        for (let pageNumber = 1; pageNumber < metrics.length; pageNumber++) {
+            const page = metrics[pageNumber];
+            if (!page || !Array.isArray(page.cxs) || !Array.isArray(page.bxs)) continue;
+            const signals = Array.isArray(page.reviewSignals) ? page.reviewSignals : [];
+            const quarterSources = Array.isArray(page.quarterSources) ? page.quarterSources : [];
+
+            for (let systemIndex = 0; systemIndex < page.cxs.length; systemIndex++) {
+                const system = page.cxs[systemIndex];
+                const bars = page.bxs[systemIndex];
+                if (!system || !Array.isArray(bars) || bars.length < 2) continue;
+
+                const sig = signals[systemIndex] || null;
+                const spatium = estimateSpatium(system, sig, width);
+                const minGap = Math.max(3, 2 * spatium);
+                const matchTol = Math.max(4, 0.6 * spatium);
+                const absBars = bars.map(Math.abs);
+                const internal = absBars.slice(1, -1);
+                const leftAbs = absBars[0];
+                const rightAbs = absBars[absBars.length - 1];
+                const flaggedBarXs = [];
+
+                // 1. Low-confidence accepted barlines
+                if (sig && Array.isArray(sig.acc)) {
+                    for (const entry of sig.acc) {
+                        if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
+                        if (entry.s >= preset.acceptBelow) continue;
+                        const liveBar = internal.find(bx => Math.abs(bx - entry.x) <= matchTol);
+                        if (liveBar === undefined) continue; // User already removed it
+                        const id = `p${pageNumber}:s${systemIndex}:low_accept:${Math.round(liveBar)}`;
+                        flaggedBarXs.push(liveBar);
+                        if (dismissed.has(id)) continue;
+                        items.push({
+                            id,
+                            kind: 'low_accept',
+                            page: pageNumber,
+                            systemIndex,
+                            x: liveBar,
+                            score: entry.s,
+                            threshold: sig.t || 0.394,
+                            spatium,
+                            risk: 1 - entry.s,
+                            label: 'Low-confidence barline',
+                            detail: `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${((sig.t || 0.394) * 100).toFixed(1)}%). Keep if real or remove if false.`
+                        });
+                    }
+                }
+
+                // 2. NMS competing candidates (e.g. shifted barline or double barline)
+                if (preset.includeNms && sig && Array.isArray(sig.nms)) {
+                    for (const entry of sig.nms) {
+                        if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.wx)) continue;
+                        const hasWinner = internal.some(bx => Math.abs(bx - entry.wx) <= matchTol);
+                        const hasAlt = internal.some(bx => Math.abs(bx - entry.x) <= matchTol);
+                        if (!hasWinner || hasAlt) continue;
+                        if (flaggedBarXs.some(fx => Math.abs(fx - entry.wx) <= matchTol)) continue;
+                        const id = `p${pageNumber}:s${systemIndex}:nms_conflict:${Math.round(entry.wx)}:${Math.round(entry.x)}`;
+                        if (dismissed.has(id)) continue;
+                        items.push({
+                            id,
+                            kind: 'nms_conflict',
+                            page: pageNumber,
+                            systemIndex,
+                            x: entry.wx,
+                            altX: entry.x,
+                            score: entry.ws,
+                            altScore: entry.s,
+                            threshold: sig.t || 0.394,
+                            spatium,
+                            risk: 0.75 * entry.s,
+                            label: 'Competing nearby barline',
+                            detail: `Suppressed nearby candidate (${(entry.s * 100).toFixed(1)}%) ${Math.round(Math.abs(entry.x - entry.wx))} px from accepted barline.`
+                        });
+                    }
+                }
+
+                // 3. Borderline rejected candidates (possible missed barlines)
+                if (sig && Array.isArray(sig.rej)) {
+                    for (const entry of sig.rej) {
+                        if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
+                        if (entry.s < preset.rejectAbove) continue;
+                        if (entry.x <= leftAbs + matchTol || entry.x >= rightAbs - matchTol) continue;
+                        if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue; // Already added
+                        const id = `p${pageNumber}:s${systemIndex}:borderline_reject:${Math.round(entry.x)}`;
+                        if (dismissed.has(id)) continue;
+                        items.push({
+                            id,
+                            kind: 'borderline_reject',
+                            page: pageNumber,
+                            systemIndex,
+                            x: entry.x,
+                            score: entry.s,
+                            threshold: sig.t || 0.394,
+                            spatium,
+                            risk: 0.4 + entry.s,
+                            label: 'Possible missed barline',
+                            detail: `Rejected candidate scored ${(entry.s * 100).toFixed(1)}%. Add if this is a real barline, or ignore.`
+                        });
+                    }
+                }
+
+                // 4. Narrow & wide measure anomalies (always live from current bxs)
+                const measureWidths = [];
+                for (let b = 1; b < bars.length; b++) {
+                    const w = absBars[b] - absBars[b - 1];
+                    if (Number.isFinite(w) && w > 0) measureWidths.push(w);
+                }
+                const medWidth = median(measureWidths);
+                for (let b = 1; b < bars.length; b++) {
+                    const x0 = absBars[b - 1];
+                    const x1 = absBars[b];
+                    const w = x1 - x0;
+                    const isSplitContinuation = bars[b - 1] < 0 || bars[b] < 0;
+                    if (preset.includeNarrow && !isSplitContinuation && Number.isFinite(w) &&
+                        w <= Math.max(narrowPxFloor, 1.8 * spatium)) {
+                        // Pick interior boundary to remove if user presses Remove
+                        const removableX = b < bars.length - 1 ? x1 : (b > 1 ? x0 : null);
+                        const id = `p${pageNumber}:s${systemIndex}:narrow_measure:${Math.round(x0)}:${Math.round(x1)}`;
+                        if (!dismissed.has(id)) {
+                            items.push({
+                                id,
+                                kind: 'narrow_measure',
+                                page: pageNumber,
+                                systemIndex,
+                                x: (x0 + x1) / 2,
+                                x0,
+                                x1,
+                                removableX,
+                                spatium,
+                                risk: 0.85,
+                                label: 'Very narrow measure',
+                                detail: `Measure width is only ${Math.round(w)} px. Likely an extra barline or double-barline split.`
+                            });
+                        }
+                    }
+                    if (preset.includeWide && measureWidths.length >= 3 && Number.isFinite(w) &&
+                        w > Math.max(2.4 * medWidth, 24 * spatium)) {
+                        const id = `p${pageNumber}:s${systemIndex}:wide_measure:${Math.round(x0)}:${Math.round(x1)}`;
+                        if (!dismissed.has(id)) {
+                            items.push({
+                                id,
+                                kind: 'wide_measure',
+                                page: pageNumber,
+                                systemIndex,
+                                x: (x0 + x1) / 2,
+                                x0,
+                                x1,
+                                spatium,
+                                risk: 0.35,
+                                label: 'Unusually wide measure',
+                                detail: `${Math.round(w)} px wide (${(w / medWidth).toFixed(1)}× system median). Check for a missed barline or multimeasure rest.`
+                            });
+                        }
+                    }
+                }
+
+                // 5. Structural staff flags
+                if (preset.includeStructural) {
+                    const isGapRecovered = Boolean(sig?.gap) || quarterSources[systemIndex] === 'gap_scan';
+                    if (isGapRecovered) {
+                        const id = `p${pageNumber}:s${systemIndex}:gap_staff`;
+                        if (!dismissed.has(id)) {
+                            items.push({
+                                id,
+                                kind: 'gap_staff',
+                                page: pageNumber,
+                                systemIndex,
+                                x: (leftAbs + rightAbs) / 2,
+                                x0: leftAbs,
+                                x1: rightAbs,
+                                spatium,
+                                risk: 0.45,
+                                label: 'Gap-recovered staff',
+                                detail: 'Staff was recovered inside a vertical gap. Confirm it is a real staff and not a title/cue artifact.'
+                            });
+                        }
+                    }
+                    if (sig?.trim) {
+                        const id = `p${pageNumber}:s${systemIndex}:trimmed_end`;
+                        if (!dismissed.has(id)) {
+                            items.push({
+                                id,
+                                kind: 'trimmed_end',
+                                page: pageNumber,
+                                systemIndex,
+                                x: rightAbs,
+                                spatium,
+                                risk: 0.30,
+                                label: 'Shortened staff ending',
+                                detail: 'Right staff boundary was trimmed before a courtesy key/time signature or open end. Confirm final barline.'
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        if (sortMode === 'risk') {
+            items.sort((a, b) => (b.risk - a.risk) || (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x));
+        } else {
+            items.sort((a, b) => (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x));
+        }
+        return items;
+    }
+
+    function addBarlineToMetrics(metrics, pageNumber, systemIndex, x) {
+        const bars = metrics?.[pageNumber]?.bxs?.[systemIndex];
+        if (!Array.isArray(bars)) return null;
+        const rounded = Math.round(x * 10) / 10;
+        if (bars.some(b => Math.abs(Math.abs(b) - rounded) <= 3)) return null;
+        const before = bars.slice();
+        bars.push(rounded);
+        bars.sort((a, b) => Math.abs(a) - Math.abs(b));
+        return { pageNumber, systemIndex, before, addedX: rounded };
+    }
+
+    function removeBarlineFromMetrics(metrics, pageNumber, systemIndex, targetX, tolerance) {
+        const bars = metrics?.[pageNumber]?.bxs?.[systemIndex];
+        const staff = metrics?.[pageNumber]?.cxs?.[systemIndex];
+        if (!Array.isArray(bars) || bars.length <= 2) return null;
+        const tol = Number.isFinite(tolerance) ? tolerance : 6;
+        let bestIdx = -1, bestDist = Infinity;
+        // Do not remove structural system endpoints (0 and length - 1)
+        for (let i = 1; i < bars.length - 1; i++) {
+            const dist = Math.abs(Math.abs(bars[i]) - targetX);
+            if (dist <= tol && dist < bestDist) {
+                bestDist = dist;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx < 0) return null;
+        const before = bars.slice();
+        const removedX = Math.abs(bars[bestIdx]);
+        bars.splice(bestIdx, 1);
+        const beforeRestSplits = Array.isArray(staff?.restSplitXs) ? staff.restSplitXs.slice() : null;
+        if (beforeRestSplits) {
+            staff.restSplitXs = beforeRestSplits.filter(rx => Math.abs(rx - removedX) > 0.5);
+        }
+        return { pageNumber, systemIndex, before, beforeRestSplits, removedX };
+    }
+
+    function swapBarlineInMetrics(metrics, pageNumber, systemIndex, oldX, newX, tolerance) {
+        const bars = metrics?.[pageNumber]?.bxs?.[systemIndex];
+        if (!Array.isArray(bars) || bars.length <= 2) return null;
+        const before = bars.slice();
+        const removed = removeBarlineFromMetrics(metrics, pageNumber, systemIndex, oldX, tolerance);
+        if (!removed) return null;
+        const rounded = Math.round(newX * 10) / 10;
+        bars.push(rounded);
+        bars.sort((a, b) => Math.abs(a) - Math.abs(b));
+        return { pageNumber, systemIndex, before, beforeRestSplits: removed.beforeRestSplits, removedX: removed.removedX, addedX: rounded };
+    }
+
+    if (typeof module !== 'undefined' && module.exports) {
+        module.exports = {
+            PRESETS,
+            hasReviewSignals,
+            buildExceptionQueue,
+            addBarlineToMetrics,
+            removeBarlineFromMetrics,
+            swapBarlineInMetrics
+        };
+    }
+
+    if (typeof document === 'undefined') return;
+
+    const state = {
+        open: false,
+        preset: 'balanced',
+        sort: 'page',
+        hideOverlays: false,
+        index: 0,
+        queue: [],
+        dismissed: new Set(),
+        undoStack: [],
+        stats: { confirmed: 0, added: 0, removed: 0, swapped: 0 },
+        documentKey: '',
+        pageCache: new Map(), // key `${page}:${width}` -> HTMLCanvasElement
+        lastCropInfo: null,
+        renderSeq: 0
+    };
+
+    let dialog, triggerBtn, progressPill, countBanner, presetSelect, sortSelect,
+        noticeEl, bodyEl, actionsEl, stripCanvas, loadingEl, metaBadge, metaLoc,
+        metaDetail, canvasHint;
+
+    function getMetrics() {
+        return window.deMetriek$$module$synpdf;
+    }
+
+    function currentDocKey() {
+        return (window.pdfFnm$$module$synpdf || window.scoreFnm$$module$synpdf || '') + ':' + (window.pdfDoc$$module$synpdf?.numPages || 0);
+    }
+
+    function isMetricsReady() {
+        const metrics = getMetrics();
+        const pages = window.pdfDoc$$module$synpdf?.numPages;
+        return Boolean(pages && Array.isArray(metrics) && metrics.length === pages + 1 &&
+            !window.rendering$$module$synpdf && !window.metricPrecomputeInProgress$$module$synpdf &&
+            !window.barlineDetectionProgress && !window.SynpdfPdfLoading?.active &&
+            !window.SynpdfAutoBarlines?.running);
+    }
+
+    function resetSessionIfDocChanged() {
+        const key = currentDocKey();
+        if (key !== state.documentKey) {
+            state.documentKey = key;
+            state.dismissed.clear();
+            state.undoStack = [];
+            state.stats = { confirmed: 0, added: 0, removed: 0, swapped: 0 };
+            state.index = 0;
+            state.pageCache.clear();
+        }
+    }
+
+    function recomputeQueue(keepCurrentId) {
+        resetSessionIfDocChanged();
+        const metrics = getMetrics();
+        const currentId = keepCurrentId && state.queue[state.index] ? state.queue[state.index].id : null;
+        state.queue = buildExceptionQueue(metrics, {
+            preset: state.preset,
+            sort: state.sort,
+            dismissed: state.dismissed
+        });
+        if (currentId) {
+            const idx = state.queue.findIndex(item => item.id === currentId);
+            if (idx >= 0) {
+                state.index = idx;
+                return;
+            }
+        }
+        if (state.index >= state.queue.length) {
+            state.index = Math.max(0, state.queue.length - 1);
+        }
+    }
+
+    function updateTriggerButton() {
+        if (!triggerBtn) return;
+        const ready = isMetricsReady();
+        triggerBtn.disabled = !ready;
+        if (!ready) {
+            triggerBtn.textContent = 'Review exceptions';
+            delete triggerBtn.dataset.count;
+            delete triggerBtn.dataset.hasItems;
+            return;
+        }
+        recomputeQueue(true);
+        const n = state.queue.length;
+        triggerBtn.textContent = `Review exceptions (${n})`;
+        triggerBtn.dataset.count = String(n);
+        triggerBtn.dataset.hasItems = n > 0 ? 'true' : 'false';
+    }
+
+    function syncCountBanner() {
+        if (!countBanner) return;
+        const panel = document.getElementById('part-count-check');
+        const status = document.getElementById('part-count-status');
+        if (!panel || !status) {
+            countBanner.hidden = true;
+            return;
+        }
+        countBanner.hidden = false;
+        countBanner.dataset.state = panel.dataset.state || 'idle';
+        countBanner.textContent = status.textContent || '';
+    }
+
+    function persistMetricsAfterEdit(pageNumber, correction) {
+        const metrics = getMetrics();
+        if (typeof MetricStore !== 'undefined' && MetricStore.setMetricData) {
+            MetricStore.setMetricData(metrics, { clone: false });
+        }
+        if (correction && window.SynpdfCorrectionTools?.recordBarlineCorrection) {
+            try {
+                window.SynpdfCorrectionTools.recordBarlineCorrection(correction);
+            } catch (_err) { /* ignore non-critical logging errors */ }
+        }
+        if (window.SynpdfCorrectionTools?.updateAcceptedBarlinesForPage && metrics[pageNumber]) {
+            try {
+                window.SynpdfCorrectionTools.updateAcceptedBarlinesForPage(pageNumber, metrics[pageNumber]);
+            } catch (_err) { /* ignore */ }
+        }
+        document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+        // If user is currently viewing the edited page in the main editor, refresh it softly
+        if (Number(window.opt$$module$synpdf?.pagenum) === pageNumber && typeof requestRefresh === 'function') {
+            requestRefresh({ preferLiveData: true });
+        }
+        setTimeout(syncCountBanner, 180);
+    }
+
+    async function renderPdfPageOffscreen(pageNumber, targetWidth) {
+        const cacheKey = `${pageNumber}:${Math.round(targetWidth)}`;
+        if (state.pageCache.has(cacheKey)) {
+            const cached = state.pageCache.get(cacheKey);
+            state.pageCache.delete(cacheKey);
+            state.pageCache.set(cacheKey, cached);
+            return cached;
+        }
+        const pdf = window.pdfDoc$$module$synpdf;
+        if (!pdf || typeof pdf.getPage !== 'function') return null;
+        const page = await pdf.getPage(pageNumber);
+        const baseViewport = page.getViewport({ scale: 1 });
+        const scale = targetWidth / baseViewport.width;
+        const viewport = page.getViewport({ scale });
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        const ctx = canvas.getContext('2d', { alpha: false });
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        await page.render({ canvasContext: ctx, viewport }).promise;
+
+        // Keep an LRU cache of 4 pages to bound memory
+        state.pageCache.set(cacheKey, canvas);
+        while (state.pageCache.size > 4) {
+            const oldestKey = state.pageCache.keys().next().value;
+            state.pageCache.delete(oldestKey);
+        }
+        return canvas;
+    }
+
+    function getSystemVerticalBounds(system, spatium) {
+        const allY = []
+            .concat(Array.isArray(system?.cs) ? system.cs : [])
+            .concat(Array.isArray(system?.csl) ? system.csl : [])
+            .concat(Array.isArray(system?.csr) ? system.csr : [])
+            .filter(Number.isFinite);
+        const top = allY.length ? Math.min(...allY) : 0;
+        const bottom = allY.length ? Math.max(...allY) : top + 4 * spatium;
+        return { top, bottom };
+    }
+
+    function drawStripOverlays(ctx, item, pageCanvas, crop) {
+        if (state.hideOverlays) return;
+        const metrics = getMetrics();
+        const page = metrics?.[item.page];
+        const system = page?.cxs?.[item.systemIndex];
+        const bars = page?.bxs?.[item.systemIndex];
+        if (!system || !Array.isArray(bars)) return;
+
+        const scale = crop.destScale;
+        const toX = x => (x - crop.sx) * scale;
+        const toY = y => (y - crop.sy) * scale;
+        const bounds = getSystemVerticalBounds(system, item.spatium);
+        const lineTop = Math.max(4, toY(bounds.top - item.spatium * 0.9));
+        const lineBot = Math.min(stripCanvas.height - 4, toY(bounds.bottom + item.spatium * 0.9));
+
+        ctx.save();
+
+        // Highlight measure span for narrow/wide measures
+        if ((item.kind === 'narrow_measure' || item.kind === 'wide_measure') &&
+            Number.isFinite(item.x0) && Number.isFinite(item.x1)) {
+            ctx.fillStyle = item.kind === 'narrow_measure' ? 'rgba(239, 68, 68, 0.16)' : 'rgba(14, 165, 233, 0.12)';
+            ctx.fillRect(toX(item.x0), lineTop, Math.max(2, toX(item.x1) - toX(item.x0)), lineBot - lineTop);
+        }
+
+        // Highlight staff envelope for gap-recovered staff
+        if (item.kind === 'gap_staff') {
+            ctx.strokeStyle = 'rgba(22, 163, 74, 0.75)';
+            ctx.lineWidth = 2;
+            ctx.strokeRect(toX(Math.abs(bars[0])), lineTop, toX(Math.abs(bars[bars.length - 1])) - toX(Math.abs(bars[0])), lineBot - lineTop);
+        }
+
+        // Existing barlines
+        for (let i = 0; i < bars.length; i++) {
+            const bx = Math.abs(bars[i]);
+            const dx = toX(bx);
+            if (dx < -4 || dx > stripCanvas.width + 4) continue;
+            const isEndpoint = i === 0 || i === bars.length - 1;
+            const isTarget = (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'trimmed_end') &&
+                Math.abs(bx - item.x) <= 3;
+
+            if (isTarget) {
+                ctx.fillStyle = 'rgba(245, 158, 11, 0.22)';
+                ctx.fillRect(dx - 8, 0, 16, stripCanvas.height);
+                ctx.strokeStyle = '#d97706';
+                ctx.lineWidth = 3;
+            } else if (isEndpoint) {
+                ctx.strokeStyle = 'rgba(100, 116, 139, 0.75)';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([4, 3]);
+            } else {
+                ctx.strokeStyle = 'rgba(2, 132, 199, 0.75)';
+                ctx.lineWidth = 2;
+                ctx.setLineDash([]);
+            }
+            ctx.beginPath();
+            ctx.moveTo(dx, lineTop);
+            ctx.lineTo(dx, lineBot);
+            ctx.stroke();
+            ctx.setLineDash([]);
+        }
+
+        // Candidate marker for borderline_reject or nms_conflict alternate
+        if (item.kind === 'borderline_reject' || item.kind === 'nms_conflict') {
+            const targetX = item.kind === 'nms_conflict' ? item.altX : item.x;
+            const dx = toX(targetX);
+            ctx.fillStyle = 'rgba(219, 39, 119, 0.16)';
+            ctx.fillRect(dx - 7, 0, 14, stripCanvas.height);
+            ctx.strokeStyle = '#db2777';
+            ctx.lineWidth = 2.5;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(dx, 6);
+            ctx.lineTo(dx, stripCanvas.height - 6);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Top triangle pointer
+            ctx.fillStyle = '#db2777';
+            ctx.beginPath();
+            ctx.moveTo(dx, 14);
+            ctx.lineTo(dx - 7, 3);
+            ctx.lineTo(dx + 7, 3);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        // Top arrow for low_accept / trimmed_end
+        if (item.kind === 'low_accept' || item.kind === 'trimmed_end') {
+            const dx = toX(item.x);
+            ctx.fillStyle = '#d97706';
+            ctx.beginPath();
+            ctx.moveTo(dx, 14);
+            ctx.lineTo(dx - 7, 3);
+            ctx.lineTo(dx + 7, 3);
+            ctx.closePath();
+            ctx.fill();
+        }
+
+        ctx.restore();
+    }
+
+    async function renderCurrentCardCanvas(item) {
+        const seq = ++state.renderSeq;
+        if (!stripCanvas) return;
+        const metrics = getMetrics();
+        const metricWidth = metrics?.[0] || 1000;
+        const page = metrics?.[item.page];
+        const system = page?.cxs?.[item.systemIndex];
+        if (!system) return;
+
+        loadingEl.hidden = false;
+        try {
+            const pageCanvas = await renderPdfPageOffscreen(item.page, metricWidth);
+            if (seq !== state.renderSeq || !pageCanvas) return;
+            const bounds = getSystemVerticalBounds(system, item.spatium);
+            const padY = Math.max(36, item.spatium * 4.2);
+            const sy = Math.max(0, Math.floor(bounds.top - padY));
+            const ey = Math.min(pageCanvas.height, Math.ceil(bounds.bottom + padY));
+            const sh = Math.max(20, ey - sy);
+
+            let sx, ex;
+            if (item.kind === 'gap_staff') {
+                sx = Math.max(0, Math.floor((item.x0 || 0) - item.spatium * 3));
+                ex = Math.min(pageCanvas.width, Math.ceil((item.x1 || pageCanvas.width) + item.spatium * 3));
+            } else if (item.kind === 'wide_measure') {
+                const pad = Math.max(80, item.spatium * 8);
+                sx = Math.max(0, Math.floor(item.x0 - pad));
+                ex = Math.min(pageCanvas.width, Math.ceil(item.x1 + pad));
+            } else {
+                const halfSpan = Math.max(260 * (metricWidth / 1000), item.spatium * 34);
+                sx = Math.max(0, Math.floor(item.x - halfSpan));
+                ex = Math.min(pageCanvas.width, Math.ceil(item.x + halfSpan));
+            }
+            const sw = Math.max(40, ex - sx);
+
+            const maxDisplayW = 980;
+            const maxDisplayH = 340;
+            const destScale = Math.min(maxDisplayW / sw, maxDisplayH / sh, 1.35);
+            const dw = Math.max(1, Math.round(sw * destScale));
+            const dh = Math.max(1, Math.round(sh * destScale));
+
+            stripCanvas.width = dw;
+            stripCanvas.height = dh;
+            const ctx = stripCanvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, dw, dh);
+            ctx.drawImage(pageCanvas, sx, sy, sw, sh, 0, 0, dw, dh);
+
+            state.lastCropInfo = { sx, sy, sw, sh, destScale, item };
+            drawStripOverlays(ctx, item, pageCanvas, state.lastCropInfo);
+        } finally {
+            if (seq === state.renderSeq) loadingEl.hidden = true;
+        }
+    }
+
+    function recordUndo(entry) {
+        state.undoStack.push(entry);
+        if (state.undoStack.length > 100) state.undoStack.shift();
+    }
+
+    function actConfirm() {
+        const item = state.queue[state.index];
+        if (!item) return;
+        state.dismissed.add(item.id);
+        state.stats.confirmed++;
+        recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed' });
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
+    function actAddCandidate() {
+        const item = state.queue[state.index];
+        if (!item) return;
+        const targetX = item.kind === 'nms_conflict' ? item.altX : item.x;
+        const metrics = getMetrics();
+        const res = addBarlineToMetrics(metrics, item.page, item.systemIndex, targetX);
+        state.dismissed.add(item.id);
+        if (res) {
+            state.stats.added++;
+            recordUndo({ type: 'edit', id: item.id, stat: 'added', ...res });
+            const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+            persistMetricsAfterEdit(item.page, {
+                pageNumber: item.page,
+                systemIndex: item.systemIndex,
+                action: 'add',
+                xJson: res.addedX,
+                yJson: Math.round((bounds.top + bounds.bottom) / 2)
+            });
+        } else {
+            recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed' });
+        }
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
+    function actRemoveBarline() {
+        const item = state.queue[state.index];
+        if (!item) return;
+        const targetX = item.kind === 'narrow_measure' ? item.removableX : item.x;
+        if (!Number.isFinite(targetX)) {
+            actOpenOnPage();
+            return;
+        }
+        const metrics = getMetrics();
+        const res = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, targetX, Math.max(6, item.spatium * 0.7));
+        state.dismissed.add(item.id);
+        if (res) {
+            state.stats.removed++;
+            recordUndo({ type: 'edit', id: item.id, stat: 'removed', ...res });
+            const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+            persistMetricsAfterEdit(item.page, {
+                pageNumber: item.page,
+                systemIndex: item.systemIndex,
+                action: 'delete',
+                xJson: res.removedX,
+                yJson: Math.round((bounds.top + bounds.bottom) / 2)
+            });
+        } else {
+            recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed' });
+        }
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
+    function actSwapBarline() {
+        const item = state.queue[state.index];
+        if (!item || item.kind !== 'nms_conflict') return;
+        const metrics = getMetrics();
+        const res = swapBarlineInMetrics(metrics, item.page, item.systemIndex, item.x, item.altX, Math.max(6, item.spatium * 0.7));
+        state.dismissed.add(item.id);
+        if (res) {
+            state.stats.swapped++;
+            recordUndo({ type: 'edit', id: item.id, stat: 'swapped', ...res });
+            persistMetricsAfterEdit(item.page, null);
+        }
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
+    function actUndo() {
+        const entry = state.undoStack.pop();
+        if (!entry) return;
+        if (entry.id) state.dismissed.delete(entry.id);
+        if (entry.stat && state.stats[entry.stat] > 0) state.stats[entry.stat]--;
+        if (entry.type === 'edit') {
+            const metrics = getMetrics();
+            const page = metrics?.[entry.pageNumber];
+            if (page?.bxs?.[entry.systemIndex]) {
+                page.bxs[entry.systemIndex] = entry.before.slice();
+                if (entry.beforeRestSplits !== undefined && page.cxs?.[entry.systemIndex]) {
+                    if (entry.beforeRestSplits === null) delete page.cxs[entry.systemIndex].restSplitXs;
+                    else page.cxs[entry.systemIndex].restSplitXs = entry.beforeRestSplits.slice();
+                }
+                persistMetricsAfterEdit(entry.pageNumber, null);
+            }
+        }
+        recomputeQueue(false);
+        if (entry.id) {
+            const idx = state.queue.findIndex(item => item.id === entry.id);
+            if (idx >= 0) state.index = idx;
+        }
+        renderDialog();
+        updateTriggerButton();
+    }
+
+    function actStep(delta) {
+        if (!state.queue.length) return;
+        state.index = (state.index + delta + state.queue.length) % state.queue.length;
+        renderDialog();
+    }
+
+    function actOpenOnPage() {
+        const item = state.queue[state.index];
+        closeDialog();
+        if (!item) return;
+        if (typeof window.setPagenum$$module$synpdf === 'function') {
+            window.setPagenum$$module$synpdf(item.page);
+        }
+        // Scroll the notation viewport near the target system once rendered
+        setTimeout(() => {
+            const metrics = getMetrics();
+            const system = metrics?.[item.page]?.cxs?.[item.systemIndex];
+            const notation = document.getElementById('notation');
+            if (!system || !notation) return;
+            const bounds = getSystemVerticalBounds(system, item.spatium);
+            const zoom = (Number(window.opt$$module$synpdf?.zoom) || 100) / 100;
+            const rect = notation.getBoundingClientRect();
+            const targetTop = window.scrollY + rect.top + bounds.top * zoom - 160;
+            window.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
+        }, 120);
+    }
+
+    function handleStripClick(event) {
+        const crop = state.lastCropInfo;
+        if (!crop || !stripCanvas) return;
+        const rect = stripCanvas.getBoundingClientRect();
+        if (!(rect.width > 0)) return;
+        const canvasX = (event.clientX - rect.left) * (stripCanvas.width / rect.width);
+        const metricX = crop.sx + canvasX / crop.destScale;
+        const item = crop.item;
+        const metrics = getMetrics();
+        const tol = Math.max(6, item.spatium * 0.65);
+
+        const removed = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, metricX, tol);
+        if (removed) {
+            state.stats.removed++;
+            recordUndo({ type: 'edit', id: null, stat: 'removed', ...removed });
+            const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+            persistMetricsAfterEdit(item.page, {
+                pageNumber: item.page,
+                systemIndex: item.systemIndex,
+                action: 'delete',
+                xJson: removed.removedX,
+                yJson: Math.round((bounds.top + bounds.bottom) / 2)
+            });
+        } else {
+            const added = addBarlineToMetrics(metrics, item.page, item.systemIndex, metricX);
+            if (!added) return;
+            state.stats.added++;
+            recordUndo({ type: 'edit', id: null, stat: 'added', ...added });
+            const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+            persistMetricsAfterEdit(item.page, {
+                pageNumber: item.page,
+                systemIndex: item.systemIndex,
+                action: 'add',
+                xJson: added.addedX,
+                yJson: Math.round((bounds.top + bounds.bottom) / 2)
+            });
+        }
+        renderCurrentCardCanvas(item);
+        updateTriggerButton();
+    }
+
+    function buildActionButtons(item) {
+        actionsEl.innerHTML = '';
+        const leftGroup = document.createElement('div');
+        leftGroup.className = 'er-action-group';
+        const rightGroup = document.createElement('div');
+        rightGroup.className = 'er-action-group';
+
+        function makeBtn(label, kbd, cls, handler, disabled) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'er-btn' + (cls ? ' ' + cls : '');
+            btn.disabled = !!disabled;
+            btn.innerHTML = `${label}${kbd ? ` <span class="er-kbd">${kbd}</span>` : ''}`;
+            btn.addEventListener('click', handler);
+            return btn;
+        }
+
+        if (item) {
+            if (item.kind === 'low_accept') {
+                leftGroup.append(
+                    makeBtn('Keep barline', 'A', 'er-btn-primary', actConfirm),
+                    makeBtn('Remove barline', 'X', 'er-btn-danger', actRemoveBarline)
+                );
+            } else if (item.kind === 'borderline_reject') {
+                leftGroup.append(
+                    makeBtn('Add barline', 'A', 'er-btn-primary', actAddCandidate),
+                    makeBtn('Ignore', 'X', '', actConfirm)
+                );
+            } else if (item.kind === 'nms_conflict') {
+                leftGroup.append(
+                    makeBtn('Keep current', 'A', 'er-btn-primary', actConfirm),
+                    makeBtn('Swap to pink', 'S', 'er-btn-secondary', actSwapBarline),
+                    makeBtn('Keep both', 'B', '', actAddCandidate),
+                    makeBtn('Remove current', 'X', 'er-btn-danger', actRemoveBarline)
+                );
+            } else if (item.kind === 'narrow_measure') {
+                leftGroup.append(
+                    makeBtn('Keep', 'A', 'er-btn-primary', actConfirm),
+                    makeBtn('Remove interior barline', 'X', 'er-btn-danger', actRemoveBarline, !Number.isFinite(item.removableX))
+                );
+            } else {
+                leftGroup.append(
+                    makeBtn('Looks good', 'A', 'er-btn-primary', actConfirm)
+                );
+            }
+            leftGroup.append(makeBtn('Open on page', 'O', '', actOpenOnPage));
+        }
+
+        rightGroup.append(
+            makeBtn('Undo', 'Z', '', actUndo, state.undoStack.length === 0),
+            makeBtn(state.hideOverlays ? 'Show lines' : 'Hide lines', 'H', '', () => {
+                state.hideOverlays = !state.hideOverlays;
+                renderDialog();
+            }, !item),
+            makeBtn('Prev', '←', '', () => actStep(-1), state.queue.length < 2),
+            makeBtn('Skip', '→', '', () => actStep(1), state.queue.length < 2)
+        );
+        actionsEl.append(leftGroup, rightGroup);
+    }
+
+    function renderDialog() {
+        if (!dialog || !state.open) return;
+        syncCountBanner();
+        const metrics = getMetrics();
+        const hasSignals = hasReviewSignals(metrics);
+        noticeEl.hidden = hasSignals;
+        if (!hasSignals) {
+            noticeEl.textContent = 'No CNN confidence scores are saved on this draft yet — showing structural anomalies only. Click Rerun detection to include borderline CNN barline scores.';
+        }
+
+        const total = state.queue.length;
+        progressPill.textContent = total ? `${state.index + 1} of ${total} remaining` : 'All clear';
+
+        if (!total) {
+            const countState = countBanner?.dataset.state;
+            const canWiden = state.preset !== 'thorough' && hasSignals;
+            bodyEl.innerHTML = '';
+            const empty = document.createElement('div');
+            empty.className = 'er-empty';
+            empty.innerHTML = `
+                <h3>No remaining exceptions (${PRESETS[state.preset].label})</h3>
+                <p>${countState === 'match'
+                    ? 'Measure counts match the saved reference part. You are ready to submit.'
+                    : (countState === 'mismatch'
+                        ? 'Measure counts still differ from the reference part. Try Thorough sensitivity or inspect multimeasure rests / repeats on the full pages.'
+                        : 'All flagged items in this sensitivity band have been reviewed.')}</p>
+                <div class="er-summary-stats">
+                    <span>Confirmed: ${state.stats.confirmed}</span>
+                    <span>Added: ${state.stats.added}</span>
+                    <span>Removed: ${state.stats.removed}</span>
+                    ${state.stats.swapped ? `<span>Swapped: ${state.stats.swapped}</span>` : ''}
+                </div>
+            `;
+            const btnRow = document.createElement('div');
+            btnRow.className = 'er-action-group';
+            if (canWiden && countState === 'mismatch') {
+                const widenBtn = document.createElement('button');
+                widenBtn.type = 'button';
+                widenBtn.className = 'er-btn er-btn-primary';
+                widenBtn.textContent = 'Switch to Thorough sensitivity';
+                widenBtn.addEventListener('click', () => {
+                    state.preset = 'thorough';
+                    presetSelect.value = 'thorough';
+                    recomputeQueue(false);
+                    renderDialog();
+                    updateTriggerButton();
+                });
+                btnRow.appendChild(widenBtn);
+            }
+            if (state.dismissed.size > 0) {
+                const resetBtn = document.createElement('button');
+                resetBtn.type = 'button';
+                resetBtn.className = 'er-btn';
+                resetBtn.textContent = 'Re-review dismissed items';
+                resetBtn.addEventListener('click', () => {
+                    state.dismissed.clear();
+                    recomputeQueue(false);
+                    renderDialog();
+                    updateTriggerButton();
+                });
+                btnRow.appendChild(resetBtn);
+            }
+            const doneBtn = document.createElement('button');
+            doneBtn.type = 'button';
+            doneBtn.className = 'er-btn' + (canWiden && countState === 'mismatch' ? '' : ' er-btn-primary');
+            doneBtn.textContent = 'Close';
+            doneBtn.addEventListener('click', closeDialog);
+            btnRow.appendChild(doneBtn);
+            empty.appendChild(btnRow);
+            bodyEl.appendChild(empty);
+            buildActionButtons(null);
+            return;
+        }
+
+        const item = state.queue[state.index];
+        // Ensure card skeleton exists inside bodyEl
+        if (!bodyEl.contains(stripCanvas)) {
+            bodyEl.innerHTML = '';
+            const metaRow = document.createElement('div');
+            metaRow.className = 'er-meta-row';
+            const badgeGroup = document.createElement('div');
+            badgeGroup.className = 'er-badge-group';
+            badgeGroup.append(metaBadge, metaLoc);
+            metaRow.append(badgeGroup);
+            const frame = document.createElement('div');
+            frame.className = 'er-canvas-frame';
+            frame.append(stripCanvas, loadingEl);
+            bodyEl.append(metaRow, metaDetail, frame, canvasHint);
+        }
+
+        metaBadge.dataset.kind = item.kind;
+        metaBadge.textContent = item.label;
+        metaLoc.textContent = `Page ${item.page} · System ${item.systemIndex + 1}`;
+        metaDetail.textContent = item.detail;
+        canvasHint.innerHTML = '<span>Click directly on the staff strip to toggle a barline at any position.</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>';
+        buildActionButtons(item);
+        renderCurrentCardCanvas(item);
+    }
+
+    function openDialog() {
+        if (!isMetricsReady()) return;
+        ensureDialog();
+        recomputeQueue(false);
+        state.open = true;
+        if (typeof dialog.showModal === 'function') {
+            if (!dialog.open) dialog.showModal();
+        } else {
+            dialog.setAttribute('open', '');
+        }
+        renderDialog();
+        updateTriggerButton();
+    }
+
+    function closeDialog() {
+        state.open = false;
+        if (dialog?.open) {
+            if (typeof dialog.close === 'function') dialog.close();
+            else dialog.removeAttribute('open');
+        }
+        updateTriggerButton();
+    }
+
+    function ensureDialog() {
+        if (dialog) return;
+        dialog = document.createElement('dialog');
+        dialog.id = 'exception-review-dialog';
+        dialog.setAttribute('aria-labelledby', 'er-dialog-title');
+
+        const header = document.createElement('div');
+        header.className = 'er-header';
+        const titleGroup = document.createElement('div');
+        titleGroup.className = 'er-title-group';
+        const title = document.createElement('h2');
+        title.id = 'er-dialog-title';
+        title.className = 'er-title';
+        title.textContent = 'Exception Review';
+        progressPill = document.createElement('span');
+        progressPill.className = 'er-progress-pill';
+        countBanner = document.createElement('span');
+        countBanner.className = 'er-count-banner';
+        titleGroup.append(title, progressPill, countBanner);
+
+        const controls = document.createElement('div');
+        controls.className = 'er-controls';
+
+        const presetLabel = document.createElement('label');
+        presetLabel.textContent = 'Sensitivity';
+        presetSelect = document.createElement('select');
+        presetSelect.id = 'er-preset-select';
+        Object.keys(PRESETS).forEach(key => {
+            const opt = document.createElement('option');
+            opt.value = key;
+            opt.textContent = PRESETS[key].label;
+            presetSelect.appendChild(opt);
+        });
+        presetSelect.value = state.preset;
+        presetSelect.addEventListener('change', () => {
+            state.preset = presetSelect.value;
+            recomputeQueue(false);
+            renderDialog();
+            updateTriggerButton();
+        });
+        presetLabel.appendChild(presetSelect);
+
+        const sortLabel = document.createElement('label');
+        sortLabel.textContent = 'Order';
+        sortSelect = document.createElement('select');
+        sortSelect.id = 'er-sort-select';
+        [['page', 'Page order'], ['risk', 'Highest risk']].forEach(([val, text]) => {
+            const opt = document.createElement('option');
+            opt.value = val;
+            opt.textContent = text;
+            sortSelect.appendChild(opt);
+        });
+        sortSelect.value = state.sort;
+        sortSelect.addEventListener('change', () => {
+            state.sort = sortSelect.value;
+            recomputeQueue(true);
+            renderDialog();
+        });
+        sortLabel.appendChild(sortSelect);
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'er-close-btn';
+        closeBtn.setAttribute('aria-label', 'Close exception review');
+        closeBtn.innerHTML = '&times;';
+        closeBtn.addEventListener('click', closeDialog);
+
+        controls.append(presetLabel, sortLabel, closeBtn);
+        header.append(titleGroup, controls);
+
+        noticeEl = document.createElement('div');
+        noticeEl.className = 'er-notice';
+        noticeEl.hidden = true;
+
+        bodyEl = document.createElement('div');
+        bodyEl.className = 'er-body';
+
+        metaBadge = document.createElement('span');
+        metaBadge.className = 'er-kind-badge';
+        metaLoc = document.createElement('span');
+        metaLoc.className = 'er-location';
+        metaDetail = document.createElement('p');
+        metaDetail.className = 'er-detail-text';
+
+        stripCanvas = document.createElement('canvas');
+        stripCanvas.id = 'er-strip-canvas';
+        stripCanvas.addEventListener('click', handleStripClick);
+
+        loadingEl = document.createElement('div');
+        loadingEl.className = 'er-canvas-loading';
+        loadingEl.textContent = 'Rendering staff strip…';
+        loadingEl.hidden = true;
+
+        canvasHint = document.createElement('div');
+        canvasHint.className = 'er-canvas-hint';
+
+        actionsEl = document.createElement('div');
+        actionsEl.className = 'er-actions';
+
+        dialog.append(header, noticeEl, bodyEl, actionsEl);
+        dialog.addEventListener('close', () => {
+            state.open = false;
+            updateTriggerButton();
+        });
+        document.body.appendChild(dialog);
+    }
+
+    function handleKeydown(event) {
+        if (state.open && event.key === 'Escape') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            closeDialog();
+            return;
+        }
+        if (typeof isEditorKeyboardInput === 'function' && isEditorKeyboardInput(event)) return;
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+
+        if (!state.open) {
+            if ((event.key === 'v' || event.key === 'V') && !window.opt$$module$synpdf?.synbox && triggerBtn && !triggerBtn.disabled) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                openDialog();
+            }
+            return;
+        }
+
+        // Modal is open: capture review shortcuts so main editor keys don't fire behind it
+        const key = event.key;
+        const lower = key.toLowerCase();
+        const item = state.queue[state.index];
+
+        if (lower === 'z') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actUndo();
+            return;
+        }
+        if (!item) return;
+
+        if (lower === 'a' || key === 'Enter') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (item.kind === 'borderline_reject') actAddCandidate();
+            else actConfirm();
+        } else if (lower === 'x' || key === 'Backspace') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            if (item.kind === 'borderline_reject') actConfirm();
+            else if (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'narrow_measure') actRemoveBarline();
+            else actConfirm();
+        } else if (lower === 's' && item.kind === 'nms_conflict') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actSwapBarline();
+        } else if (lower === 'b' && item.kind === 'nms_conflict') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actAddCandidate();
+        } else if (lower === 'o') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actOpenOnPage();
+        } else if (lower === 'h') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            state.hideOverlays = !state.hideOverlays;
+            renderDialog();
+        } else if (key === 'ArrowRight' || key === ' ') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actStep(1);
+        } else if (key === 'ArrowLeft') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actStep(-1);
+        } else if (key.length === 1) {
+            // Keep background Edit Mode shortcuts from firing while modal is open
+            event.stopImmediatePropagation();
+        }
+    }
+
+    let scheduleTimer = null;
+    function scheduleButtonRefresh() {
+        clearTimeout(scheduleTimer);
+        scheduleTimer = setTimeout(() => {
+            updateTriggerButton();
+            if (state.open) syncCountBanner();
+        }, 150);
+    }
+
+    window.SynpdfExceptionReview = {
+        PRESETS,
+        hasReviewSignals,
+        buildExceptionQueue,
+        open: openDialog,
+        close: closeDialog,
+        refresh: updateTriggerButton
+    };
+
+    document.addEventListener('DOMContentLoaded', function () {
+        triggerBtn = document.getElementById('exception-review-btn');
+        if (!triggerBtn) return;
+        triggerBtn.addEventListener('click', openDialog);
+        document.addEventListener('keydown', handleKeydown, true);
+
+        const observer = new MutationObserver(scheduleButtonRefresh);
+        const notation = document.getElementById('notation');
+        if (notation) observer.observe(notation, { childList: true });
+        const workspace = document.getElementById('pdf-workspace');
+        if (workspace) observer.observe(workspace, { attributes: true, attributeFilter: ['aria-busy'] });
+        const countPanel = document.getElementById('part-count-check');
+        if (countPanel) observer.observe(countPanel, { childList: true, subtree: true, attributes: true });
+        for (const id of ['wait', 'render', 'barline-detection-progress']) {
+            const el = document.getElementById(id);
+            if (el) observer.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'aria-busy'] });
+        }
+        document.addEventListener('synpdf:part-jumps-changed', scheduleButtonRefresh);
+        document.addEventListener('synpdf:part-submitted', () => {
+            state.dismissed.clear();
+            state.undoStack = [];
+            scheduleButtonRefresh();
+        });
+        updateTriggerButton();
+    });
+})();

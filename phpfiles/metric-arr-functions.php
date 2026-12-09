@@ -71,6 +71,9 @@ function processMetricData($jsonData)
     $scaleFactor = 1000 / $originalFirstEntryValue;
     $data[0] = 1000;
     for ($i = 1; $i < count($data); $i++) {
+        if (is_object($data[$i]) && property_exists($data[$i], 'reviewSignals')) {
+            unset($data[$i]->reviewSignals);
+        }
         $data[$i] = scaleValues($data[$i], $scaleFactor);
     }
     return json_encode($data, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);

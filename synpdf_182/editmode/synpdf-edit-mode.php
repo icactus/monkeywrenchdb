@@ -31,8 +31,9 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Edit Mode</title>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
+    <link rel="stylesheet" href="exception-review.css?v=1">
     <script src="part-pdf-queue.js?v=22" defer></script>
-    <script src="auto-barline-detection.js?v=6" defer></script>
+    <script src="auto-barline-detection.js?v=7" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
@@ -78,10 +79,11 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=4"></script>
-    <script src="synpdf-edit-mode.js?v=111"></script>
+    <script src="synpdf-edit-mode.js?v=112"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=2" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
+    <script src="exception-review.js?v=1" defer></script>
     <script src="../models/ml-barline-model.js?v=26"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <?php if ($pianoBarlineCnnBrowserJsVer > 0) { ?>
@@ -1153,6 +1155,8 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <button type="button" data-edit-mode="divisi" aria-pressed="false" data-tooltip="Click each ungrouped divisi staff to toggle its CNN training exclusion">Mark divisi</button>
                 <output id="training-divisi-status" aria-live="polite" hidden></output>
                 <span class="toolbar-divider" aria-hidden="true"></span>
+                <button type="button" id="exception-review-btn" title="Review uncertain barlines and structural anomalies (V)" data-tooltip="Review uncertain barlines & anomalies · V" disabled>Review exceptions</button>
+                <span class="toolbar-divider" aria-hidden="true"></span>
                 <label for="pdf-width-value">Detection width</label>
                 <button type="button" id="pdf-width-decrease" aria-label="Decrease detection width" data-tooltip="Decrease detection width by 20 px">−</button>
                 <input type="number" id="pdf-width-value" aria-label="Detection width in pixels" min="500" max="3000" step="20" value="2000">
@@ -1206,6 +1210,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 Saved parts and queue drafts keep their existing barlines.</p>
             <table class="helptbl">
                 <tr><th scope="row">Q</th><td>Click to add or remove barlines on the score.</td></tr>
+                <tr><th scope="row">V</th><td>Open Exception Review to step through only uncertain barlines and structural anomalies.</td></tr>
                 <tr><th scope="row">Alt-click in Q mode</th><td>Link a measure across two lines. Alt-click the barline at the end of the first line. Alt-click it again to undo.</td></tr>
                 <tr><th scope="row">Shift-click in Q mode / S</th><td>Split a multimeasure rest.</td></tr>
                 <tr><th scope="row">W</th><td>Draw a missing staff by clicking its top-left and bottom-right corners.</td></tr>

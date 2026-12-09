@@ -3367,6 +3367,17 @@ function schaalMetriek$$module$synpdf() {
             a.forEach(function (c, d) {
                 return a[d] = c * b
             })
+        }), Array.isArray(a.reviewSignals) && a.reviewSignals.forEach(function (sig) {
+            if (!sig || typeof sig !== 'object') return;
+            if (typeof sig.sp === 'number') sig.sp = Math.round(sig.sp * b * 100) / 100;
+            ['acc', 'rej', 'nms'].forEach(function (key) {
+                if (!Array.isArray(sig[key])) return;
+                sig[key].forEach(function (item) {
+                    if (!item || typeof item !== 'object') return;
+                    if (typeof item.x === 'number') item.x = Math.round(item.x * b * 10) / 10;
+                    if (typeof item.wx === 'number') item.wx = Math.round(item.wx * b * 10) / 10;
+                });
+            });
         }))
     })
 }
