@@ -249,3 +249,49 @@ test('Exception Review includes 2-staff CNN autoDivisi and tags Live Edit hardca
     assert.equal(metrics[1].divisiSingles.length, 1, 'Expected negative pairing record in divisiSingles');
     assert.equal(metrics[1].reviewHardCases, undefined, 'Expected polluted barline hardcase purged on split');
 });
+
+test('below-staff MMR numeral fallback reads counts printed underneath single staves and 2-staff divisi', async () => {
+    const gw = 1200, gh = 700, sp = 14;
+    const gray = new Uint8Array(gw * gh).fill(255);
+    const drawStaff = (topY) => {
+        for (let k = 0; k < 5; k++) {
+            const y = topY + k * sp;
+            for (let x = 100; x <= 900; x++) gray[y * gw + x] = 20;
+        }
+        for (let x of [100, 500, 900]) {
+            for (let y = topY; y <= topY + 4 * sp; y++) gray[y * gw + x] = 10;
+        }
+        // Thick H-bar in measure 1 (x=100..500)
+        for (let y = topY + Math.round(1.6 * sp); y <= topY + Math.round(2.4 * sp); y++) {
+            for (let x = 180; x <= 420; x++) gray[y * gw + x] = 10;
+        }
+    };
+    const drawDigitBlob = (cx, topY) => {
+        for (let y = topY; y < topY + Math.round(1.8 * sp); y++) {
+            for (let x = cx - 8; x <= cx + 8; x++) gray[y * gw + x] = 10;
+        }
+    };
+    // Single staff at y=100..156 with count ONLY below the staff (y=170)
+    drawStaff(100);
+    drawDigitBlob(300, 100 + 4 * sp + 12);
+
+    const sSys = makeStaffObj(100, 900, 100, 100, sp);
+    const pageData = { cxs: [sSys], bxs: [[100, 500, 900]], reviewSignals: [null] };
+    await mmrDetect.detectPage(
+        { gray, width: gw, height: gh },
+        pageData,
+        gw,
+        {
+            autoApply: true,
+            presencePredictFn: async (crops) => Float32Array.from(crops.map((_, idx) => (idx === 0 ? 0.98 : 0.01))),
+            predictFn: async (blobs) => blobs.map(() => {
+                const p = new Float32Array(11); p[8] = 0.99; return p;
+            })
+        }
+    );
+    const sig = pageData.reviewSignals[0];
+    assert.ok(sig && Array.isArray(sig.mmr) && sig.mmr.length === 1, 'Expected below-staff single-staff MMR detected');
+    assert.equal(sig.mmr[0].c, 8, 'Expected below-staff digit count 8');
+    assert.ok(sig.mmr[0].p <= 0.92 && sig.mmr[0].p >= 0.85, 'Expected below-staff confidence capped at <=0.92 for quick review');
+    assert.equal(sig.mmr[0].auto, 1, 'Expected high-confidence below-staff count auto-applied');
+});

@@ -1339,8 +1339,9 @@
             var spanB = pushCtxBlobs(ctxB, digitBlobs1);
             flagged.push({
                 m: m, pPres: pPres, scanX0: scanX0, gapRange: gapRange,
+                belowRange: { y0: m.lBot + 0.08 * m.sp, y1: m.lBot + 4.0 * m.sp, isGapZone: true },
                 ctxA: ctxA, spanA: spanA, ctxB: ctxB, spanB: spanB,
-                hypsA: [], hypsB: []
+                hypsA: [], hypsB: [], hypsBelow: []
             });
         }
         if (!flagged.length) return;
@@ -1361,10 +1362,12 @@
             if (!okA && !okB) {
                 var rA = extractCandidateBlobs(gray, gw, gh, fl.scanX0, fl.m.x1, fl.m.uTop, fl.m.sp, [], true);
                 var rB = extractCandidateBlobs(gray, gw, gh, fl.scanX0, fl.m.x1, fl.m.lTop, fl.m.sp, [], true, fl.gapRange);
+                var rC = extractCandidateBlobs(gray, gw, gh, fl.scanX0, fl.m.x1, fl.m.lBot, fl.m.sp, [], false, fl.belowRange);
                 var rsA = pushCtxBlobs(rA, digitBlobs2);
                 var rsB = pushCtxBlobs(rB, digitBlobs2);
-                if (rsA.count || rsB.count) {
-                    retryItems.push({ fl: fl, ctxA: rA, spanA: rsA, ctxB: rB, spanB: rsB });
+                var rsC = pushCtxBlobs(rC, digitBlobs2);
+                if (rsA.count || rsB.count || rsC.count) {
+                    retryItems.push({ fl: fl, ctxA: rA, spanA: rsA, ctxB: rB, spanB: rsB, ctxC: rC, spanC: rsC });
                 }
             }
         }
@@ -1381,6 +1384,10 @@
                         var decB2 = decodeNumeralFromProbs(rIt.ctxB, probs2.slice(rIt.spanB.start, rIt.spanB.start + rIt.spanB.count), false);
                         if (decB2.hyps.length && (!rIt.fl.hypsB.length || decB2.hyps[0][1] > rIt.fl.hypsB[0][1])) rIt.fl.hypsB = decB2.hyps;
                     }
+                    if (rIt.spanC.count) {
+                        var decC2 = decodeNumeralFromProbs(rIt.ctxC, probs2.slice(rIt.spanC.start, rIt.spanC.start + rIt.spanC.count), false);
+                        if (decC2.hyps.length && (!rIt.fl.hypsBelow.length || decC2.hyps[0][1] > rIt.fl.hypsBelow[0][1])) rIt.fl.hypsBelow = decC2.hyps;
+                    }
                 }
             }
         }
@@ -1389,6 +1396,14 @@
         for (var fi2 = 0; fi2 < flagged.length; fi2++) {
             var item = flagged[fi2];
             var fused = fuseTwoZoneDivisiHyps(item.hypsA, item.hypsB, item.pPres);
+            if ((!fused || fused.kind === 'tacet') && item.hypsBelow.length && item.hypsBelow[0][1] >= SUGGEST_PROB) {
+                var bCount = Math.round(item.hypsBelow[0][0]);
+                var bProb = Math.min(0.92, Math.round(item.pPres * item.hypsBelow[0][1] * 10000) / 10000);
+                var bAlt = item.hypsBelow.length > 1 && item.hypsBelow[1][1] >= 0.10
+                    ? [Math.round(item.hypsBelow[1][0]), Math.round(item.pPres * item.hypsBelow[1][1] * 10000) / 10000]
+                    : null;
+                fused = { count: bCount, p: bProb, kind: 'cnn', alt: bAlt };
+            }
             if (!fused) continue;
             if (!bySystem[item.m.sIdx]) bySystem[item.m.sIdx] = { edges: item.m.edges, dets: [] };
             bySystem[item.m.sIdx].dets.push({
@@ -1578,7 +1593,7 @@
                     var probs1 = digitBlobs1.length ? await predictFn(digitBlobs1) : [];
                     if (digitBlobs1.length && !probs1) return pageData;
 
-                    // Decode pass 1; queue morph-close retry ONLY for flagged rests with no clear numeral
+                    // Decode pass 1; queue morph-close above retry AND below-staff fallback ONLY when no clear numeral found above
                     var retryItems = [];
                     var digitBlobs2 = [];
                     for (var fi = 0; fi < flagged.length; fi++) {
@@ -1586,11 +1601,20 @@
                         var slice1 = fItem.blobCount ? probs1.slice(fItem.blobStart, fItem.blobStart + fItem.blobCount) : [];
                         var dec1 = decodeNumeralFromProbs(fItem.candCtx, slice1, false);
                         fItem.hyps = dec1.hyps;
+                        fItem.fromBelow = false;
                         if (!(dec1.hyps.length && dec1.hyps[0][1] >= SUGGEST_PROB)) {
                             var retryCtx = extractCandidateBlobs(gray, gw, gh, fItem.scanX0, fItem.m.x1, fItem.m.top, fItem.m.sp, [], true);
-                            if (retryCtx.cands.length) {
-                                var rSpan = pushCtxBlobs(retryCtx, digitBlobs2);
-                                retryItems.push({ fItem: fItem, candCtx: retryCtx, blobStart: rSpan.start, blobCount: rSpan.count });
+                            var staffBotY = Number.isFinite(fItem.m.bot) ? fItem.m.bot : (fItem.m.top + 4.0 * fItem.m.sp);
+                            var belowRange = { y0: staffBotY + 0.08 * fItem.m.sp, y1: staffBotY + 4.0 * fItem.m.sp, isGapZone: true };
+                            var belowCtx = extractCandidateBlobs(gray, gw, gh, fItem.scanX0, fItem.m.x1, staffBotY, fItem.m.sp, [], false, belowRange);
+                            var rSpan = retryCtx.cands.length ? pushCtxBlobs(retryCtx, digitBlobs2) : { start: 0, count: 0 };
+                            var bSpan = belowCtx.cands.length ? pushCtxBlobs(belowCtx, digitBlobs2) : { start: 0, count: 0 };
+                            if (rSpan.count || bSpan.count) {
+                                retryItems.push({
+                                    fItem: fItem,
+                                    candCtx: retryCtx, blobStart: rSpan.start, blobCount: rSpan.count,
+                                    belowCtx: belowCtx, belowStart: bSpan.start, belowCount: bSpan.count
+                                });
                             }
                         }
                     }
@@ -1600,10 +1624,23 @@
                         if (probs2) {
                             for (var ri = 0; ri < retryItems.length; ri++) {
                                 var rItem = retryItems[ri];
-                                var slice2 = probs2.slice(rItem.blobStart, rItem.blobStart + rItem.blobCount);
-                                var dec2 = decodeNumeralFromProbs(rItem.candCtx, slice2, false);
-                                if (dec2.hyps.length && (!rItem.fItem.hyps.length || dec2.hyps[0][1] > rItem.fItem.hyps[0][1])) {
-                                    rItem.fItem.hyps = dec2.hyps;
+                                if (rItem.blobCount) {
+                                    var slice2 = probs2.slice(rItem.blobStart, rItem.blobStart + rItem.blobCount);
+                                    var dec2 = decodeNumeralFromProbs(rItem.candCtx, slice2, false);
+                                    if (dec2.hyps.length && (!rItem.fItem.hyps.length || dec2.hyps[0][1] > rItem.fItem.hyps[0][1])) {
+                                        rItem.fItem.hyps = dec2.hyps;
+                                        rItem.fItem.fromBelow = false;
+                                    }
+                                }
+                                // Only fall back to below-staff numeral when above-staff still has no confident numeral
+                                var aboveStrong = rItem.fItem.hyps.length && rItem.fItem.hyps[0][1] >= SUGGEST_PROB;
+                                if (!aboveStrong && rItem.belowCount) {
+                                    var sliceB = probs2.slice(rItem.belowStart, rItem.belowStart + rItem.belowCount);
+                                    var decB = decodeNumeralFromProbs(rItem.belowCtx, sliceB, false);
+                                    if (decB.hyps.length && decB.hyps[0][1] >= SUGGEST_PROB) {
+                                        rItem.fItem.hyps = decB.hyps;
+                                        rItem.fItem.fromBelow = true;
+                                    }
                                 }
                             }
                         }
@@ -1617,6 +1654,7 @@
                         if (hyps.length && hyps[0][1] >= SUGGEST_PROB) {
                             var candC = hyps[0][0];
                             var combP = fl.pPres * hyps[0][1];
+                            if (fl.fromBelow) combP = Math.min(combP, 0.92);
                             var alt = null;
                             if (hyps.length > 1 && hyps[1][1] >= 0.10) {
                                 alt = [Math.round(hyps[1][0]), Math.round(fl.pPres * hyps[1][1] * 10000) / 10000];

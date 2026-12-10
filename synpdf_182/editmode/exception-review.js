@@ -476,10 +476,11 @@
         const removedX = Math.abs(bars[bestIdx]);
         bars.splice(bestIdx, 1);
         const beforeRestSplits = Array.isArray(staff?.restSplitXs) ? staff.restSplitXs.slice() : null;
+        const wasRestSplit = !!(beforeRestSplits && beforeRestSplits.some(rx => Math.abs(rx - removedX) <= 0.5));
         if (beforeRestSplits) {
             staff.restSplitXs = beforeRestSplits.filter(rx => Math.abs(rx - removedX) > 0.5);
         }
-        return { pageNumber, systemIndex, before, beforeRestSplits, removedX };
+        return { pageNumber, systemIndex, before, beforeRestSplits, removedX, wasRestSplit };
     }
 
     function swapBarlineInMetrics(metrics, pageNumber, systemIndex, oldX, newX, tolerance) {
@@ -976,7 +977,7 @@
             if (seq !== state.renderSeq || !pageCanvas) return;
             const bounds = getSystemVerticalBounds(system, item.spatium);
             const padTop = MMR_KINDS.has(item.kind) ? Math.max(52, item.spatium * 4.8) : Math.max(36, item.spatium * 4.2);
-            const padBot = Math.max(36, item.spatium * 3.8);
+            const padBot = MMR_KINDS.has(item.kind) ? Math.max(52, item.spatium * 4.5) : Math.max(36, item.spatium * 3.8);
             const sy = Math.max(0, Math.floor(bounds.top - padTop));
             const ey = Math.min(pageCanvas.height, Math.ceil(bounds.bottom + padBot));
             const sh = Math.max(20, ey - sy);
@@ -1362,7 +1363,8 @@
         const isCloseness = CLOSENESS_KINDS.has(item.kind);
         const removed = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, metricX, tol);
         if (removed) {
-            const hardCase = isCloseness ? null : recordHardCaseInMetrics(metrics, item.page, item.systemIndex, removed.removedX, 0);
+            const skipHardCase = isCloseness || removed.wasRestSplit;
+            const hardCase = skipHardCase ? null : recordHardCaseInMetrics(metrics, item.page, item.systemIndex, removed.removedX, 0);
             state.stats.removed++;
             recordUndo({
                 type: 'edit',
@@ -1373,7 +1375,7 @@
                 beforeHardCases: hardCase ? hardCase.beforeHardCases : undefined
             });
             const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
-            persistMetricsAfterEdit(item.page, isCloseness ? null : {
+            persistMetricsAfterEdit(item.page, skipHardCase ? null : {
                 pageNumber: item.page,
                 systemIndex: item.systemIndex,
                 action: 'delete',
