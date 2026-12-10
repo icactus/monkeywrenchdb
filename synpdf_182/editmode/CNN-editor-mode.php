@@ -18,6 +18,13 @@ $ortFullJsVer = file_exists('vendor/onnxruntime/ort.min.js') ? filemtime('vendor
 $barlineCnnRuntimeVer = file_exists('barline-patch-cnn-runtime.js') ? filemtime('barline-patch-cnn-runtime.js') : time();
 $editModeToolsVer = file_exists('edit-mode-tools.js') ? filemtime('edit-mode-tools.js') : time();
 $barlineDetectVer = file_exists('barline-detect-v2.js') ? filemtime('barline-detect-v2.js') : time();
+$divisiCnnDetectVer = file_exists('divisi-cnn-detect.js') ? filemtime('divisi-cnn-detect.js') : time();
+$divisiPairOnnxVer = file_exists('../models/divisi-pair-cnn.onnx') ? filemtime('../models/divisi-pair-cnn.onnx') : 0;
+$divisiPairMetaVer = file_exists('../models/divisi-pair-cnn.onnx.json') ? filemtime('../models/divisi-pair-cnn.onnx.json') : 0;
+$divisiBarlineOnnxVer = file_exists('../models/divisi-barline-cnn.onnx') ? filemtime('../models/divisi-barline-cnn.onnx') : 0;
+$divisiBarlineMetaVer = file_exists('../models/divisi-barline-cnn.onnx.json') ? filemtime('../models/divisi-barline-cnn.onnx.json') : 0;
+$divisiMmrOnnxVer = file_exists('../models/divisi-mmr-presence-cnn.onnx') ? filemtime('../models/divisi-mmr-presence-cnn.onnx') : 0;
+$divisiCnnEnabled = $divisiBarlineOnnxVer > 0 && $divisiPairOnnxVer > 0;
 $barlineCnnBrowserJsVer = file_exists('../models/barline-patch-cnn-3x6-browser.js') ? filemtime('../models/barline-patch-cnn-3x6-browser.js') : time();
 $barlineCnnOnnxVer = file_exists('../models/barline-patch-cnn-3x6.onnx') ? filemtime('../models/barline-patch-cnn-3x6.onnx') : 0;
 $barlineCnnOnnxMetaVer = file_exists('../models/barline-patch-cnn-3x6.onnx.json') ? filemtime('../models/barline-patch-cnn-3x6.onnx.json') : 0;
@@ -62,11 +69,21 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
             ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
             ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
         };
+        window.DivisiCnnOnnxConfig = {
+            enabled: <?php echo $divisiCnnEnabled ? 'true' : 'false'; ?>,
+            pairModelUrl: <?php echo $divisiPairOnnxVer > 0 ? json_encode('../models/divisi-pair-cnn.onnx?v=' . $divisiPairOnnxVer) : 'null'; ?>,
+            pairMetaUrl: <?php echo $divisiPairMetaVer > 0 ? json_encode('../models/divisi-pair-cnn.onnx.json?v=' . $divisiPairMetaVer) : 'null'; ?>,
+            barlineModelUrl: <?php echo $divisiBarlineOnnxVer > 0 ? json_encode('../models/divisi-barline-cnn.onnx?v=' . $divisiBarlineOnnxVer) : 'null'; ?>,
+            barlineMetaUrl: <?php echo $divisiBarlineMetaVer > 0 ? json_encode('../models/divisi-barline-cnn.onnx.json?v=' . $divisiBarlineMetaVer) : 'null'; ?>,
+            mmrModelUrl: <?php echo $divisiMmrOnnxVer > 0 ? json_encode('../models/divisi-mmr-presence-cnn.onnx?v=' . $divisiMmrOnnxVer) : 'null'; ?>,
+            wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>
+        };
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=5"></script>
-    <script src="synpdf-edit-mode.js?v=114"></script>
+    <script src="synpdf-edit-mode.js?v=115"></script>
+    <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=3" defer></script>
     <script src="../models/ml-barline-model.js?v=26"></script>
@@ -923,7 +940,7 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
                         max="30"></input></label>
                 <label class="mexp" id="lu"><span>page number:</span> <input type="number" step="1" min="1"
                         id="pagenum"></input></label>
-                <label class="mexp" id="l6"><span>page width:</span> <input type="number" step="10" min="500" max="3000"
+                <label class="mexp" id="l6"><span>page width:</span> <input type="number" step="10" min="500" max="4000"
                         id="fixwd"></label>
                 <label class="mexp" id="lj"><span>no menu:</span> <input id="no_menu" type="checkbox"></label>
                 <label class="mexp" id="implbl"><span>import:</span> <input id="impbox" type="checkbox"></label>

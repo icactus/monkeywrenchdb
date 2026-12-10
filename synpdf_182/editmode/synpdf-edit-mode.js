@@ -995,6 +995,53 @@ async function precomputeAdvancedMetrics$$module$synpdf() {
     }
 }
 
+async function resolvePdfAutoWidth$$module$synpdf(doc, maxWidth) {
+    var cap = Number.isFinite(Number(maxWidth)) ? Math.round(Number(maxWidth)) : 4000;
+    if (!doc) return Math.min(cap, 2000);
+    if (doc.src) {
+        var imgW = Number(doc.naturalWidth || doc.width);
+        return Number.isFinite(imgW) && imgW >= 500 ? Math.min(cap, Math.round(imgW)) : Math.min(cap, 2000);
+    }
+    if (typeof doc.getPage !== "function") return Math.min(cap, 2000);
+    try {
+        var pageCount = Math.min(5, Math.max(1, Number(doc.numPages) || 1));
+        var ops = typeof pdfjsLib !== "undefined" && pdfjsLib && pdfjsLib.OPS ? pdfjsLib.OPS : {};
+        var maxRaster = 0;
+        for (var p = 1; p <= pageCount; p++) {
+            var page = await doc.getPage(p);
+            if (!page || typeof page.getOperatorList !== "function") continue;
+            var opList = await page.getOperatorList();
+            if (!opList || !Array.isArray(opList.fnArray) || !Array.isArray(opList.argsArray)) continue;
+            var rotate = (((Number(page.rotate) || 0) % 360) + 360) % 360;
+            var swapped = rotate === 90 || rotate === 270;
+            for (var i = 0; i < opList.fnArray.length; i++) {
+                var fn = opList.fnArray[i];
+                var args = opList.argsArray[i];
+                if (!args) continue;
+                var w = 0, h = 0;
+                if (fn === ops.paintImageXObject || fn === ops.paintJpegXObject) {
+                    w = Number(args[1]);
+                    h = Number(args[2]);
+                } else if (fn === ops.paintInlineImageXObject || fn === ops.paintImageMaskXObject) {
+                    if (args[0] && typeof args[0] === "object") {
+                        w = Number(args[0].width);
+                        h = Number(args[0].height);
+                    }
+                }
+                var nativeW = swapped ? h : w;
+                if (Number.isFinite(nativeW) && nativeW > maxRaster) {
+                    maxRaster = nativeW;
+                }
+            }
+            if (maxRaster >= cap) break;
+        }
+        if (maxRaster >= 500) return Math.min(cap, Math.round(maxRaster));
+        return cap;
+    } catch (_err) {
+        return Math.min(cap, 2000);
+    }
+}
+
 function readPdf$$module$synpdf(a, b) {
     initGlobals$$module$synpdf();
     opt$$module$synpdf.pagenum = 1;
@@ -1019,18 +1066,52 @@ function readPdf$$module$synpdf(a, b) {
         c = URL.createObjectURL(c);
     }
 
+    function applyAutoWidthAndRead(doc) {
+        var hasSavedMetrics = typeof deMetriek$$module$synpdf !== "undefined" &&
+            Array.isArray(deMetriek$$module$synpdf) &&
+            deMetriek$$module$synpdf.length > 1 &&
+            Number(deMetriek$$module$synpdf[0]) >= 500;
+        if (opt$$module$synpdf.manualPageWidth || hasSavedMetrics || typeof resolvePdfAutoWidth$$module$synpdf !== "function") {
+            readPdfdoc$$module$synpdf();
+            return;
+        }
+        if (doc && doc.src) {
+            var imgW = Number(doc.naturalWidth || doc.width);
+            if (Number.isFinite(imgW) && imgW >= 500) {
+                opt$$module$synpdf.fixwd = Math.min(4000, Math.round(imgW));
+                $("#fixwd").val(opt$$module$synpdf.fixwd);
+            }
+            readPdfdoc$$module$synpdf();
+            return;
+        }
+        if (!doc || typeof doc.getPage !== "function") {
+            readPdfdoc$$module$synpdf();
+            return;
+        }
+        resolvePdfAutoWidth$$module$synpdf(doc, 4000).then(function (autoWidth) {
+            if (pdfDoc$$module$synpdf !== doc) return;
+            if (!opt$$module$synpdf.manualPageWidth && Number.isFinite(autoWidth) && autoWidth >= 500) {
+                opt$$module$synpdf.fixwd = Math.min(4000, Math.round(autoWidth));
+                $("#fixwd").val(opt$$module$synpdf.fixwd);
+            }
+            readPdfdoc$$module$synpdf();
+        }, function () {
+            if (pdfDoc$$module$synpdf === doc) readPdfdoc$$module$synpdf();
+        });
+    }
+
     if (b === "url" && (d || /^blob:/.test(c))) {
         pdfDoc$$module$synpdf = new Image();
         pdfDoc$$module$synpdf.crossOrigin = "anonymous";
         pdfDoc$$module$synpdf.src = c;
         pdfDoc$$module$synpdf.onload = function () {
-            readPdfdoc$$module$synpdf();
+            applyAutoWidthAndRead(pdfDoc$$module$synpdf);
         };
     } else {
         pdfjsLib.getDocument(a).promise.then(function (a) {
             pdfDoc$$module$synpdf = a;
             $("#pagenum").attr("max", pdfDoc$$module$synpdf.numPages);
-            readPdfdoc$$module$synpdf();
+            applyAutoWidthAndRead(pdfDoc$$module$synpdf);
         });
     }
 }
@@ -2950,7 +3031,7 @@ function setPdfDetectionWidth$$module$synpdf(value) {
     if (rendering$$module$synpdf || (increaseButton && increaseButton.disabled)) return false;
     var width = Number(opt$$module$synpdf.fixwd) || 2000;
     var nextWidth = Number(value);
-    if (!Number.isFinite(nextWidth) || nextWidth < 500 || nextWidth > 3000) {
+    if (!Number.isFinite(nextWidth) || nextWidth < 500 || nextWidth > 4000) {
         updatePdfWidthLabel$$module$synpdf();
         return false;
     }

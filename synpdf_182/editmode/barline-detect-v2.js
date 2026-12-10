@@ -87,7 +87,7 @@ var BarlineDetectV2 = (function () {
             }
 
             var baseGap = span / 4;
-            if (baseGap < 4 || baseGap > 40) {
+            if (baseGap < 4 || baseGap > 90) {
                 return { lines: null, spatium: 0, topY: 0, botY: 0, isValid: false, reason: "sparse_gap_out_of_range" };
             }
 
@@ -127,7 +127,7 @@ var BarlineDetectV2 = (function () {
 
             var searchMargin = Math.max(4, Math.round(0.35 * boxHeight));
             var minSpatium = Math.max(4, Math.round(boxHeight / 8));
-            var maxSpatium = Math.min(40, Math.max(minSpatium, Math.round(boxHeight / 3)));
+            var maxSpatium = Math.min(90, Math.max(minSpatium, Math.round(boxHeight / 3)));
             var bestScore = -Infinity;
             var bestLines = null;
             var bestSpatium = 0;
@@ -216,7 +216,7 @@ var BarlineDetectV2 = (function () {
 
                             var meanGap = (gaps[0] + gaps[1] + gaps[2] + gaps[3]) / 4;
 
-                            if (meanGap < 4 || meanGap > 40) continue;
+                            if (meanGap < 4 || meanGap > 90) continue;
 
                             var variance =
                                 (gaps[0] - meanGap) * (gaps[0] - meanGap) +
@@ -224,7 +224,8 @@ var BarlineDetectV2 = (function () {
                                 (gaps[2] - meanGap) * (gaps[2] - meanGap) +
                                 (gaps[3] - meanGap) * (gaps[3] - meanGap);
 
-                            if (variance > 50) continue;
+                            var maxVar = Math.max(50, meanGap * meanGap * 0.25);
+                            if (variance > maxVar) continue;
 
                             var regions = [
                                 { key: "full", x0: systemStart, x1: systemEnd },
@@ -1596,6 +1597,33 @@ var BarlineDetectV2 = (function () {
     }
 
     function findOpenStaffEndBoundary(system, barlines, pixelData, stride, imageWidth) {
+        if (system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === 2) {
+            const right = Math.round(system.xs.x2);
+            const memberResults = [];
+            const memberInks = [];
+            for (let m = 0; m < 2; m++) {
+                const src = system.autoDivisi.staves[m];
+                if (!src) return null;
+                const copy = Object.assign({}, src, {
+                    xs: { x1: system.xs.x1, x2: system.xs.x2 }
+                });
+                delete copy.autoDivisi;
+                delete copy.trainingDivisi;
+                const inkM = staffEndInk(copy, pixelData, stride, imageWidth);
+                if (!inkM || inkM.strokeAt(right, 0.75) !== null) return null;
+                memberInks.push(inkM);
+                memberResults.push(findOpenStaffEndBoundary(copy, barlines, pixelData, stride, imageWidth));
+            }
+            const r0 = memberResults[0];
+            const r1 = memberResults[1];
+            const sp = 0.5 * (memberInks[0].spatium + memberInks[1].spatium);
+            if (r0 !== null && r1 !== null && Math.abs(r0 - r1) <= 0.75 * sp) {
+                return Math.round(0.5 * (r0 + r1));
+            }
+            if (r0 !== null && memberInks[1].strokeAt(r0, 0.75) !== null) return r0;
+            if (r1 !== null && memberInks[0].strokeAt(r1, 0.75) !== null) return r1;
+            return null;
+        }
         const right = Math.round(system.xs.x2);
         const ink = staffEndInk(system, pixelData, stride, imageWidth);
         if (!ink || ink.strokeAt(right, 0.75) !== null) return null;

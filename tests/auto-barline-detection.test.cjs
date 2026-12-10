@@ -347,12 +347,3 @@ test('staff progress continues through a hidden tab without animation frames or 
     for (let staff = 0; staff <= 20; staff++) await h.c.updateBarlineDetectionProgress(1, staff, 20);
     assert.equal(h.listeners.visibilitychange, undefined);
 });
-
-test('rerunning a queued PDF delegates to its persistent job without starting browser detection', async () => {
-    const h = harness(); let requested = 0;
-    h.c.SynpdfPdfQueue = { canBackgroundScan: true, rerunBarlines: async () => { requested++; } };
-    h.rerun.click(); await Promise.resolve();
-    assert.equal(requested, 1);
-    assert.equal(h.calls.length, 0);
-    assert.equal(h.c.SynpdfAutoBarlines.running, false);
-});

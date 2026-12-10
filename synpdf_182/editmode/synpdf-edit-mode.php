@@ -32,8 +32,8 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <title>Edit Mode</title>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=3">
-    <script src="part-pdf-queue.js?v=22" defer></script>
-    <script src="auto-barline-detection.js?v=8" defer></script>
+    <script src="part-pdf-queue.js?v=23" defer></script>
+    <script src="auto-barline-detection.js?v=9" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
@@ -44,6 +44,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $barlineCnnRuntimeVer = file_exists('barline-patch-cnn-runtime.js') ? filemtime('barline-patch-cnn-runtime.js') : time();
     $editModeToolsVer = file_exists('edit-mode-tools.js') ? filemtime('edit-mode-tools.js') : time();
     $barlineDetectVer = file_exists('barline-detect-v2.js') ? filemtime('barline-detect-v2.js') : time();
+    $divisiCnnDetectVer = file_exists('divisi-cnn-detect.js') ? filemtime('divisi-cnn-detect.js') : time();
     $barlineCnnBrowserJsVer = file_exists('../models/barline-patch-cnn-3x6-browser.js') ? filemtime('../models/barline-patch-cnn-3x6-browser.js') : time();
     $barlineCnnOnnxVer = file_exists('../models/barline-patch-cnn-3x6.onnx') ? filemtime('../models/barline-patch-cnn-3x6.onnx') : 0;
     $barlineCnnOnnxMetaVer = file_exists('../models/barline-patch-cnn-3x6.onnx.json') ? filemtime('../models/barline-patch-cnn-3x6.onnx.json') : 0;
@@ -55,6 +56,12 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $restDigitCnnOnnxVer = file_exists('../models/rest-digit-cnn.onnx') ? filemtime('../models/rest-digit-cnn.onnx') : 0;
     $restDigitCnnOnnxEnabled = $restDigitCnnOnnxVer > 0;
     $mmrPresenceCnnOnnxVer = file_exists('../models/mmr-presence-cnn.onnx') ? filemtime('../models/mmr-presence-cnn.onnx') : 0;
+    $divisiPairOnnxVer = file_exists('../models/divisi-pair-cnn.onnx') ? filemtime('../models/divisi-pair-cnn.onnx') : 0;
+    $divisiPairMetaVer = file_exists('../models/divisi-pair-cnn.onnx.json') ? filemtime('../models/divisi-pair-cnn.onnx.json') : 0;
+    $divisiBarlineOnnxVer = file_exists('../models/divisi-barline-cnn.onnx') ? filemtime('../models/divisi-barline-cnn.onnx') : 0;
+    $divisiBarlineMetaVer = file_exists('../models/divisi-barline-cnn.onnx.json') ? filemtime('../models/divisi-barline-cnn.onnx.json') : 0;
+    $divisiMmrOnnxVer = file_exists('../models/divisi-mmr-presence-cnn.onnx') ? filemtime('../models/divisi-mmr-presence-cnn.onnx') : 0;
+    $divisiCnnEnabled = $divisiBarlineOnnxVer > 0 && $divisiPairOnnxVer > 0;
     $onnxWasmRoot = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/synpdf_182/editmode/synpdf-edit-mode.php'), '/\\') . '/vendor/onnxruntime/';
     $ortWasmScriptUrl = $onnxWasmRoot . 'ort.wasm.min.js?v=' . $ortJsVer;
     $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
@@ -84,16 +91,26 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
             presenceModelUrl: <?php echo $mmrPresenceCnnOnnxVer > 0 ? json_encode('../models/mmr-presence-cnn.onnx?v=' . $mmrPresenceCnnOnnxVer) : 'null'; ?>,
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>
         };
+        window.DivisiCnnOnnxConfig = {
+            enabled: <?php echo $divisiCnnEnabled ? 'true' : 'false'; ?>,
+            pairModelUrl: <?php echo $divisiPairOnnxVer > 0 ? json_encode('../models/divisi-pair-cnn.onnx?v=' . $divisiPairOnnxVer) : 'null'; ?>,
+            pairMetaUrl: <?php echo $divisiPairMetaVer > 0 ? json_encode('../models/divisi-pair-cnn.onnx.json?v=' . $divisiPairMetaVer) : 'null'; ?>,
+            barlineModelUrl: <?php echo $divisiBarlineOnnxVer > 0 ? json_encode('../models/divisi-barline-cnn.onnx?v=' . $divisiBarlineOnnxVer) : 'null'; ?>,
+            barlineMetaUrl: <?php echo $divisiBarlineMetaVer > 0 ? json_encode('../models/divisi-barline-cnn.onnx.json?v=' . $divisiBarlineMetaVer) : 'null'; ?>,
+            mmrModelUrl: <?php echo $divisiMmrOnnxVer > 0 ? json_encode('../models/divisi-mmr-presence-cnn.onnx?v=' . $divisiMmrOnnxVer) : 'null'; ?>,
+            wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>
+        };
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=5"></script>
-    <script src="synpdf-edit-mode.js?v=114"></script>
-    <script src="multimeasure-rest-detect.js?v=3"></script>
+    <script src="synpdf-edit-mode.js?v=115"></script>
+    <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
+    <script src="multimeasure-rest-detect.js?v=4"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=3" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
-    <script src="exception-review.js?v=7" defer></script>
+    <script src="exception-review.js?v=8" defer></script>
     <script src="../models/ml-barline-model.js?v=26"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <?php if ($pianoBarlineCnnBrowserJsVer > 0) { ?>
@@ -937,7 +954,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                         max="30"></input></label>
                 <label class="mexp" id="lu"><span>page number:</span> <input type="number" step="1" min="1"
                         id="pagenum"></input></label>
-                <label class="mexp" id="l6"><span>detection width:</span> <input type="number" step="10" min="500" max="3000"
+                <label class="mexp" id="l6"><span>detection width:</span> <input type="number" step="10" min="500" max="4000"
                         id="fixwd"></label>
                 <label class="mexp" id="lj"><span>no menu:</span> <input id="no_menu" type="checkbox"></label>
                 <label class="mexp" id="implbl"><span>import:</span> <input id="impbox" type="checkbox"></label>
@@ -1169,7 +1186,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <span class="toolbar-divider" aria-hidden="true"></span>
                 <label for="pdf-width-value">Detection width</label>
                 <button type="button" id="pdf-width-decrease" aria-label="Decrease detection width" data-tooltip="Decrease detection width by 20 px">−</button>
-                <input type="number" id="pdf-width-value" aria-label="Detection width in pixels" min="500" max="3000" step="20" value="2000">
+                <input type="number" id="pdf-width-value" aria-label="Detection width in pixels" min="500" max="4000" step="20" value="2000">
                 <span>px</span>
                 <button type="button" id="pdf-width-increase" aria-label="Increase detection width" data-tooltip="Increase detection width by 20 px">+</button>
                 <span class="toolbar-divider" aria-hidden="true"></span>

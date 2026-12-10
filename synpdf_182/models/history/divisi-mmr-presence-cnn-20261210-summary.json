@@ -1,0 +1,24 @@
+{
+  "params": 84597,
+  "onnx_bytes": 344504,
+  "best_epoch": 9,
+  "val_orch": {
+    "th": 0.45,
+    "total": 1231,
+    "pos": 88,
+    "fp": 7,
+    "fn": 7,
+    "f1": 0.9204545454545455,
+    "auc": 0.997544341048278
+  },
+  "test_orch": {
+    "th": 0.45,
+    "total": 631,
+    "pos": 10,
+    "fp": 0,
+    "fn": 0,
+    "f1": 1.0,
+    "auc": 1.0
+  },
+  "inbetween_recall": 1.0
+}

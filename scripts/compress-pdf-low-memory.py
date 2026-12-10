@@ -63,7 +63,20 @@ def render_gray_pixmap(page, matrix, page_number):
     return pixmap
 
 
-def compress(source, destination, width=2000, max_pages=500, max_height=16000):
+def effective_page_width(page, max_width):
+    """Return min(max_width, native_raster_width) without upscaling raster scans."""
+    max_raster = 0
+    rotated = (getattr(page, 'rotation', 0) % 180) == 90
+    for image in page.get_images(full=True):
+        native_w = image[3] if rotated else image[2]
+        if isinstance(native_w, (int, float)) and native_w > max_raster:
+            max_raster = int(round(native_w))
+    if max_raster >= 500:
+        return min(max_width, max_raster)
+    return max_width
+
+
+def compress(source, destination, width=4000, max_pages=500, max_height=16000):
     import fitz
     from PIL import Image
 
@@ -95,19 +108,20 @@ def compress(source, destination, width=2000, max_pages=500, max_height=16000):
                 bounds = page.rect
                 if not bounds.width > 0 or not bounds.height > 0:
                     raise ValueError(f'Page {number + 1} has invalid dimensions.')
-                target_height = math.ceil(width * bounds.height / bounds.width)
+                page_width = effective_page_width(page, width)
+                target_height = math.ceil(page_width * bounds.height / bounds.width)
                 if target_height > max_height:
                     raise ValueError(f'Page {number + 1} is too tall; split or crop it before uploading.')
                 # MuPDF streams and subsamples large monochrome/grayscale/JPEG
                 # scans while rendering to target width, while RLIMIT_AS bounds
                 # peak memory. Check render errors so non-streaming codecs such
                 # as JPXDecode cannot fail into a blank page.
-                scale = width / bounds.width
+                scale = page_width / bounds.width
                 pixmap = render_gray_pixmap(page, fitz.Matrix(scale, scale), number + 1)
                 gray = Image.frombytes('L', [pixmap.width, pixmap.height], pixmap.samples)
                 del pixmap
-                if gray.width != width:
-                    resized = gray.resize((width, target_height), Image.Resampling.LANCZOS)
+                if gray.width != page_width:
+                    resized = gray.resize((page_width, target_height), Image.Resampling.LANCZOS)
                     gray.close()
                     gray = resized
                 height = gray.height
@@ -136,14 +150,14 @@ def compress(source, destination, width=2000, max_pages=500, max_height=16000):
                         raise ValueError('Invalid TIFF strip geometry.')
                     xref = output.get_new_xref()
                     output.update_object(xref, f'''<< /Type /XObject /Subtype /Image
-/Width {width} /Height {rows} /BitsPerComponent 1 /ColorSpace /DeviceGray
-/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {width}
+/Width {page_width} /Height {rows} /BitsPerComponent 1 /ColorSpace /DeviceGray
+/Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns {page_width}
 /Rows {rows} /BlackIs1 {black_is_one} >> >>''')
                     output.update_stream(xref, tiff[offset:offset + length], compress=False)
                     # update_stream treats the bytes as uncompressed and clears
                     # old filters. Restore the already-encoded fax stream's tags.
                     output.xref_set_key(xref, 'Filter', '/CCITTFaxDecode')
-                    output.xref_set_key(xref, 'DecodeParms', f'<< /K -1 /Columns {width} /Rows {rows} /BlackIs1 {black_is_one} >>')
+                    output.xref_set_key(xref, 'DecodeParms', f'<< /K -1 /Columns {page_width} /Rows {rows} /BlackIs1 {black_is_one} >>')
                     rect = fitz.Rect(0, top / height * bounds.height, bounds.width, (top + rows) / height * bounds.height)
                     target.insert_image(rect, xref=xref, keep_proportion=False)
                 del page, target, tiff
@@ -185,7 +199,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('source', type=Path)
     parser.add_argument('destination', type=Path)
-    parser.add_argument('--width', type=int, default=2000, choices=range(500, 3001), metavar='500..3000')
+    parser.add_argument('--width', type=int, default=4000, choices=range(500, 4001), metavar='500..4000')
     # The hosting runtime reserves about 312 MiB before rendering. Leave room
     # for ordinary scans and transparency masks within the existing 512 MiB cap.
     parser.add_argument('--memory-mb', type=int, default=512)

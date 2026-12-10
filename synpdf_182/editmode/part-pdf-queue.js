@@ -16,7 +16,7 @@
     const status = document.getElementById('pdf-queue-status'), list = document.getElementById('pdf-queue-items');
     const activePanel = document.getElementById('pdf-queue-active');
     const draftStatus = document.getElementById('pdf-queue-draft-status');
-    let csrf = '', canUpload = false, backgroundBarlines = false, active = null, activeUrl = '', editorBusy = false, lastDraft = '', saving = null, editorSession = '', sequence = 0;
+    let csrf = '', canUpload = false, active = null, activeUrl = '', editorBusy = false, lastDraft = '', saving = null, editorSession = '', sequence = 0;
     let uploadTask = Promise.resolve(), uploadWork = 0, busy = false, refreshing = false, publishing = false;
     const notify = text => { status.textContent = text; };
     const bytes = number => `${(number / 1024 / 1024).toFixed(2)} MB`;
@@ -420,7 +420,6 @@
         refreshing = true;
         try {
             const result = await api('list'); csrf = result.csrf; canUpload = result.can_upload;
-            backgroundBarlines = result.background_barlines === true;
             document.getElementById('pdf-queue-upload-controls').hidden = !canUpload;
             list.replaceChildren();
             for (const item of result.items) {
@@ -520,16 +519,6 @@
             if (window.pdfDoc$$module$synpdf?.numPages && !active && !confirm('Open this queued PDF? Save any changes to your current PDF first.')) return;
             const result = await api('get', null, item.id);
             if (result.item.status !== 'ready') throw new Error('This PDF is not ready for editing.');
-            if (backgroundBarlines && !result.item.skip_barline_detection &&
-                (!result.draft || window.SynpdfAutoBarlines?.needsPreparation(result.draft))) {
-                const prepared = await api('prepare', { revision: result.item.draft_revision || 0 }, item.id);
-                if (prepared.item.status !== 'ready') {
-                    notify('Scanning barlines in the background. You can leave this page and open Edit barlines when it is ready.');
-                    refresh();
-                    return;
-                }
-                result.item = prepared.item;
-            }
             active = result.item; editorSession = crypto.randomUUID(); sequence = 0; activeUrl = String(endpoint('file', item.id)); lastDraft = '';
             const details = result.draft?.details || active;
             pieceSelect.value = String(details.piece_id); partSelect.value = String(details.instrument_id);
@@ -545,9 +534,11 @@
             window.deMetriek$$module$synpdf = result.draft?.metrics || [window.opt$$module$synpdf.pagewd];
             window.times_arr$$module$synpdf = undefined; window.adv_settings$$module$synpdf = {};
             window.opt$$module$synpdf.onestf = 0; window.annots$$module$synpdf = [];
+            window.opt$$module$synpdf.manualPageWidth = false;
             if (active.scan_settings) {
                 Object.assign(window.opt$$module$synpdf, active.scan_settings);
                 window.opt$$module$synpdf.fixwd = active.scan_settings.width;
+                window.opt$$module$synpdf.manualPageWidth = true;
             }
             window.SynpdfAutoBarlines?.setQueueDraft(result.draft);
             window.msc_check_preload$$module$synpdf();
@@ -560,22 +551,6 @@
             notify('');
         } finally { setEditorBusy(false); }
     }
-    window.SynpdfPdfQueue = {
-        get canBackgroundScan() { return backgroundBarlines && !!active && !active.skip_barline_detection; },
-        async rerunBarlines() {
-            if (!active || editorBusy) return;
-            setEditorBusy(true);
-            try {
-                await saveDraft();
-                const options = window.opt$$module$synpdf;
-                const settings = { width: Number(options.fixwd) || 2000 };
-                for (const key of ['drmpl','drmpl2','eerst','skipn','seln','sysprf','zwgrens','voorna','mtdrmpl','dx']) settings[key] = Number(options[key]) || 0;
-                await api('prepare', { revision: active.draft_revision || 0, force: 1, settings: JSON.stringify(settings) }, active.id);
-                clearActive();
-                notify('Scanning barlines in the background. You can leave this page and open Edit barlines when it is ready.');
-            } finally { setEditorBusy(false); refresh(); }
-        }
-    };
     document.addEventListener('submit', async event => {
         if (event.target !== form) return;
         event.preventDefault(); event.stopImmediatePropagation();

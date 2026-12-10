@@ -157,6 +157,40 @@
         var patch = new Float32Array(patchWidth * patchHeight);
         var xOff = Math.floor((patchWidth - scaledW) / 2);
         var yOff = Math.floor((patchHeight - scaledH) / 2);
+        if (scale < 0.5) {
+            // High-res (>=3000px) downsampling: check the full source cell so thin
+            // 2-3px barlines and staff lines cannot fall between nearest-neighbor samples.
+            var cellX0 = new Int32Array(scaledW);
+            var cellX1 = new Int32Array(scaledW);
+            for (var cxi = 0; cxi < scaledW; cxi++) {
+                var sxStart = x0 + Math.min(srcW - 1, Math.floor(cxi / scale));
+                var sxEnd = x0 + Math.min(srcW, Math.max(Math.floor(cxi / scale) + 1, Math.floor((cxi + 1) / scale)));
+                cellX0[cxi] = clamp(sxStart, 0, width - 1);
+                cellX1[cxi] = clamp(sxEnd, cellX0[cxi] + 1, width);
+            }
+            for (var pyArea = 0; pyArea < scaledH; pyArea++) {
+                var syStart = clamp(y0 + Math.min(srcH - 1, Math.floor(pyArea / scale)), 0, height - 1);
+                var syEnd = clamp(y0 + Math.min(srcH, Math.max(Math.floor(pyArea / scale) + 1, Math.floor((pyArea + 1) / scale))), syStart + 1, height);
+                var dstRowArea = (pyArea + yOff) * patchWidth + xOff;
+                for (var pxArea = 0; pxArea < scaledW; pxArea++) {
+                    var cx0 = cellX0[pxArea], cx1 = cellX1[pxArea];
+                    var darkFound = false;
+                    for (var sy = syStart; sy < syEnd && !darkFound; sy++) {
+                        var rOff = sy * stride;
+                        for (var sx = cx0; sx < cx1; sx++) {
+                            var aIdx = rOff + sx * 4;
+                            if (aIdx >= 0 && aIdx + 2 < pixelLen && (pixelData[aIdx] + pixelData[aIdx + 1] + pixelData[aIdx + 2] < 384)) {
+                                darkFound = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (darkFound) patch[dstRowArea + pxArea] = 1;
+                }
+            }
+            return patch;
+        }
+
         var srcXs = new Int32Array(scaledW);
         for (var pxInit = 0; pxInit < scaledW; pxInit++) {
             var sx = x0 + Math.min(srcW - 1, Math.floor(pxInit / scale));

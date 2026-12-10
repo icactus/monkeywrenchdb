@@ -22,7 +22,7 @@ function harness({ fail = false, hold = false, holdDraft = false, holdOpen = fal
         active: {id: 'queued-part', status: 'ready', pages: 2, draft_revision: 0}, activeUrl: 'queue-file', editorBusy: false, publishing: false,
         saving: null, lastDraft: '', editorSession: 'session', sequence: 0, activePanel: {hidden: false}, draftStatus: {textContent: ''},
         document: {getElementById: id => nodes[id], addEventListener: (type, fn) => {listeners[type] = fn;}, dispatchEvent: event => {events.push(event);}},
-        backgroundBarlines: false, crypto: {randomUUID: () => 'new-session'}, endpoint: (_action, id) => `file-${id}`, label: (_select, value) => value,
+        crypto: {randomUUID: () => 'new-session'}, endpoint: (_action, id) => `file-${id}`, label: (_select, value) => value,
         CustomEvent: class {constructor(type, options) {this.type = type; this.detail = options.detail;}},
         api: async (action, data, id) => {
             calls.push({action, data, id});

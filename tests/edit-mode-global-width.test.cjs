@@ -77,3 +77,28 @@ test('typing a detection width in the menu preserves reviewed metrics and uses t
     assert.deepEqual(plain(c.deMetriek$$module$synpdf[1].bxs), [[60, 480, 1140]]);
     assert.deepEqual(renders, [1]);
 });
+
+test('auto detection width uses min(4000, native raster width) without upscaling', async () => {
+    const start = source.indexOf('async function resolvePdfAutoWidth$$module$synpdf(');
+    const fnCode = source.slice(start, source.indexOf('\n}', start) + 2);
+    const ops = { paintImageXObject: 85, paintJpegXObject: 82, paintInlineImageXObject: 86, paintImageMaskXObject: 83 };
+    const ctx = vm.createContext({ pdfjsLib: { OPS: ops } });
+    vm.runInContext(fnCode, ctx);
+
+    const makePdf = (w, h, rotate = 0, isVector = false) => ({
+        numPages: 1,
+        getPage: async () => ({
+            rotate,
+            getOperatorList: async () => isVector
+                ? { fnArray: [], argsArray: [] }
+                : { fnArray: [ops.paintImageXObject], argsArray: [['img_1', w, h]] }
+        })
+    });
+    assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf(makePdf(2000, 2600), 4000), 2000);
+    assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf(makePdf(4000, 5200), 4000), 4000);
+    assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf(makePdf(6000, 7800), 4000), 4000);
+    assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf(makePdf(5200, 3200, 90), 4000), 3200);
+    assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf(makePdf(0, 0, 0, true), 4000), 4000);
+    assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf({ src: 'blob:x', naturalWidth: 1800 }, 4000), 1800);
+    assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf({ src: 'blob:x', naturalWidth: 5000 }, 4000), 4000);
+});

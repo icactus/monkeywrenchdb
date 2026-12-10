@@ -164,11 +164,7 @@
         get preparation() { return preparation; },
         get prepared() { return preparation === 'complete' || preparation === 'excluded'; }
     };
-    rerun?.addEventListener('click', () => {
-        if (window.SynpdfPdfQueue?.canBackgroundScan) {
-            window.SynpdfPdfQueue.rerunBarlines().catch(error => report('Could not start background scanning: ' + error.message));
-        } else opened({ rerun: true });
-    });
+    rerun?.addEventListener('click', () => opened({ rerun: true }));
     document.addEventListener('synpdf:part-submitted', () => report(''));
 
     const editingKeys = new Set(['q', 'w', 'e', 'r', 'y', 's', 'd', 'o', 'j', 'v', 'PageDown', 'PageUp', '+', '=', '-', '_', '.', '/']);

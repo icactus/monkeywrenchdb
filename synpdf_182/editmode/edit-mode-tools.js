@@ -1264,6 +1264,11 @@ async function prepareBarlineDetectionModel() {
                     SynpdfMultimeasureRestDetect.isAvailable && SynpdfMultimeasureRestDetect.isAvailable()) {
                     tasks.push(SynpdfMultimeasureRestDetect.loadAsync().catch(function () {}));
                 }
+                if (typeof SynpdfDivisiCnn !== 'undefined' &&
+                    typeof SynpdfDivisiCnn.loadAsync === 'function' &&
+                    SynpdfDivisiCnn.isAvailable && SynpdfDivisiCnn.isAvailable()) {
+                    tasks.push(SynpdfDivisiCnn.loadAsync().catch(function () {}));
+                }
                 return Promise.all(tasks);
             }).then(function () {
                 barlineModelPrepared = true;
@@ -1707,7 +1712,10 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     var leftAbs = bars.length > 0 ? Math.abs(bars[0]) : Math.abs(system?.xs?.x1 || 0);
     var rightAbs = bars.length > 1 ? Math.abs(bars[bars.length - 1]) : Math.abs(system?.xs?.x2 || 0);
     var internal = bars.length > 2 ? bars.slice(1, -1).map(Math.abs) : [];
-    var spatium = typeof getSystemEstimatedSpatium === 'function' ? getSystemEstimatedSpatium(system) : 0;
+    var spatiumSource = (system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length >= 2)
+        ? system.autoDivisi.staves[0]
+        : system;
+    var spatium = typeof getSystemEstimatedSpatium === 'function' ? getSystemEstimatedSpatium(spatiumSource) : 0;
     if (!Number.isFinite(spatium) || spatium <= 0) {
         var lines = system?.csl?.length >= 5 ? system.csl : (system?.cs || []);
         spatium = lines.length >= 2 ? Math.abs(lines[lines.length - 1] - lines[0]) / Math.max(1, lines.length - 1) : 7;
@@ -1801,16 +1809,22 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     });
     nmsConflicts.sort(function (a, b) { return a.x - b.x; });
 
-    return {
+    var isDivisiCnn2 = !!(options.divisiCnn || (system && system.autoDivisi && system.autoDivisi.cnn === true && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === 2));
+    var sigOut = {
         t: round4(threshold),
         sp: Math.round(spatium * 100) / 100,
         gap: options.gapRecovered ? 1 : 0,
         trim: options.trimmedEnd ? 1 : 0,
-        divisi: system && (system.autoDivisi || system.trainingDivisi) ? 1 : 0,
+        divisi: (!isDivisiCnn2 && system && (system.autoDivisi || system.trainingDivisi)) ? 1 : 0,
         acc: accepted,
         rej: rejected,
         nms: nmsConflicts
     };
+    if (isDivisiCnn2) {
+        sigOut.divisiCnn = 1;
+        if (Number.isFinite(options.pairProb)) sigOut.pairProb = round4(options.pairProb);
+    }
+    return sigOut;
 }
 
 function getSystemBoundaryXs(system, existingBarlines) {
@@ -5280,6 +5294,111 @@ function buildDivisiDetectionJobs(systems, barlines, image, overrides) {
     return jobs;
 }
 
+async function buildDivisiDetectionJobsAsync(systems, barlines, image, overrides, divisiCnnOptions) {
+    divisiCnnOptions = divisiCnnOptions || {};
+    var divisiMod = typeof SynpdfDivisiCnn !== 'undefined' ? SynpdfDivisiCnn : null;
+    var hasCustomCnn = typeof divisiCnnOptions.pairPredictFn === 'function' && typeof divisiCnnOptions.barlinePredictFn === 'function';
+    var canUseCnn = !!(divisiMod && (hasCustomCnn || (divisiMod.isPairAvailable && divisiMod.isPairAvailable())));
+    if (!canUseCnn || !image || !image.pixelData || !Array.isArray(systems) || systems.length < 2) {
+        return buildDivisiDetectionJobs(systems, barlines, image, overrides);
+    }
+
+    var items = systems.map(function (system, index) {
+        return { system: normalizeDivisiStaff(system, image), bxs: barlines[index] };
+    }).sort(function (a, b) {
+        return getSystemSortTop(a.system) - getSystemSortTop(b.system);
+    });
+
+    var gw = image.width;
+    var gh = image.height || Math.floor(image.pixelData.length / image.stride);
+    var gray = (image.analysis && image.analysis.gray instanceof Uint8Array) ? image.analysis.gray : null;
+    if (!gray) {
+        if (typeof SynpdfMultimeasureRestDetect !== 'undefined' && typeof SynpdfMultimeasureRestDetect.rgbaToGray === 'function') {
+            gray = SynpdfMultimeasureRestDetect.rgbaToGray(image.pixelData, gw, gh);
+        } else {
+            gray = new Uint8Array(gw * gh);
+            for (var gi = 0, gp = 0; gi < gray.length; gi++, gp += 4) {
+                gray[gi] = (77 * image.pixelData[gp] + 150 * image.pixelData[gp + 1] + 29 * image.pixelData[gp + 2] + 128) >> 8;
+            }
+        }
+    }
+
+    var staffSystems = items.map(function (it) { return it.system; });
+    var suppressedFn = function (sys) { return divisiGroupingSuppressed(sys, overrides, gw); };
+    var chosenPairs = null;
+    try {
+        chosenPairs = await divisiMod.selectDivisiPairsCnnAsync(gray, gw, gh, staffSystems, suppressedFn, divisiCnnOptions);
+    } catch (err) {
+        console.warn('[DivisiCnn] Pairing failed, falling back to legacy divisi:', err);
+        chosenPairs = null;
+    }
+    if (!Array.isArray(chosenPairs)) {
+        return buildDivisiDetectionJobs(systems, barlines, image, overrides);
+    }
+
+    var pairByStart = {};
+    var pairedSet = {};
+    for (var cp = 0; cp < chosenPairs.length; cp++) {
+        var pi = chosenPairs[cp];
+        pairByStart[pi.idx] = pi;
+        pairedSet[pi.idx] = true;
+        pairedSet[pi.idx + 1] = true;
+    }
+
+    var jobs = [];
+    for (var i = 0; i < items.length;) {
+        if (pairByStart[i]) {
+            var pairInfo = pairByStart[i];
+            var pairGroup = [items[i], items[i + 1]];
+            var merged = buildMergedSystemFromSelection(pairGroup);
+            var staves = pairGroup.map(function (it) { return cloneSystemForGeometrySeed(it.system); });
+            var barRes = pairInfo.cachedBarResult;
+            if (!barRes && merged) {
+                try {
+                    barRes = await divisiMod.detectDivisiBarlinesCnnAsync(gray, gw, gh, staves[0], staves[1], divisiCnnOptions);
+                } catch (_bErr) {
+                    barRes = null;
+                }
+            }
+            if (merged && barRes && Array.isArray(barRes.barlines) && barRes.barlines.length >= 2) {
+                merged.system.autoDivisi = {
+                    width: image.width,
+                    staves: staves,
+                    bridgeXs: pairInfo.bridges || [],
+                    cnn: true,
+                    pairProb: Math.round(pairInfo.effP * 10000) / 10000
+                };
+                jobs.push({
+                    system: merged.system,
+                    bxs: [merged.system.xs.x1, merged.system.xs.x2],
+                    divisiCnn: true,
+                    divisiResult: barRes,
+                    pairProb: pairInfo.effP
+                });
+            } else {
+                // Fallback to legacy divisi on this pair if Stage-2 CNN errored
+                var legSub = buildDivisiDetectionJobs(pairGroup.map(function (g) { return g.system; }), pairGroup.map(function (g) { return g.bxs; }), image, overrides);
+                jobs.push.apply(jobs, legSub);
+            }
+            i += 2;
+        } else {
+            // Contiguous unpaired run: if >= 3 staves, run legacy fallback in case of 3-staff divisi; else single staves
+            var runStart = i;
+            while (i < items.length && !pairedSet[i]) i++;
+            var runLen = i - runStart;
+            if (runLen >= 3) {
+                var subItems = items.slice(runStart, i);
+                var subJobs = buildDivisiDetectionJobs(subItems.map(function (g) { return g.system; }), subItems.map(function (g) { return g.bxs; }), image, overrides);
+                // Keep 3-staff legacy groups if any, otherwise emit isolated single staves
+                jobs.push.apply(jobs, subJobs);
+            } else {
+                for (var sIdx = runStart; sIdx < i; sIdx++) jobs.push(items[sIdx]);
+            }
+        }
+    }
+    return jobs;
+}
+
 function getDivisiSingleStaves(system, width) {
     var metadata = system && system.autoDivisi;
     if (!metadata || !Array.isArray(metadata.staves) || metadata.staves.length < 2 || !(metadata.width > 0)) return [];
@@ -6459,8 +6578,14 @@ $(document).ready(function () {
 
                     var modelUrl = resolveUrl(cfg.modelUrl);
                     var metaUrl = cfg.metadataUrl ? resolveUrl(cfg.metadataUrl) : null;
+                    var divisiCfg = typeof window !== 'undefined' ? window.DivisiCnnOnnxConfig : null;
+                    var divisiDetectUrl = findLoadedScriptUrl('divisi-cnn-detect.js');
                     var mmrPresUrl = (mmrCfg && mmrCfg.enabled && mmrCfg.presenceModelUrl) ? resolveUrl(mmrCfg.presenceModelUrl) : null;
                     var mmrDigUrl = (mmrCfg && mmrCfg.enabled && mmrCfg.modelUrl) ? resolveUrl(mmrCfg.modelUrl) : null;
+                    var divPairUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.pairModelUrl) ? resolveUrl(divisiCfg.pairModelUrl) : null;
+                    var divBarUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.barlineModelUrl) ? resolveUrl(divisiCfg.barlineModelUrl) : null;
+                    var divBarMetaUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.barlineMetaUrl) ? resolveUrl(divisiCfg.barlineMetaUrl) : null;
+                    var divMmrUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.mmrModelUrl) ? resolveUrl(divisiCfg.mmrModelUrl) : null;
 
                     var resps = await Promise.all([
                         fetch(synpdfUrl),
@@ -6469,7 +6594,11 @@ $(document).ready(function () {
                         metaUrl ? fetch(metaUrl, { cache: 'no-store' }) : Promise.resolve(null),
                         fetch(wasmRootUrl + 'ort-wasm-simd-threaded.wasm').catch(function () { return null; }),
                         mmrPresUrl ? fetch(mmrPresUrl).catch(function () { return null; }) : Promise.resolve(null),
-                        mmrDigUrl ? fetch(mmrDigUrl).catch(function () { return null; }) : Promise.resolve(null)
+                        mmrDigUrl ? fetch(mmrDigUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        divPairUrl ? fetch(divPairUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        divBarUrl ? fetch(divBarUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        divBarMetaUrl ? fetch(divBarMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null),
+                        divMmrUrl ? fetch(divMmrUrl).catch(function () { return null; }) : Promise.resolve(null)
                     ]);
                     if (!resps[0].ok || !resps[1].ok || !resps[2].ok) {
                         throw new Error('Failed to fetch page worker assets');
@@ -6482,6 +6611,10 @@ $(document).ready(function () {
                     var wasmBytes = (resps[4] && resps[4].ok) ? await resps[4].arrayBuffer() : null;
                     var mmrPresBytes = (resps[5] && resps[5].ok) ? await resps[5].arrayBuffer() : null;
                     var mmrDigBytes = (resps[6] && resps[6].ok) ? await resps[6].arrayBuffer() : null;
+                    var divPairBytes = (resps[7] && resps[7].ok) ? await resps[7].arrayBuffer() : null;
+                    var divBarBytes = (resps[8] && resps[8].ok) ? await resps[8].arrayBuffer() : null;
+                    var divBarMeta = (resps[9] && resps[9].ok) ? await resps[9].json() : null;
+                    var divMmrBytes = (resps[10] && resps[10].ok) ? await resps[10].arrayBuffer() : null;
 
                     var hc = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
                     var workerCount = Math.max(1, Math.min(Math.ceil(hc / 2), 6));
@@ -6498,6 +6631,10 @@ $(document).ready(function () {
                         'self._barlineMeta = null;',
                         'self._mmrPresSession = null;',
                         'self._mmrDigSession = null;',
+                        'self._divPairSession = null;',
+                        'self._divBarSession = null;',
+                        'self._divBarMeta = null;',
+                        'self._divMmrSession = null;',
                         'self.onmessage = async function (event) {',
                         '  var msg = event.data;',
                         '  try {',
@@ -6505,6 +6642,7 @@ $(document).ready(function () {
                         '      importScripts(msg.ortUrl);',
                         '      importScripts(msg.runtimeUrl);',
                         '      importScripts(msg.barlineDetectUrl);',
+                        '      if (msg.divisiDetectUrl) importScripts(msg.divisiDetectUrl);',
                         '      if (msg.mmrDetectUrl) importScripts(msg.mmrDetectUrl);',
                         '      (0, eval)(msg.editorDefs);',
                         '      if (self.ort && self.ort.env && self.ort.env.wasm) {',
@@ -6523,6 +6661,22 @@ $(document).ready(function () {
                         '      }',
                         '      if (msg.mmrDigBuffer) {',
                         '        self._mmrDigSession = await self.ort.InferenceSession.create(new Uint8Array(msg.mmrDigBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '      }',
+                        '      self._divBarMeta = msg.divBarMeta || null;',
+                        '      if (msg.divPairBuffer) {',
+                        '        self._divPairSession = await self.ort.InferenceSession.create(new Uint8Array(msg.divPairBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '      }',
+                        '      if (msg.divBarBuffer) {',
+                        '        self._divBarSession = await self.ort.InferenceSession.create(new Uint8Array(msg.divBarBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '      }',
+                        '      if (msg.divMmrBuffer) {',
+                        '        self._divMmrSession = await self.ort.InferenceSession.create(new Uint8Array(msg.divMmrBuffer), {',
                         '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
                         '        });',
                         '      }',
@@ -6586,7 +6740,25 @@ $(document).ready(function () {
                         '      }',
                         '      var systemsForDetection = JSON.parse(JSON.stringify(pageData.cxs));',
                         '      systemsForDetection.forEach(function (sys, idx) { applyExistingBoundaryXs(sys, pageData.bxs && pageData.bxs[idx]); });',
-                        '      var detectionJobs = buildDivisiDetectionJobs(systemsForDetection, pageData.bxs, pageImageData, pageData.divisiSingles);',
+                        '      var divCnnOpts = {};',
+                        '      if (self._divPairSession && self._divBarSession) {',
+                        '        divCnnOpts.pairPredictFn = async function (flatArr, count) {',
+                        '          var ps = self._divPairSession, pf = {};',
+                        '          pf[ps.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 96, 64, 1]);',
+                        '          var po = await ps.run(pf, [ps.outputNames[0]]);',
+                        '          return po[ps.outputNames[0]].data;',
+                        '        };',
+                        '        divCnnOpts.barlinePredictFn = async function (flatArr, count) {',
+                        '          var bs = self._divBarSession, bf = {};',
+                        '          bf[bs.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 96, 32, 1]);',
+                        '          var bo = await bs.run(bf, [bs.outputNames[0]]);',
+                        '          return bo[bs.outputNames[0]].data;',
+                        '        };',
+                        '        if (self._divBarMeta && self._divBarMeta.crop_config && typeof self._divBarMeta.crop_config.threshold === "number") {',
+                        '          divCnnOpts.threshold = self._divBarMeta.crop_config.threshold;',
+                        '        }',
+                        '      }',
+                        '      var detectionJobs = await buildDivisiDetectionJobsAsync(systemsForDetection, pageData.bxs, pageImageData, pageData.divisiSingles, divCnnOpts);',
                         '      systemsForDetection = detectionJobs.map(function (job) { return job.system; });',
                         '      var cnnThreshold = msg.cnnThreshold != null ? msg.cnnThreshold : 0.534;',
                         '      var systemDiagnostics = new Array(systemsForDetection.length);',
@@ -6596,7 +6768,10 @@ $(document).ready(function () {
                         '      for (var i = 0; i < systemsForDetection.length; i++) {',
                         '        systemDiagnostics[i] = [];',
                         '        systemPerf[i] = {};',
-                        '        if (detectionJobs[i].legacyBarlines) {',
+                        '        if (detectionJobs[i].divisiCnn && detectionJobs[i].divisiResult) {',
+                        '          v2Barlines[i] = detectionJobs[i].divisiResult.barlines;',
+                        '          systemDiagnostics[i] = detectionJobs[i].divisiResult.diagnostics || [];',
+                        '        } else if (detectionJobs[i].legacyBarlines) {',
                         '          v2Barlines[i] = detectionJobs[i].legacyBarlines;',
                         '        } else {',
                         '          cnnIndices.push(i);',
@@ -6612,7 +6787,7 @@ $(document).ready(function () {
                         '      var trimmedEnds = new Array(v2Barlines.length).fill(false);',
                         '      pageData.bxs = v2Barlines.map(function (detectedBarlines, idx) {',
                         '        delete pageData.cxs[idx].restSplitXs;',
-                        '        var imgForEnd = !detectionJobs[idx].legacyBarlines ? pageImageData : undefined;',
+                        '        var imgForEnd = (!detectionJobs[idx].legacyBarlines || detectionJobs[idx].divisiCnn) ? pageImageData : undefined;',
                         '        var existing = detectionJobs[idx].bxs;',
                         '        var rightBefore = Array.isArray(existing) && existing.length > 0 ? Math.abs(existing[existing.length - 1]) : Math.abs((pageData.cxs[idx] && pageData.cxs[idx].xs && pageData.cxs[idx].xs.x2) || 0);',
                         '        var normalized = normalizeDetectedSystemBarlines(pageData.cxs[idx], detectedBarlines, existing, imgForEnd);',
@@ -6623,8 +6798,12 @@ $(document).ready(function () {
                         '      if (typeof buildSystemReviewSignals === "function") {',
                         '        var sameQuarterCount = Array.isArray(pageData.quarterSources) && pageData.quarterSources.length === pageData.cxs.length;',
                         '        pageData.reviewSignals = pageData.cxs.map(function (sys, idx) {',
+                        '          var isDiv2 = !!detectionJobs[idx].divisiCnn;',
                         '          return buildSystemReviewSignals(sys, pageData.bxs[idx], systemDiagnostics[idx], {',
-                        '            threshold: cnnThreshold, gapRecovered: sameQuarterCount && pageData.quarterSources[idx] === "gap_scan", trimmedEnd: trimmedEnds[idx]',
+                        '            threshold: isDiv2 && detectionJobs[idx].divisiResult ? detectionJobs[idx].divisiResult.threshold : cnnThreshold,',
+                        '            divisiCnn: isDiv2,',
+                        '            pairProb: isDiv2 ? detectionJobs[idx].pairProb : undefined,',
+                        '            gapRecovered: sameQuarterCount && pageData.quarterSources[idx] === "gap_scan", trimmedEnd: trimmedEnds[idx]',
                         '          });',
                         '        });',
                         '      }',
@@ -6656,6 +6835,18 @@ $(document).ready(function () {
                         '            var pf = {}; pf[ps.inputNames[0]] = new self.ort.Tensor("float32", cArr, [crops.length, 64, 96, 1]);',
                         '            var po = await ps.run(pf, [ps.outputNames[0]]);',
                         '            return po[ps.outputNames[0]].data;',
+                        '          };',
+                        '        }',
+                        '        if (self._divMmrSession) {',
+                        '          mmrOpts.divisiPresencePredictFn = async function (crops) {',
+                        '            if (!crops.length) return new Float32Array(0);',
+                        '            var sz2 = 96 * 96;',
+                        '            var dArr = new Float32Array(crops.length * sz2);',
+                        '            for (var ci3 = 0; ci3 < crops.length; ci3++) dArr.set(crops[ci3], ci3 * sz2);',
+                        '            var ds = self._divMmrSession;',
+                        '            var df = {}; df[ds.inputNames[0]] = new self.ort.Tensor("float32", dArr, [crops.length, 96, 96, 1]);',
+                        '            var doMap = await ds.run(df, [ds.outputNames[0]]);',
+                        '            return doMap[ds.outputNames[0]].data;',
                         '          };',
                         '        }',
                         '        try {',
@@ -6739,6 +6930,12 @@ $(document).ready(function () {
                             if (mpBuf) transfers.push(mpBuf);
                             var mdBuf = mmrDigBytes ? (isLast ? mmrDigBytes : mmrDigBytes.slice(0)) : null;
                             if (mdBuf) transfers.push(mdBuf);
+                            var dpBuf = divPairBytes ? (isLast ? divPairBytes : divPairBytes.slice(0)) : null;
+                            if (dpBuf) transfers.push(dpBuf);
+                            var dbBuf = divBarBytes ? (isLast ? divBarBytes : divBarBytes.slice(0)) : null;
+                            if (dbBuf) transfers.push(dbBuf);
+                            var dmBuf = divMmrBytes ? (isLast ? divMmrBytes : divMmrBytes.slice(0)) : null;
+                            if (dmBuf) transfers.push(dmBuf);
 
                             worker.postMessage({
                                 type: 'init',
@@ -6746,13 +6943,18 @@ $(document).ready(function () {
                                 wasmRoot: wasmRootUrl,
                                 runtimeUrl: runtimeUrl,
                                 barlineDetectUrl: barlineDetectUrl,
+                                divisiDetectUrl: divisiDetectUrl,
                                 mmrDetectUrl: mmrDetectUrl,
                                 editorDefs: editorDefs,
                                 barlineMeta: barlineMeta,
                                 barlineModelBuffer: bBuf,
                                 wasmBuffer: wBuf,
                                 mmrPresBuffer: mpBuf,
-                                mmrDigBuffer: mdBuf
+                                mmrDigBuffer: mdBuf,
+                                divPairBuffer: dpBuf,
+                                divBarBuffer: dbBuf,
+                                divBarMeta: divBarMeta,
+                                divMmrBuffer: dmBuf
                             }, transfers);
                         }));
                     }
@@ -6856,7 +7058,9 @@ $(document).ready(function () {
             applyExistingBoundaryXs(system, pageData.bxs && pageData.bxs[index]);
         });
         const detectionJobs = runMode === 'cnn_only'
-            ? buildDivisiDetectionJobs(systemsForDetection, pageData.bxs, pageImageData, pageData.divisiSingles)
+            ? (typeof buildDivisiDetectionJobsAsync === 'function'
+                ? await buildDivisiDetectionJobsAsync(systemsForDetection, pageData.bxs, pageImageData, pageData.divisiSingles)
+                : buildDivisiDetectionJobs(systemsForDetection, pageData.bxs, pageImageData, pageData.divisiSingles))
             : systemsForDetection.map(function (system, index) { return { system: system, bxs: pageData.bxs[index] }; });
         systemsForDetection = detectionJobs.map(function (job) { return job.system; });
         let prefitMs = 0;
@@ -6899,7 +7103,10 @@ $(document).ready(function () {
                 systemDiagnostics[index] = [];
                 systemPerf[index] = {};
                 systemRenderGeometry[index] = null;
-                if (detectionJobs[index].legacyBarlines) {
+                if (detectionJobs[index].divisiCnn && detectionJobs[index].divisiResult) {
+                    v2Barlines[index] = detectionJobs[index].divisiResult.barlines;
+                    systemDiagnostics[index] = detectionJobs[index].divisiResult.diagnostics || [];
+                } else if (detectionJobs[index].legacyBarlines) {
                     v2Barlines[index] = detectionJobs[index].legacyBarlines;
                 } else {
                     cnnIndices.push(index);
@@ -6960,7 +7167,7 @@ $(document).ready(function () {
             const trimmedEnds = new Array(v2Barlines.length).fill(false);
             pageData.bxs = v2Barlines.map(function (detectedBarlines, index) {
                 delete pageData.cxs[index].restSplitXs;
-                const imageForEnding = runMode === 'cnn_only' && !detectionJobs[index].legacyBarlines ? pageImageData : undefined;
+                const imageForEnding = runMode === 'cnn_only' && (!detectionJobs[index].legacyBarlines || detectionJobs[index].divisiCnn) ? pageImageData : undefined;
                 const existing = detectionJobs[index].bxs;
                 const rightBefore = Array.isArray(existing) && existing.length > 0
                     ? Math.abs(existing[existing.length - 1])
@@ -6974,8 +7181,11 @@ $(document).ready(function () {
                 if (typeof buildSystemReviewSignals === 'function') {
                     const sameQuarterCount = Array.isArray(pageData.quarterSources) && pageData.quarterSources.length === pageData.cxs.length;
                     pageData.reviewSignals = pageData.cxs.map(function (system, index) {
+                        const isDiv2 = !!detectionJobs[index].divisiCnn;
                         return buildSystemReviewSignals(system, pageData.bxs[index], systemDiagnostics[index], {
-                            threshold: detectionOpts.cnnThreshold,
+                            threshold: isDiv2 && detectionJobs[index].divisiResult ? detectionJobs[index].divisiResult.threshold : detectionOpts.cnnThreshold,
+                            divisiCnn: isDiv2,
+                            pairProb: isDiv2 ? detectionJobs[index].pairProb : undefined,
                             gapRecovered: sameQuarterCount && pageData.quarterSources[index] === 'gap_scan',
                             trimmedEnd: trimmedEnds[index]
                         });

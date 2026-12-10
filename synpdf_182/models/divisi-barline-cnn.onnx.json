@@ -1,0 +1,1 @@
+{"input_shape":[96,32,1],"bands":[36,24,36],"crop_config":{"x_left_sp":1.5,"x_right_sp":1.5,"threshold":0.577}}

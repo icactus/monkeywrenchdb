@@ -897,13 +897,14 @@
         return parts;
     }
 
-    function extractCandidateBlobs(gray, gw, gh, scanX0, x1, top, sp, blockXs, morphClose) {
-        var y0 = Math.max(0, Math.round(top - 4.2 * sp));
-        var y1 = Math.min(gh, Math.max(y0 + 5, Math.round(top - 0.08 * sp)));
+    function extractCandidateBlobs(gray, gw, gh, scanX0, x1, top, sp, blockXs, morphClose, customYRange) {
+        var isGapZone = !!(customYRange && customYRange.isGapZone);
+        var y0 = customYRange ? Math.max(0, Math.round(customYRange.y0)) : Math.max(0, Math.round(top - 4.2 * sp));
+        var y1 = customYRange ? Math.min(gh, Math.max(y0 + 5, Math.round(customYRange.y1))) : Math.min(gh, Math.max(y0 + 5, Math.round(top - 0.08 * sp)));
         var bh = y1 - y0;
         var bwW = x1 - scanX0;
         if (bh <= 4 || bwW <= 4) {
-            return { cands: [], splitPairs: [], nearTopInk: null, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp };
+            return { cands: [], splitPairs: [], nearTopInk: null, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp, isGapZone: isGapZone };
         }
 
         var bw = new Uint8Array(bh * bwW);
@@ -953,7 +954,7 @@
             if (c.h < 0.65 * sp || c.h > 2.6 * sp || c.w < 0.15 * sp || c.w > 2.6 * sp || c.area < 0.10 * sp * sp) {
                 continue;
             }
-            if (bh - (c.y + c.h) > 2.2 * sp) continue;
+            if (!isGapZone && bh - (c.y + c.h) > 2.2 * sp) continue;
             var midX = c.x + 0.5 * c.w;
             var midY = c.y + 0.5 * c.h;
             var insideBox = false;
@@ -992,7 +993,7 @@
             }
         }
 
-        return { cands: cands, splitPairs: splitPairs, nearTopInk: nearTopInk, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp };
+        return { cands: cands, splitPairs: splitPairs, nearTopInk: nearTopInk, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp, isGapZone: isGapZone };
     }
 
     function decodeSingleProb(pr) {
@@ -1112,12 +1113,17 @@
             var pSum = 0, dSum = 0;
             for (var idx = 0; idx < cl.length; idx++) {
                 pSum += cl[idx].top2[0][1] * cl[idx].p_digit;
-                dSum += bh - cl[idx].by_bot;
+                if (ctx.isGapZone) {
+                    var cy = cl[idx].y + 0.5 * cl[idx].h;
+                    dSum += Math.min(Math.abs(cy - 0.5 * bh), bh - cl[idx].by_bot);
+                } else {
+                    dSum += bh - cl[idx].by_bot;
+                }
             }
             var meanP = pSum / cl.length;
             var distPen = Math.abs(cx - preferredCx) / Math.max(1.0, bwW);
             var meanDist = (dSum / cl.length) / Math.max(1.0, sp);
-            return meanP - 0.35 * distPen - 0.15 * meanDist;
+            return meanP - 0.35 * distPen - (ctx.isGapZone ? 0.05 : 0.15) * meanDist;
         }
 
         var bestCl = clusters[0];
@@ -1214,6 +1220,188 @@
             }
         }
         bars.sort(function (a, b) { return Math.abs(a) - Math.abs(b); });
+    }
+
+    function fuseTwoZoneDivisiHyps(hypsA, hypsB, pPres) {
+        var hasA = hypsA && hypsA.length && hypsA[0][1] >= SUGGEST_PROB;
+        var hasB = hypsB && hypsB.length && hypsB[0][1] >= SUGGEST_PROB;
+        if (hasA && hasB) {
+            var cA = Math.round(hypsA[0][0]), pA = hypsA[0][1];
+            var cB = Math.round(hypsB[0][0]), pB = hypsB[0][1];
+            if (cA === cB) {
+                var boosted = 1.0 - (1.0 - pA) * (1.0 - pB);
+                var altAgree = (hypsA.length > 1 && hypsA[1][1] >= 0.10) ? [Math.round(hypsA[1][0]), Math.round(pPres * hypsA[1][1] * 10000) / 10000] : null;
+                return { count: cA, p: Math.round(pPres * boosted * 10000) / 10000, kind: 'cnn', alt: altAgree };
+            }
+            // Disagreement between above-upper and in-between gap: pick stronger, cap below auto-apply for review
+            if (pA >= pB) {
+                return { count: cA, p: Math.round(Math.min(0.80, pPres * pA) * 10000) / 10000, kind: 'cnn', alt: [cB, Math.round(pPres * pB * 10000) / 10000] };
+            }
+            return { count: cB, p: Math.round(Math.min(0.80, pPres * pB) * 10000) / 10000, kind: 'cnn', alt: [cA, Math.round(pPres * pA * 10000) / 10000] };
+        }
+        var chosen = hasB ? hypsB : (hasA ? hypsA : null);
+        if (chosen) {
+            var altOne = (chosen.length > 1 && chosen[1][1] >= 0.10)
+                ? [Math.round(chosen[1][0]), Math.round(pPres * chosen[1][1] * 10000) / 10000]
+                : null;
+            return {
+                count: Math.round(chosen[0][0]),
+                p: Math.round(pPres * chosen[0][1] * 10000) / 10000,
+                kind: 'cnn',
+                alt: altOne
+            };
+        }
+        if (pPres >= PRESENCE_TACET_PROB) {
+            return { count: 0, p: Math.round(pPres * 10000) / 10000, kind: 'tacet', alt: null };
+        }
+        return null;
+    }
+
+    async function detectTwoStaffDivisiMmr(gray, gw, gh, pageData, scale, predictFn, options) {
+        var divisiMod = global.SynpdfDivisiCnn;
+        var hasCustomDivPres = typeof options.divisiPresencePredictFn === 'function';
+        var canDivPres = hasCustomDivPres || !!(divisiMod && typeof divisiMod.isMmrAvailable === 'function' && divisiMod.isMmrAvailable());
+        if (!canDivPres || !divisiMod || typeof divisiMod.extractDivisiMmrCrop !== 'function') return;
+
+        var cxs = pageData.cxs;
+        var bxs = pageData.bxs;
+        var signals = pageData.reviewSignals;
+        var autoApply = options.autoApply !== false;
+        var divPresFn = hasCustomDivPres ? options.divisiPresencePredictFn : divisiMod.predictMmrPresenceAsync;
+
+        var measures = [];
+        var crops = [];
+        for (var sIdx = 0; sIdx < cxs.length; sIdx++) {
+            var staff = cxs[sIdx];
+            var bars = bxs[sIdx];
+            if (!staff || !staff.autoDivisi || !Array.isArray(staff.autoDivisi.staves) || staff.autoDivisi.staves.length !== 2) continue;
+            if (!Array.isArray(bars) || bars.length < 2 || !staff.xs) continue;
+
+            var memScale = (staff.autoDivisi.width > 0) ? (gw / staff.autoDivisi.width) : scale;
+            var rawU = staff.autoDivisi.staves[0], rawL = staff.autoDivisi.staves[1];
+            var gU = divisiMod.staffGeomFromSystem(rawU);
+            var gL = divisiMod.staffGeomFromSystem(rawL);
+            if (!gU || !gL) continue;
+            var upper = { x1: gU.x1 * memScale, x2: gU.x2 * memScale, ltop: gU.ltop * memScale, rtop: gU.rtop * memScale, lbot: gU.lbot * memScale, rbot: gU.rbot * memScale };
+            var lower = { x1: gL.x1 * memScale, x2: gL.x2 * memScale, ltop: gL.ltop * memScale, rtop: gL.rtop * memScale, lbot: gL.lbot * memScale, rbot: gL.rbot * memScale };
+            var xStart = Number(staff.xs.x1);
+            var origBars = bars.slice();
+
+            for (var bIdx = 0; bIdx < origBars.length - 1; bIdx++) {
+                var leftRaw = origBars[bIdx], rightRaw = origBars[bIdx + 1];
+                if (leftRaw < 0 || rightRaw < 0) continue;
+                var left = Number(leftRaw), right = Number(rightRaw);
+                if (right - left < 4) continue;
+                var xm = 0.5 * (left + right) * scale;
+                var uAt = divisiMod.interpStaffAtX(upper, xm);
+                var lAt = divisiMod.interpStaffAtX(lower, xm);
+                var sp0 = 0.5 * (uAt.sp + lAt.sp);
+                var inset = Math.max(2, Math.round(0.15 * sp0));
+                var x0 = Math.max(0, Math.round(left * scale) + inset);
+                var x1 = Math.min(gw, Math.round(right * scale) - inset);
+                if (x1 - x0 < Math.max(6, Math.floor(0.8 * sp0))) continue;
+
+                var crop = divisiMod.extractDivisiMmrCrop(gray, gw, gh, x0, x1, upper, lower);
+                if (!crop) continue;
+                measures.push({
+                    sIdx: sIdx,
+                    edges: [[upper.ltop / scale, upper.lbot / scale], [upper.rtop / scale, upper.rbot / scale]],
+                    barIdx: bIdx,
+                    left: left,
+                    right: right,
+                    x0: x0,
+                    x1: x1,
+                    uTop: uAt.top,
+                    uBot: uAt.bot,
+                    lTop: lAt.top,
+                    sp: sp0,
+                    isSysStart: Math.abs(left - xStart) < 2.0
+                });
+                crops.push(crop);
+            }
+        }
+        if (!measures.length) return;
+
+        var presProbs = await divPresFn(crops);
+        if (!presProbs) return;
+
+        var flagged = [];
+        var digitBlobs1 = [];
+        for (var mi = 0; mi < measures.length; mi++) {
+            var pPres = Number(presProbs[mi]);
+            if (pPres < PRESENCE_TRIGGER) continue;
+            var m = measures[mi];
+            var scanX0 = skipSystemStartPrefix(gray, gw, gh, m.x0, m.x1, m.uTop, m.sp, m.isSysStart);
+            var ctxA = extractCandidateBlobs(gray, gw, gh, scanX0, m.x1, m.uTop, m.sp, [], false);
+            var spanA = pushCtxBlobs(ctxA, digitBlobs1);
+            var gapRange = { y0: m.uBot + 0.08 * m.sp, y1: m.lTop - 0.08 * m.sp, isGapZone: true };
+            var ctxB = extractCandidateBlobs(gray, gw, gh, scanX0, m.x1, m.lTop, m.sp, [], false, gapRange);
+            var spanB = pushCtxBlobs(ctxB, digitBlobs1);
+            flagged.push({
+                m: m, pPres: pPres, scanX0: scanX0, gapRange: gapRange,
+                ctxA: ctxA, spanA: spanA, ctxB: ctxB, spanB: spanB,
+                hypsA: [], hypsB: []
+            });
+        }
+        if (!flagged.length) return;
+
+        var probs1 = digitBlobs1.length ? await predictFn(digitBlobs1) : [];
+        if (digitBlobs1.length && !probs1) return;
+
+        var retryItems = [];
+        var digitBlobs2 = [];
+        for (var fi = 0; fi < flagged.length; fi++) {
+            var fl = flagged[fi];
+            var slA = fl.spanA.count ? probs1.slice(fl.spanA.start, fl.spanA.start + fl.spanA.count) : [];
+            var slB = fl.spanB.count ? probs1.slice(fl.spanB.start, fl.spanB.start + fl.spanB.count) : [];
+            fl.hypsA = decodeNumeralFromProbs(fl.ctxA, slA, false).hyps;
+            fl.hypsB = decodeNumeralFromProbs(fl.ctxB, slB, false).hyps;
+            var okA = fl.hypsA.length && fl.hypsA[0][1] >= SUGGEST_PROB;
+            var okB = fl.hypsB.length && fl.hypsB[0][1] >= SUGGEST_PROB;
+            if (!okA && !okB) {
+                var rA = extractCandidateBlobs(gray, gw, gh, fl.scanX0, fl.m.x1, fl.m.uTop, fl.m.sp, [], true);
+                var rB = extractCandidateBlobs(gray, gw, gh, fl.scanX0, fl.m.x1, fl.m.lTop, fl.m.sp, [], true, fl.gapRange);
+                var rsA = pushCtxBlobs(rA, digitBlobs2);
+                var rsB = pushCtxBlobs(rB, digitBlobs2);
+                if (rsA.count || rsB.count) {
+                    retryItems.push({ fl: fl, ctxA: rA, spanA: rsA, ctxB: rB, spanB: rsB });
+                }
+            }
+        }
+        if (retryItems.length && digitBlobs2.length) {
+            var probs2 = await predictFn(digitBlobs2);
+            if (probs2) {
+                for (var ri = 0; ri < retryItems.length; ri++) {
+                    var rIt = retryItems[ri];
+                    if (rIt.spanA.count) {
+                        var decA2 = decodeNumeralFromProbs(rIt.ctxA, probs2.slice(rIt.spanA.start, rIt.spanA.start + rIt.spanA.count), false);
+                        if (decA2.hyps.length && (!rIt.fl.hypsA.length || decA2.hyps[0][1] > rIt.fl.hypsA[0][1])) rIt.fl.hypsA = decA2.hyps;
+                    }
+                    if (rIt.spanB.count) {
+                        var decB2 = decodeNumeralFromProbs(rIt.ctxB, probs2.slice(rIt.spanB.start, rIt.spanB.start + rIt.spanB.count), false);
+                        if (decB2.hyps.length && (!rIt.fl.hypsB.length || decB2.hyps[0][1] > rIt.fl.hypsB[0][1])) rIt.fl.hypsB = decB2.hyps;
+                    }
+                }
+            }
+        }
+
+        var bySystem = {};
+        for (var fi2 = 0; fi2 < flagged.length; fi2++) {
+            var item = flagged[fi2];
+            var fused = fuseTwoZoneDivisiHyps(item.hypsA, item.hypsB, item.pPres);
+            if (!fused) continue;
+            if (!bySystem[item.m.sIdx]) bySystem[item.m.sIdx] = { edges: item.m.edges, dets: [] };
+            bySystem[item.m.sIdx].dets.push({
+                bar_idx: item.m.barIdx,
+                x0: Math.round(item.m.left * 10) / 10,
+                x1: Math.round(item.m.right * 10) / 10,
+                count: fused.count,
+                p: fused.p,
+                kind: fused.kind,
+                alt: fused.alt
+            });
+        }
+        commitSystemDetections(pageData, cxs, bxs, signals, bySystem, autoApply, false);
     }
 
     function commitSystemDetections(pageData, cxs, bxs, signals, bySystem, autoApply, useCounterVeto) {
@@ -1382,7 +1570,10 @@
                         });
                     }
 
-                    if (!flagged.length) return pageData;
+                    if (!flagged.length) {
+                        await detectTwoStaffDivisiMmr(gray, gw, gh, pageData, scale, predictFn, options);
+                        return pageData;
+                    }
 
                     var probs1 = digitBlobs1.length ? await predictFn(digitBlobs1) : [];
                     if (digitBlobs1.length && !probs1) return pageData;
@@ -1455,8 +1646,14 @@
                             bySystemCnn[fl.m.sIdx].dets.push(det);
                         }
                     }
-                    return commitSystemDetections(pageData, cxs, bxs, signals, bySystemCnn, autoApply, false);
+                    commitSystemDetections(pageData, cxs, bxs, signals, bySystemCnn, autoApply, false);
+                    await detectTwoStaffDivisiMmr(gray, gw, gh, pageData, scale, predictFn, options);
+                    return pageData;
                 }
+            }
+            if (!measures.length) {
+                await detectTwoStaffDivisiMmr(gray, gw, gh, pageData, scale, predictFn, options);
+                return pageData;
             }
         }
 
@@ -1512,7 +1709,10 @@
             }
         }
 
-        if (!pendingMeasures.length) return pageData;
+        if (!pendingMeasures.length) {
+            await detectTwoStaffDivisiMmr(gray, gw, gh, pageData, scale, predictFn, options);
+            return pageData;
+        }
         var allProbs = allBlobs.length ? await predictFn(allBlobs) : [];
         if (allBlobs.length && !allProbs) return pageData;
 
@@ -1558,7 +1758,9 @@
                 bySystemGeo[item.sIdx].dets.push(gDet);
             }
         }
-        return commitSystemDetections(pageData, cxs, bxs, signals, bySystemGeo, autoApply, true);
+        commitSystemDetections(pageData, cxs, bxs, signals, bySystemGeo, autoApply, true);
+        await detectTwoStaffDivisiMmr(gray, gw, gh, pageData, scale, predictFn, options);
+        return pageData;
     }
 
     var api = {

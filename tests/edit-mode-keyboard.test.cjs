@@ -167,7 +167,7 @@ test('plus and minus zoom the view without rendering, rescanning or changing det
 
 test('detection width controls respect bounds and refuse changes during rendering or batch detection', () => {
     const h = setup();
-    for (const [width, direction] of [[500, -1], [3000, 1]]) {
+    for (const [width, direction] of [[500, -1], [4000, 1]]) {
         h.context.opt$$module$synpdf.fixwd = width;
         assert.equal(h.context.changePdfWidth$$module$synpdf(direction), false);
         assert.equal(h.context.opt$$module$synpdf.fixwd, width);

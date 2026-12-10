@@ -112,8 +112,14 @@
         return median(heights);
     }
 
+    function isTwoStaffCnnDivisi(system, sig) {
+        return !!(system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) &&
+            system.autoDivisi.staves.length === 2 && (system.autoDivisi.cnn === true || sig?.divisiCnn === 1));
+    }
+
     function isDivisiSystem(system, sig, medianSingleHeight) {
         if (!system || typeof system !== 'object') return false;
+        if (isTwoStaffCnnDivisi(system, sig)) return false;
         if (system.autoDivisi || system.trainingDivisi || sig?.divisi) return true;
         const lines = Array.isArray(system.cs) ? system.cs : [];
         if (lines.length > 5) return true;
@@ -541,7 +547,10 @@
         const nextList = prevList ? prevList.slice() : [];
         const existingIdx = nextList.findIndex(ev =>
             ev && ev.page === pageNumber && Math.abs(ev.x - x1000) <= 2 && Math.abs(ev.y - y1000) <= 6);
-        const entry = { page: pageNumber, x: x1000, y: y1000, label };
+        const isDivisi2 = isTwoStaffCnnDivisi(system, sig);
+        const entry = isDivisi2
+            ? { page: pageNumber, x: x1000, y: y1000, label, divisi: 1 }
+            : { page: pageNumber, x: x1000, y: y1000, label };
         if (existingIdx >= 0) nextList[existingIdx] = entry;
         else nextList.push(entry);
         metrics[1].reviewHardCases = nextList;

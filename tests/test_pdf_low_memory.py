@@ -55,10 +55,10 @@ class CompressionTests(unittest.TestCase):
             for original, prepared in zip(source, output):
                 self.assertEqual(original.rect, prepared.rect)
                 image_ref = prepared.get_images()[0]
-                self.assertEqual(image_ref[2], 2000)
+                self.assertEqual(image_ref[2], 4000)
                 self.assertEqual(image_ref[4], 1)
                 self.assertEqual(image_ref[8], 'CCITTFaxDecode')
-                pixmap = original.get_pixmap(matrix=fitz.Matrix(2000 / original.rect.width, 2000 / original.rect.width), colorspace=fitz.csGRAY)
+                pixmap = original.get_pixmap(matrix=fitz.Matrix(4000 / original.rect.width, 4000 / original.rect.width), colorspace=fitz.csGRAY)
                 expected = Image.frombytes('L', [pixmap.width, pixmap.height], pixmap.samples).convert('1', dither=Image.Dither.NONE)
                 actual_data = output.extract_image(image_ref[0])['image']
                 actual = Image.open(io.BytesIO(actual_data)).convert('1')
@@ -178,12 +178,28 @@ class CompressionTests(unittest.TestCase):
         with fitz.open(self.output) as prepared:
             self.assertEqual(prepared.page_count, 1)
             image_ref = prepared[0].get_images()[0]
-            self.assertEqual(image_ref[2], 2000)
+            self.assertEqual(image_ref[2], 4000)
             self.assertEqual(image_ref[8], 'CCITTFaxDecode')
             extracted = Image.open(io.BytesIO(prepared.extract_image(image_ref[0])['image'])).convert('1')
             # Verify the black bar survived subsampling rather than rendering blank.
-            self.assertEqual(extracted.getpixel((1000, 420)), 0)
+            self.assertEqual(extracted.getpixel((2000, 840)), 0)
             self.assertEqual(extracted.getpixel((50, 50)), 255)
+
+    def test_smaller_raster_scan_is_not_upscaled(self):
+        scan_pdf = self.root / 'small-scan.pdf'
+        img = Image.new('1', (1600, 2000), 1)
+        img.paste(0, (200, 400, 1400, 420))
+        buf = io.BytesIO()
+        img.save(buf, format='PNG')
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=750)
+            page.insert_image(page.rect, stream=buf.getvalue())
+            doc.save(scan_pdf)
+        with contextlib.redirect_stdout(io.StringIO()):
+            MODULE.compress(scan_pdf, self.output)
+        with fitz.open(self.output) as prepared:
+            image_ref = prepared[0].get_images()[0]
+            self.assertEqual(image_ref[2], 1600)
 
     def test_failed_image_decode_fails_explicitly_instead_of_emitting_blank_page(self):
         broken_pdf = self.root / 'broken-jpx.pdf'

@@ -1,0 +1,231 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const path = require('node:path');
+
+const divisiCnn = require(path.join(__dirname, '..', 'synpdf_182/editmode/divisi-cnn-detect.js'));
+const mmrDetect = require(path.join(__dirname, '..', 'synpdf_182/editmode/multimeasure-rest-detect.js'));
+const review = require(path.join(__dirname, '..', 'synpdf_182/editmode/exception-review.js'));
+const BarlineDetectV2 = require(path.join(__dirname, '..', 'synpdf_182/editmode/barline-detect-v2.js'));
+
+function makeWhiteImage(w, h) {
+    const rgba = new Uint8ClampedArray(w * h * 4);
+    rgba.fill(255);
+    const gray = new Uint8Array(w * h);
+    gray.fill(255);
+    return { rgba, gray, width: w, height: h, stride: w * 4 };
+}
+
+function drawRect(img, x0, y0, x1, y1, val = 20) {
+    const xa = Math.max(0, Math.round(x0)), xb = Math.min(img.width - 1, Math.round(x1));
+    const ya = Math.max(0, Math.round(y0)), yb = Math.min(img.height - 1, Math.round(y1));
+    for (let y = ya; y <= yb; y++) {
+        for (let x = xa; x <= xb; x++) {
+            img.gray[y * img.width + x] = val;
+            const o = y * img.stride + x * 4;
+            img.rgba[o] = val;
+            img.rgba[o + 1] = val;
+            img.rgba[o + 2] = val;
+            img.rgba[o + 3] = 255;
+        }
+    }
+}
+
+function draw5Lines(img, x1, x2, ltop, rtop, sp) {
+    for (let k = 0; k < 5; k++) {
+        for (let x = Math.round(x1); x <= Math.round(x2); x++) {
+            const t = (x - x1) / Math.max(1, x2 - x1);
+            const y = Math.round(ltop + k * sp + t * (rtop - ltop));
+            if (y >= 0 && y < img.height && x >= 0 && x < img.width) {
+                img.gray[y * img.width + x] = 40;
+                const o = y * img.stride + x * 4;
+                img.rgba[o] = 40; img.rgba[o + 1] = 40; img.rgba[o + 2] = 40; img.rgba[o + 3] = 255;
+            }
+        }
+    }
+}
+
+function makeStaffObj(x1, x2, ltop, rtop, sp) {
+    const csl = [0, 1, 2, 3, 4].map(k => ltop + k * sp);
+    const csr = [0, 1, 2, 3, 4].map(k => rtop + k * sp);
+    const cs = csl.map((v, i) => 0.5 * (v + csr[i]));
+    return { cs, csl, csr, xs: { x1, x2 } };
+}
+
+test('union candidate generator proposes connected, disconnected, and 1.5-deg tilted 2-staff barlines', () => {
+    const img = makeWhiteImage(900, 380);
+    const sp = 14;
+    // Slight downward slope: +20 px over 800 px (~1.43 deg)
+    const upperSys = makeStaffObj(50, 850, 70, 90, sp);
+    const lowerSys = makeStaffObj(50, 850, 190, 210, sp);
+    draw5Lines(img, 50, 850, 70, 90, sp);
+    draw5Lines(img, 50, 850, 190, 210, sp);
+
+    const upper = divisiCnn.staffGeomFromSystem(upperSys);
+    const lower = divisiCnn.staffGeomFromSystem(lowerSys);
+    const slope = divisiCnn.estimatePairSlope(upper, lower);
+    assert.ok(Math.abs(slope - 20 / 800) < 1e-4);
+
+    // Connected tilted barline at xMid = 260
+    const yMid = 0.5 * (80 + 256);
+    for (let y = 74; y <= 258; y++) {
+        const x = Math.round(260 - (y - yMid) * slope);
+        drawRect(img, x, y, x + 1, y, 25);
+    }
+    // Disconnected tilted barline at xMid = 540 (upper + lower ONLY, gap completely white!)
+    for (let y = 80; y <= 140; y++) {
+        const x = Math.round(540 - (y - yMid) * slope);
+        drawRect(img, x, y, x + 1, y, 25);
+    }
+    for (let y = 200; y <= 262; y++) {
+        const x = Math.round(540 - (y - yMid) * slope);
+        drawRect(img, x, y, x + 1, y, 25);
+    }
+
+    const cands = divisiCnn.proposeDivisiBarlineCandidates(img.gray, img.width, img.height, upper, lower);
+    assert.ok(cands.some(x => Math.abs(x - 260) <= 2), 'connected tilted barline proposed');
+    assert.ok(cands.some(x => Math.abs(x - 540) <= 2), 'disconnected tilted barline proposed');
+
+    // Verify 3-band deskewed patch keeps tilted connected barline razor-vertical in center column 15..16
+    const patch = divisiCnn.extract3BandPatch(img.gray, img.width, img.height, 260, upper, lower, 32, 1.5, 1.5);
+    let centerDarkRows = 0;
+    for (let r = 8; r < 88; r++) {
+        if (Math.max(patch[r * 32 + 15], patch[r * 32 + 16]) > 0.5) centerDarkRows++;
+    }
+    assert.ok(centerDarkRows >= 72, `expected vertical deskewed barline across >=72/80 rows, got ${centerDarkRows}`);
+});
+
+test('1D DP pairing picks globally optimal non-overlapping pairs and excludes 3+ connected chains', async () => {
+    assert.deepEqual(divisiCnn.solveOptimalNonOverlappingPairs(5, [1.5, 4.0, 1.2, 3.5]), [1, 3]);
+    assert.deepEqual(divisiCnn.solveOptimalNonOverlappingPairs(4, [3.0, -Infinity, 3.0]), [0, 2]);
+
+    // Test 3-staff chain exclusion + no-bracket Stage-2 interior confirmation
+    const img = makeWhiteImage(900, 720);
+    const sp = 12;
+    const staves = [
+        makeStaffObj(50, 850, 40, 40, sp),
+        makeStaffObj(50, 850, 140, 140, sp),
+        makeStaffObj(50, 850, 240, 240, sp),
+        // Separate 2-staff no-bracket pair (staves 3 and 4) with 3 solid interior bridges
+        makeStaffObj(50, 850, 420, 420, sp),
+        makeStaffObj(50, 850, 520, 520, sp)
+    ];
+    staves.forEach(s => draw5Lines(img, 50, 850, s.csl[0], s.csr[0], sp));
+    for (const bx of [220, 440, 660]) {
+        drawRect(img, bx, 420, bx + 1, 568, 20);
+    }
+
+    const chosen = await divisiCnn.selectDivisiPairsCnnAsync(img.gray, img.width, img.height, staves, null, {
+        // Pretend edges 0-1 and 1-2 BOTH score high (3-staff chain -> excluded!), edge 2-3 low, edge 3-4 low (no bracket)
+        pairPredictFn: async (_arr, count) => Float32Array.from(Array.from({ length: count }, (_, idx) => (idx <= 1 ? 0.98 : 0.05))),
+        // Stage-2 interior barline CNN confirms the 3 bridges on (3, 4)
+        barlinePredictFn: async (_arr, count) => new Float32Array(count).fill(0.95),
+        threshold: 0.50
+    });
+    assert.equal(chosen.length, 1);
+    assert.equal(chosen[0].idx, 3, '3-staff chain (0,1,2) excluded; no-bracket pair (3,4) confirmed via Stage-2 interior bars');
+    assert.ok(chosen[0].effP >= 0.85);
+});
+
+test('2-staff open-end / courtesy time signature boundary trims to printed close barline', () => {
+    const img = makeWhiteImage(1000, 320);
+    const sp = 14;
+    const uSys = makeStaffObj(60, 940, 50, 50, sp);
+    const lSys = makeStaffObj(60, 940, 170, 170, sp);
+    draw5Lines(img, 60, 940, 50, 50, sp);
+    draw5Lines(img, 60, 940, 170, 170, sp);
+
+    // Printed closing barline at x = 885 (leaving open tail 885..940 with courtesy time signature on both staves!)
+    drawRect(img, 885, 50, 886, 226, 20);
+    // Courtesy time signature digits (stacked upper + lower blocks inside staff, clean outside) at x = 908..922
+    drawRect(img, 908, 54, 922, 74, 20);
+    drawRect(img, 908, 82, 922, 102, 20);
+    drawRect(img, 908, 174, 922, 194, 20);
+    drawRect(img, 908, 202, 922, 222, 20);
+
+    const merged = {
+        cs: [50, 226], csl: [50, 226], csr: [50, 226],
+        xs: { x1: 60, x2: 940 },
+        autoDivisi: { width: 1000, staves: [uSys, lSys], cnn: true }
+    };
+    const trimmed = BarlineDetectV2.findOpenStaffEndBoundary(merged, [60, 450, 885, 940], img.rgba, img.stride, img.width);
+    assert.equal(trimmed, 885, '2-staff divisi trims trailing open staff / courtesy time signature to x=885');
+
+    // Now draw a real closing barline at right edge x=940 -> must NOT trim!
+    drawRect(img, 940, 50, 941, 226, 20);
+    const notTrimmed = BarlineDetectV2.findOpenStaffEndBoundary(merged, [60, 450, 885, 940], img.rgba, img.stride, img.width);
+    assert.equal(notTrimmed, null, '2-staff divisi with printed closing barline at x2 must not trim');
+});
+
+test('2-staff MMR reads centered IN-BETWEEN numeral (Zone B alone) and boosts dual-zone agreement', async () => {
+    global.SynpdfDivisiCnn = divisiCnn;
+    const img = makeWhiteImage(1000, 360);
+    const sp = 14;
+    const uSys = makeStaffObj(50, 950, 70, 70, sp);
+    const lSys = makeStaffObj(50, 950, 220, 220, sp); // wide 6.7-sp gap: uBot=126 .. lTop=220!
+    draw5Lines(img, 50, 950, 70, 70, sp);
+    draw5Lines(img, 50, 950, 220, 220, sp);
+
+    // Measure 1 (x=200..460): ONLY a single shared numeral dead-center in the wide gap (y=160..182, 4.1 sp above lower!)
+    drawRect(img, 326, 160, 336, 182, 20);
+    // Measure 2 (x=500..760): Numeral above upper (y=36..58) AND matching numeral in gap (y=186..208)
+    drawRect(img, 626, 36, 636, 58, 20);
+    drawRect(img, 626, 186, 636, 208, 20);
+
+    const pageData = {
+        cxs: [{
+            cs: [70, 276], csl: [70, 276], csr: [70, 276],
+            xs: { x1: 50, x2: 950 },
+            autoDivisi: { width: 1000, staves: [uSys, lSys], cnn: true }
+        }],
+        bxs: [[50, 200, 460, 500, 760, 950]],
+        reviewSignals: [null]
+    };
+
+    // Mock 2-staff MMR presence CNN firing on measures 1 (idx 1) and 3 (idx 3), and digit reader predicting '8'
+    const prob8 = Float32Array.from([0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.001, 0.96, 0.001, 0.005]);
+    await mmrDetect.detectPage({ gray: img.gray, width: img.width, height: img.height }, pageData, 1000, {
+        autoApply: true,
+        divisiPresencePredictFn: async (crops) => Float32Array.from(crops.map((_, idx) => (idx === 1 || idx === 3 ? 0.98 : 0.01))),
+        predictFn: async (blobs) => blobs.map(() => prob8)
+    });
+
+    const mmr = pageData.reviewSignals[0]?.mmr || [];
+    assert.equal(mmr.length, 2, 'detected both 2-staff MMR measures');
+    assert.equal(mmr[0].c, 8, 'centered in-between numeral in wide gap read as 8 (not TACET!)');
+    assert.equal(mmr[0].auto, 1);
+    assert.equal(mmr[1].c, 8, 'dual-zone matching numeral read as 8');
+    assert.ok(mmr[1].p > mmr[0].p, `dual-zone agreement boosts confidence (${mmr[1].p} > ${mmr[0].p})`);
+    assert.ok(Array.isArray(pageData.cxs[0].restSplitXs) && pageData.cxs[0].restSplitXs.length === 14, 'auto-applied 7+7 rest splits');
+});
+
+test('Exception Review includes 2-staff CNN autoDivisi and tags Live Edit hardcases with divisi=1', () => {
+    const uSys = makeStaffObj(100, 1900, 240, 240, 16);
+    const lSys = makeStaffObj(100, 1900, 360, 360, 16);
+    const metrics = [
+        2000,
+        {
+            cxs: [
+                { cs: [240, 424], xs: { x1: 100, x2: 1900 }, autoDivisi: { width: 2000, staves: [uSys, lSys], cnn: true, pairProb: 0.99 } },
+                // Legacy non-CNN divisi still excluded
+                { cs: [520, 704], xs: { x1: 100, x2: 1900 }, autoDivisi: { width: 2000, staves: [uSys, lSys] } }
+            ],
+            bxs: [
+                [100, 600, 1200, 1900],
+                [100, 600, 1200, 1900]
+            ],
+            reviewSignals: [
+                { t: 0.50, sp: 16, gap: 0, trim: 0, divisi: 0, divisiCnn: 1, acc: [{ x: 600, s: 0.58 }], rej: [{ x: 900, s: 0.42 }], nms: [] },
+                { t: 0.50, sp: 16, gap: 0, trim: 0, divisi: 1, acc: [{ x: 600, s: 0.58 }], rej: [{ x: 900, s: 0.42 }], nms: [] }
+            ]
+        }
+    ];
+    const queue = review.buildExceptionQueue(metrics, { preset: 'thorough' });
+    assert.ok(queue.length >= 2, '2-staff CNN divisi generates Exception Review items');
+    assert.ok(queue.every(item => item.systemIndex === 0), 'legacy non-CNN divisi remains excluded');
+
+    const hc = review.recordHardCaseInMetrics(metrics, 1, 0, 900, 1);
+    assert.ok(hc && hc.entry.divisi === 1, 'Live Edit correction on 2-staff CNN divisi records divisi: 1 hardcase');
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 1, 900, 1), null, 'legacy non-CNN divisi still skipped for hardcases');
+});
