@@ -203,7 +203,9 @@ function mwPdfQueueSanitizeHardCases(array $raw, int $pages): array {
         if ($label !== 0 && $label !== 1) continue;
         $rx = round((float) $x, 1);
         $ry = round((float) $y, 1);
-        $events[$page . ':' . $rx . ':' . $ry] = ['page' => $page, 'x' => $rx, 'y' => $ry, 'label' => $label];
+        $entry = ['page' => $page, 'x' => $rx, 'y' => $ry, 'label' => $label];
+        if (!empty($event['divisi'])) $entry['divisi'] = 1;
+        $events[$page . ':' . $rx . ':' . $ry] = $entry;
     }
     return array_values($events);
 }

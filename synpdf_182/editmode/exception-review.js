@@ -36,6 +36,7 @@
     };
 
     const KIND_ORDER = {
+        divisi_pair_check: 0,
         borderline_reject: 1,
         low_accept: 2,
         nms_conflict: 3,
@@ -49,6 +50,7 @@
     };
 
     const KIND_GROUP_LABELS = {
+        divisi_pair_check: 'Divisi pairs',
         borderline_reject: 'Missed barlines',
         low_accept: 'Uncertain barlines',
         nms_conflict: 'Close barlines',
@@ -164,6 +166,30 @@
                 const leftAbs = absBars[0];
                 const rightAbs = absBars[absBars.length - 1];
                 const flaggedBarXs = [];
+
+                // 0. Borderline 2-staff CNN divisi pairing check (confirm or split without logging barline hard cases)
+                const isDiv2 = isTwoStaffCnnDivisi(system, sig);
+                const pairProbVal = Number.isFinite(sig?.pairProb) ? sig.pairProb
+                    : (Number.isFinite(system?.autoDivisi?.pairProb) ? system.autoDivisi.pairProb : null);
+                if (isDiv2 && pairProbVal !== null && pairProbVal < 0.85) {
+                    const id = `p${pageNumber}:s${systemIndex}:divisi_pair_check`;
+                    if (!dismissed.has(id)) {
+                        items.push({
+                            id,
+                            kind: 'divisi_pair_check',
+                            page: pageNumber,
+                            systemIndex,
+                            x: (leftAbs + rightAbs) / 2,
+                            x0: leftAbs,
+                            x1: rightAbs,
+                            pairProb: pairProbVal,
+                            spatium,
+                            risk: 0.90 + (1 - pairProbVal) * 0.1,
+                            label: 'Check divisi pair',
+                            detail: `Paired as 2-staff divisi (edge confidence ${(pairProbVal * 100).toFixed(0)}%). Keep if these staves belong together, or click "Not a divisi" to split into 2 single staves without logging a barline hard case.`
+                        });
+                    }
+                }
 
                 // 1. Low-confidence accepted barlines
                 if (sig && Array.isArray(sig.acc)) {
@@ -557,6 +583,59 @@
         return { beforeHardCases, entry };
     }
 
+    function isSplittableAutoDivisi(system) {
+        return !!(system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length >= 2);
+    }
+
+    function purgeHardCasesForSystemInMetrics(metrics, pageNumber, system) {
+        if (!Array.isArray(metrics) || !(metrics[0] > 0) || !metrics[1] || !Array.isArray(metrics[1].reviewHardCases)) {
+            return null;
+        }
+        const prevList = metrics[1].reviewHardCases;
+        const beforeHardCases = prevList.map(ev => ({ ...ev }));
+        const bounds = getSystemVerticalBounds(system, 10);
+        const scale = 1000 / metrics[0];
+        const yMin = bounds.top * scale - 8;
+        const yMax = bounds.bottom * scale + 8;
+        const filtered = prevList.filter(ev =>
+            !(ev && ev.page === pageNumber && Number.isFinite(ev.y) && ev.y >= yMin && ev.y <= yMax)
+        );
+        if (filtered.length === prevList.length) return { beforeHardCases, removedCount: 0 };
+        if (filtered.length === 0) delete metrics[1].reviewHardCases;
+        else metrics[1].reviewHardCases = filtered;
+        return { beforeHardCases, removedCount: prevList.length - filtered.length };
+    }
+
+    function splitWrongDivisiInMetrics(metrics, pageNumber, systemIndex, singleStaves, singleBars, singleSignals) {
+        const page = metrics?.[pageNumber];
+        const system = page?.cxs?.[systemIndex];
+        if (!page || !system || !Array.isArray(singleStaves) || singleStaves.length < 2) return null;
+        const beforePage = JSON.parse(JSON.stringify(page));
+        const prevHardCases = Array.isArray(metrics[1]?.reviewHardCases)
+            ? metrics[1].reviewHardCases.map(ev => ({ ...ev }))
+            : null;
+        const bounds = getSystemVerticalBounds(system, 10);
+        const xs = system.xs || { x1: 0, x2: metrics[0] || 2000 };
+
+        page.cxs.splice(systemIndex, 1, ...singleStaves);
+        page.bxs.splice(systemIndex, 1, ...singleBars);
+        if (Array.isArray(page.reviewSignals)) {
+            const replacementSigs = Array.isArray(singleSignals) && singleSignals.length === singleStaves.length
+                ? singleSignals
+                : singleStaves.map(() => null);
+            page.reviewSignals.splice(systemIndex, 1, ...replacementSigs);
+        }
+        page.divisiSingles = (Array.isArray(page.divisiSingles) ? page.divisiSingles : []).concat([{
+            width: metrics[0] || 2000,
+            top: bounds.top,
+            bottom: bounds.bottom,
+            left: xs.x1,
+            right: xs.x2
+        }]);
+        purgeHardCasesForSystemInMetrics(metrics, pageNumber, system);
+        return { pageNumber, systemIndex, beforePage, beforeHardCases: prevHardCases };
+    }
+
     function restoreHardCasesInMetrics(metrics, beforeHardCases) {
         if (!metrics?.[1]) return;
         if (beforeHardCases === null) delete metrics[1].reviewHardCases;
@@ -580,7 +659,10 @@
             setRestSplitCountInMetrics,
             systemCenterAtX,
             recordHardCaseInMetrics,
-            restoreHardCasesInMetrics
+            restoreHardCasesInMetrics,
+            isSplittableAutoDivisi,
+            splitWrongDivisiInMetrics,
+            purgeHardCasesForSystemInMetrics
         };
     }
 
@@ -900,7 +982,7 @@
             const sh = Math.max(20, ey - sy);
 
             let sx, ex;
-            if (item.kind === 'gap_staff') {
+            if (item.kind === 'gap_staff' || item.kind === 'divisi_pair_check') {
                 sx = Math.max(0, Math.floor((item.x0 || 0) - item.spatium * 3));
                 ex = Math.min(pageCanvas.width, Math.ceil((item.x1 || pageCanvas.width) + item.spatium * 3));
             } else if (item.kind === 'wide_measure' || MMR_KINDS.has(item.kind)) {
@@ -1097,6 +1179,103 @@
         updateTriggerButton();
     }
 
+    let splitDivisiBusy = false;
+
+    async function actSplitNotDivisi() {
+        const item = getActiveItem();
+        if (!item || splitDivisiBusy) return;
+        const metrics = getMetrics();
+        const page = metrics?.[item.page];
+        const system = page?.cxs?.[item.systemIndex];
+        if (!isSplittableAutoDivisi(system)) return;
+
+        splitDivisiBusy = true;
+        if (loadingEl) {
+            loadingEl.textContent = 'Splitting into single staves…';
+            loadingEl.hidden = false;
+        }
+        try {
+            const metricWidth = metrics[0] || 2000;
+            const pageCanvas = await renderPdfPageOffscreen(item.page, metricWidth);
+            if (!pageCanvas) throw new Error('Could not render page for splitting divisi.');
+            const ctx = pageCanvas.getContext('2d', { willReadFrequently: true });
+            const pixelData = ctx.getImageData(0, 0, pageCanvas.width, pageCanvas.height).data;
+            const stride = pageCanvas.width * 4;
+            const image = { pixelData, stride, width: pageCanvas.width, height: pageCanvas.height };
+
+            const staves = typeof window.getDivisiSingleStaves === 'function'
+                ? window.getDivisiSingleStaves(system, image.width)
+                : system.autoDivisi.staves.map(s => {
+                    const ratio = system.autoDivisi.width > 0 ? image.width / system.autoDivisi.width : 1;
+                    const copy = JSON.parse(JSON.stringify(s));
+                    delete copy.autoDivisi;
+                    delete copy.trainingDivisi;
+                    if (ratio !== 1) {
+                        ['cs', 'csl', 'csr'].forEach(k => { if (Array.isArray(copy[k])) copy[k] = copy[k].map(v => v * ratio); });
+                        if (copy.xs) { copy.xs.x1 *= ratio; copy.xs.x2 *= ratio; }
+                    }
+                    return copy;
+                });
+            if (!staves || staves.length < 2) throw new Error('Could not recover member staves.');
+
+            const bars = [];
+            const signals = [];
+            const diagnosticsList = [];
+            const cnnThreshold = 0.534;
+            if (window.BarlinePatchCNN?.loadAsync) {
+                try { await window.BarlinePatchCNN.loadAsync(); } catch (_e) { /* already loaded */ }
+            }
+            for (let i = 0; i < staves.length; i++) {
+                const diag = [];
+                const opts = { classifierMode: 'cnn_only', allowV1Fallback: false, cnnThreshold, diagnostics: diag, perfStats: {} };
+                let detected = null;
+                if (window.BarlineDetectV2?.findBarLinesCnnOnlyAsync) {
+                    detected = await window.BarlineDetectV2.findBarLinesCnnOnlyAsync(staves[i], stride, pixelData, image.width, opts);
+                } else if (window.BarlineDetectV2?.findBarLinesV2) {
+                    detected = await window.BarlineDetectV2.findBarLinesV2(staves[i], stride, pixelData, image.width, opts);
+                }
+                const normBars = typeof window.normalizeDetectedSystemBarlines === 'function'
+                    ? window.normalizeDetectedSystemBarlines(staves[i], detected, [], image)
+                    : (Array.isArray(detected) && detected.length >= 2 ? detected : [staves[i].xs.x1, staves[i].xs.x2]);
+                bars.push(normBars);
+                diagnosticsList.push(diag);
+                if (typeof window.buildSystemReviewSignals === 'function') {
+                    signals.push(window.buildSystemReviewSignals(staves[i], normBars, diag, { threshold: cnnThreshold }));
+                } else {
+                    signals.push(null);
+                }
+            }
+
+            state.pinnedItem = null;
+            const res = splitWrongDivisiInMetrics(metrics, item.page, item.systemIndex, staves, bars, signals);
+            if (res) {
+                state.stats.confirmed++;
+                recordUndo({ type: 'split_divisi', id: item.id, stat: 'confirmed', ...res, hasHardCase: true });
+                if (window.SynpdfCorrectionTools?.replaceSystemBaselinesForPage) {
+                    try {
+                        window.SynpdfCorrectionTools.replaceSystemBaselinesForPage(item.page, metrics[item.page], item.systemIndex, diagnosticsList);
+                    } catch (_e) { /* optional baseline sync */ }
+                }
+                persistMetricsAfterEdit(item.page, null);
+            }
+            recomputeQueue(false);
+            renderDialog();
+            updateTriggerButton();
+        } catch (err) {
+            console.error('[ExceptionReview] Split not-a-divisi failed:', err);
+            if (noticeEl) {
+                noticeEl.textContent = 'Could not split divisi pair: ' + (err && err.message ? err.message : err);
+                noticeEl.hidden = false;
+            }
+        } finally {
+            splitDivisiBusy = false;
+            if (loadingEl) {
+                loadingEl.textContent = 'Rendering staff strip…';
+                loadingEl.hidden = true;
+            }
+        }
+    }
+
     function actUndo() {
         const entry = state.undoStack.pop();
         if (!entry) return;
@@ -1108,7 +1287,12 @@
             restoreHardCasesInMetrics(metrics, entry.beforeHardCases);
             mutated = true;
         }
-        if (entry.type === 'edit') {
+        if (entry.type === 'split_divisi') {
+            if (metrics && entry.beforePage) {
+                metrics[entry.pageNumber] = JSON.parse(JSON.stringify(entry.beforePage));
+                mutated = true;
+            }
+        } else if (entry.type === 'edit') {
             const page = metrics?.[entry.pageNumber];
             if (page?.bxs?.[entry.systemIndex]) {
                 page.bxs[entry.systemIndex] = entry.before.slice();
@@ -1245,6 +1429,11 @@
                 leftGroup.append(
                     makeBtn('Done / Next', 'A', 'er-btn-primary', actConfirm)
                 );
+            } else if (item.kind === 'divisi_pair_check') {
+                leftGroup.append(
+                    makeBtn('Keep as divisi', 'A', 'er-btn-primary', actConfirm),
+                    makeBtn('Not a divisi (split)', 'U', 'er-btn-danger', actSplitNotDivisi, splitDivisiBusy)
+                );
             } else if (item.kind === 'low_accept') {
                 leftGroup.append(
                     makeBtn('Keep barline', 'A', 'er-btn-primary', actConfirm),
@@ -1317,6 +1506,13 @@
                 leftGroup.append(
                     makeBtn('Looks good', 'A', 'er-btn-primary', actConfirm)
                 );
+            }
+            if (!state.pinnedItem && item.kind !== 'divisi_pair_check') {
+                const activeMetrics = getMetrics();
+                const activeSys = activeMetrics?.[item.page]?.cxs?.[item.systemIndex];
+                if (isSplittableAutoDivisi(activeSys)) {
+                    leftGroup.append(makeBtn('Not a divisi', 'U', 'er-btn-secondary', actSplitNotDivisi, splitDivisiBusy));
+                }
             }
             leftGroup.append(makeBtn('Open on page', 'O', '', actOpenOnPage));
         }
@@ -1695,10 +1891,19 @@
         } else if (lower === 'x' || key === 'Backspace') {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (item.kind === 'borderline_reject' || item.kind === 'mmr_suggest' || item.kind === 'mmr_tacet') actConfirm();
+            if (item.kind === 'divisi_pair_check') actSplitNotDivisi();
+            else if (item.kind === 'borderline_reject' || item.kind === 'mmr_suggest' || item.kind === 'mmr_tacet') actConfirm();
             else if (item.kind === 'mmr_verify') actSetRestCount(1);
             else if (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'narrow_measure') actRemoveBarline();
             else actConfirm();
+        } else if (lower === 'u') {
+            const activeMetrics = getMetrics();
+            const activeSys = activeMetrics?.[item.page]?.cxs?.[item.systemIndex];
+            if (isSplittableAutoDivisi(activeSys)) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                actSplitNotDivisi();
+            }
         } else if (/^[0-9]$/.test(key) && MMR_KINDS.has(item.kind)) {
             const numInput = dialog?.querySelector('.er-mmr-input');
             if (numInput) {
@@ -1755,6 +1960,7 @@
         PRESETS,
         hasReviewSignals,
         buildExceptionQueue,
+        recordHardCaseInMetrics,
         open: openDialog,
         close: closeDialog,
         refresh: updateTriggerButton

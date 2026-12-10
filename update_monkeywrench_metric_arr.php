@@ -148,7 +148,9 @@ function mergeLiveCnnCorrections(string $metrics, array $part, array $correction
                     throw new InvalidArgumentException('Invalid CNN correction coordinates or label.');
                 }
                 $key = $page . ':' . round($x, 1) . ':' . round($y, 1);
-                $events[$key] = ['page' => $page, 'x' => round($x, 1), 'y' => round($y, 1), 'label' => $label];
+                $entry = ['page' => $page, 'x' => round($x, 1), 'y' => round($y, 1), 'label' => $label];
+                if (!empty($event->divisi)) $entry['divisi'] = 1;
+                $events[$key] = $entry;
             }
             if (!is_object($data[1] ?? null)) throw new InvalidArgumentException('Missing page geometry for the CNN corrections.');
             $stored = ['pdfSha256' => $hash, 'events' => array_values($events)];

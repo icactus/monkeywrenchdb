@@ -2248,6 +2248,10 @@ function addRemoveBxs$$module$synpdf(event, options) {
                 cxsBxsData[pagenum].bxs[j].push(x);
                 // Sort the 'bxs' group from low to high
                 cxsBxsData[pagenum].bxs[j].sort((a, b) => Math.abs(a) - Math.abs(b));
+                if (typeof window !== 'undefined' && window.SynpdfExceptionReview &&
+                    typeof window.SynpdfExceptionReview.recordHardCaseInMetrics === 'function') {
+                    window.SynpdfExceptionReview.recordHardCaseInMetrics(cxsBxsData, pagenum, j, x, 1);
+                }
                 if (shouldLogForCnn) {
                     SynpdfCorrectionTools.recordBarlineCorrection({
                         pageNumber: pagenum,
@@ -2261,6 +2265,10 @@ function addRemoveBxs$$module$synpdf(event, options) {
                 const staff = cxsBxsData[pagenum].cxs[j];
                 const wasRestSplit = staff.restSplitXs?.includes(removedX);
                 if (wasRestSplit) staff.restSplitXs = staff.restSplitXs.filter(x => x !== removedX);
+                if (!wasRestSplit && typeof window !== 'undefined' && window.SynpdfExceptionReview &&
+                    typeof window.SynpdfExceptionReview.recordHardCaseInMetrics === 'function') {
+                    window.SynpdfExceptionReview.recordHardCaseInMetrics(cxsBxsData, pagenum, j, removedX, 0);
+                }
                 if (shouldLogForCnn && !wasRestSplit) {
                     SynpdfCorrectionTools.recordBarlineCorrection({
                         pageNumber: pagenum,

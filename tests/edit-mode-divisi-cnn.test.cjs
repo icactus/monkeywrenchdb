@@ -228,4 +228,24 @@ test('Exception Review includes 2-staff CNN autoDivisi and tags Live Edit hardca
     const hc = review.recordHardCaseInMetrics(metrics, 1, 0, 900, 1);
     assert.ok(hc && hc.entry.divisi === 1, 'Live Edit correction on 2-staff CNN divisi records divisi: 1 hardcase');
     assert.equal(review.recordHardCaseInMetrics(metrics, 1, 1, 900, 1), null, 'legacy non-CNN divisi still skipped for hardcases');
+
+    // Borderline pairProb (< 0.85) generates a dedicated divisi_pair_check card
+    metrics[1].reviewSignals[0].pairProb = 0.62;
+    const queueWithPair = review.buildExceptionQueue(metrics, { preset: 'balanced' });
+    assert.ok(queueWithPair.some(it => it.kind === 'divisi_pair_check' && it.systemIndex === 0),
+        'Expected divisi_pair_check card for borderline 2-staff divisi');
+
+    // Marking "Not a divisi" splits into 2 single staves, records divisiSingles, and purges polluted barline hardcases
+    const splitRes = review.splitWrongDivisiInMetrics(
+        metrics, 1, 0,
+        [uSys, lSys],
+        [[100, 600, 1900], [100, 600, 1900]],
+        [{ sp: 16, acc: [], rej: [], nms: [] }, { sp: 16, acc: [], rej: [], nms: [] }]
+    );
+    assert.ok(splitRes, 'Expected splitWrongDivisiInMetrics result');
+    assert.equal(metrics[1].cxs.length, 3, 'Expected 2 split single staves + 1 untouched legacy divisi');
+    assert.equal(metrics[1].bxs.length, 3);
+    assert.equal(metrics[1].reviewSignals.length, 3);
+    assert.equal(metrics[1].divisiSingles.length, 1, 'Expected negative pairing record in divisiSingles');
+    assert.equal(metrics[1].reviewHardCases, undefined, 'Expected polluted barline hardcase purged on split');
 });

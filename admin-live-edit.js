@@ -470,7 +470,9 @@
                 }
 
                 updateSystemBarlineBounds(system, bxs_group);
-                if (refreshPlayer() && logForCnn && interior && !restSplit && !system.autoDivisi && !system.trainingDivisi) {
+                const isTwoStaffCnnDivisi = !!(system.autoDivisi && system.autoDivisi.cnn);
+                const allowCnnLog = (!system.autoDivisi && !system.trainingDivisi) || isTwoStaffCnnDivisi;
+                if (refreshPlayer() && logForCnn && interior && !restSplit && allowCnnLog) {
                     const staff = getSystemHitBounds(system, correctionX);
                     // Keep the event in the storage width even if the viewer is zoomed.
                     const scale = 1000 / metricArr[0];
@@ -480,8 +482,10 @@
                         pending = { part, events: [] };
                         pendingCorrections.set(metricArr, pending);
                     }
-                    pending.events.push({ page: pageIdx, x: Math.round(correctionX * scale * 10) / 10,
-                        y: Math.round((staff.top + staff.bottom) / 2 * scale * 10) / 10, label: removed ? 0 : 1 });
+                    const ev = { page: pageIdx, x: Math.round(correctionX * scale * 10) / 10,
+                        y: Math.round((staff.top + staff.bottom) / 2 * scale * 10) / 10, label: removed ? 0 : 1 };
+                    if (isTwoStaffCnnDivisi) ev.divisi = 1;
+                    pending.events.push(ev);
                 }
                 return;
             }
