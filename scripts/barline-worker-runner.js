@@ -42,7 +42,7 @@ async function scanServerPage(width, height, grayHex) {
         var diagnostics = [];
         var detected = job.legacyBarlines || await BarlineDetectV2.findBarLinesV2(
             job.system, width * 4, pixels, width,
-            { allowV1Fallback: false, classifierMode: 'cnn_only', cnnThreshold: .394, diagnostics });
+            { allowV1Fallback: false, classifierMode: 'cnn_only', cnnThreshold: .534, diagnostics });
         var rightBefore = Array.isArray(job.bxs) && job.bxs.length > 0
             ? Math.abs(job.bxs[job.bxs.length - 1])
             : Math.abs(job.system.xs.x2 || 0);
@@ -50,7 +50,7 @@ async function scanServerPage(width, height, grayHex) {
         var rightAfter = normalized.length > 0 ? Math.abs(normalized[normalized.length - 1]) : rightBefore;
         page.bxs.push(normalized);
         page.reviewSignals.push(buildSystemReviewSignals(job.system, normalized, diagnostics, {
-            threshold: .394,
+            threshold: .534,
             gapRecovered: sameQuarterCount && page.quarterSources[index] === 'gap_scan',
             trimmedEnd: !job.legacyBarlines && rightAfter < rightBefore - 0.5
         }));

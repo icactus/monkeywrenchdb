@@ -16,26 +16,34 @@
         return 1 / (1 + Math.exp(-x));
     }
 
-    function convSame(input, inH, inW, inC, layerData) {
+    function convSame(input, inH, inW, inC, layerData, strideY, strideX) {
         var kernelShape = layerData.kernel_shape;
         var outC = kernelShape[3];
         var kernel = layerData.kernel;
         var bias = layerData.bias;
-        var output = new Float32Array(inH * inW * outC);
+        var sY = strideY || 1;
+        var sX = strideX || 1;
+        var outH = Math.ceil(inH / sY);
+        var outW = Math.ceil(inW / sX);
+        var output = new Float32Array(outH * outW * outC);
         var kH = kernelShape[0];
         var kW = kernelShape[1];
-        var padY = Math.floor(kH / 2);
-        var padX = Math.floor(kW / 2);
+        var padTotalY = Math.max(0, (outH - 1) * sY + kH - inH);
+        var padTotalX = Math.max(0, (outW - 1) * sX + kW - inW);
+        var padY = Math.floor(padTotalY / 2);
+        var padX = Math.floor(padTotalX / 2);
 
-        for (var y = 0; y < inH; y++) {
-            for (var x = 0; x < inW; x++) {
+        for (var y = 0; y < outH; y++) {
+            for (var x = 0; x < outW; x++) {
+                var baseY = y * sY - padY;
+                var baseX = x * sX - padX;
                 for (var oc = 0; oc < outC; oc++) {
                     var sum = bias[oc];
                     for (var ky = 0; ky < kH; ky++) {
-                        var iy = y + ky - padY;
+                        var iy = baseY + ky;
                         if (iy < 0 || iy >= inH) continue;
                         for (var kx = 0; kx < kW; kx++) {
-                            var ix = x + kx - padX;
+                            var ix = baseX + kx;
                             if (ix < 0 || ix >= inW) continue;
                             var baseInput = ((iy * inW) + ix) * inC;
                             var baseKernel = (((ky * kW) + kx) * inC) * outC + oc;
@@ -44,7 +52,22 @@
                             }
                         }
                     }
-                    output[((y * inW) + x) * outC + oc] = sum;
+                    output[((y * outW) + x) * outC + oc] = sum;
+                }
+            }
+        }
+        return output;
+    }
+
+    function globalMaxPool(input, inH, inW, inC) {
+        var output = new Float32Array(inC);
+        output.fill(-Infinity);
+        for (var y = 0; y < inH; y++) {
+            for (var x = 0; x < inW; x++) {
+                var base = ((y * inW) + x) * inC;
+                for (var c = 0; c < inC; c++) {
+                    var v = input[base + c];
+                    if (v > output[c]) output[c] = v;
                 }
             }
         }
@@ -491,6 +514,36 @@
             var layers = modelData.layers;
             var x = patch;
 
+            if (modelData.architecture === 'v2_stride21' || layers.b1_conv) {
+                var c1 = layers.b1_conv.kernel_shape[3];
+                x = reluInPlace(convSame(x, inH, inW, 1, layers.b1_conv, 2, 1));
+                var p1 = maxPool2x2(x, Math.ceil(inH / 2), inW, c1);
+
+                var c2 = layers.b2_conv.kernel_shape[3];
+                x = reluInPlace(convSame(p1.data, p1.height, p1.width, c1, layers.b2_conv, 1, 1));
+                var c3 = layers.b3_conv.kernel_shape[3];
+                x = reluInPlace(convSame(x, p1.height, p1.width, c2, layers.b3_conv, 1, 1));
+                var p2 = maxPool2x2(x, p1.height, p1.width, c3);
+
+                var c4 = layers.b4_conv.kernel_shape[3];
+                x = reluInPlace(convSame(p2.data, p2.height, p2.width, c3, layers.b4_conv, 1, 1));
+                var p3 = maxPool2x2(x, p2.height, p2.width, c4);
+
+                var c5 = layers.b5_conv.kernel_shape[3];
+                x = reluInPlace(convSame(p3.data, p3.height, p3.width, c4, layers.b5_conv, 1, 1));
+
+                var gapV2 = globalAveragePool(x, p3.height, p3.width, c5);
+                var gmpV2 = globalMaxPool(x, p3.height, p3.width, c5);
+                var spV2 = reluInPlace(convSame(x, p3.height, p3.width, c5, layers.sp_conv, 1, 1));
+                var concat = new Float32Array(gapV2.length + gmpV2.length + spV2.length);
+                concat.set(gapV2, 0);
+                concat.set(gmpV2, gapV2.length);
+                concat.set(spV2, gapV2.length + gmpV2.length);
+                var d1 = dense(concat, layers.dense_1, true);
+                var d2 = dense(d1, layers.prob, false);
+                return sigmoid(d2[0]);
+            }
+
             x = reluInPlace(convSame(x, inH, inW, 1, layers.conv2d));
             x = reluInPlace(convSame(x, inH, inW, 32, layers.conv2d_1));
             var pooled1 = maxPool2x2(x, inH, inW, 32);
@@ -647,8 +700,8 @@
 
             if (resources.workerPool) {
                 var pool = resources.workerPool;
-                var chunkCount = (pool.workerCount > 1 && batchSize >= 64)
-                    ? Math.min(pool.workerCount, Math.ceil(batchSize / 48))
+                var chunkCount = (pool.workerCount > 1 && batchSize >= 16)
+                    ? Math.min(pool.workerCount, Math.ceil(batchSize / 16))
                     : 1;
                 if (chunkCount === 1) {
                     var singleData = new Float32Array(batchSize * patchArea);

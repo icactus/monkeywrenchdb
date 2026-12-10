@@ -33,7 +33,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=3">
     <script src="part-pdf-queue.js?v=22" defer></script>
-    <script src="auto-barline-detection.js?v=7" defer></script>
+    <script src="auto-barline-detection.js?v=8" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
@@ -88,12 +88,12 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=5"></script>
-    <script src="synpdf-edit-mode.js?v=113"></script>
-    <script src="multimeasure-rest-detect.js?v=2"></script>
+    <script src="synpdf-edit-mode.js?v=114"></script>
+    <script src="multimeasure-rest-detect.js?v=3"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=3" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
-    <script src="exception-review.js?v=6" defer></script>
+    <script src="exception-review.js?v=7" defer></script>
     <script src="../models/ml-barline-model.js?v=26"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <?php if ($pianoBarlineCnnBrowserJsVer > 0) { ?>

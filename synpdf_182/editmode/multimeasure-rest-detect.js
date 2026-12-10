@@ -27,6 +27,7 @@
 
     var digitSessionState = { promise: null, session: null, inputName: null, outputName: null, failed: false };
     var presenceSessionState = { promise: null, session: null, inputName: null, outputName: null, failed: false };
+    var mmrWorkerPoolState = { promise: null, pool: null, failed: false };
 
     function resolveAbsoluteUrl(url) {
         if (!url || typeof url !== 'string') return url;
@@ -105,12 +106,196 @@
         return createCachedSession(presenceSessionState, cfg && cfg.presenceModelUrl, 'presence');
     }
 
+    async function getMmrWorkerPool() {
+        if (mmrWorkerPoolState.pool) return mmrWorkerPoolState.pool;
+        if (mmrWorkerPoolState.failed) return null;
+        if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL !== 'function' || typeof URL.createObjectURL !== 'function') {
+            return null;
+        }
+        var cfg = getConfig();
+        if (!cfg || !cfg.enabled || cfg.useWorkerPool === false || !cfg.wasmRoot || !cfg.presenceModelUrl) {
+            return null;
+        }
+        if (!mmrWorkerPoolState.promise) {
+            mmrWorkerPoolState.promise = (async function () {
+                try {
+                    var hc = (global.navigator && Number(global.navigator.hardwareConcurrency)) || 4;
+                    var workerCount = Math.max(1, Math.min(4, Math.ceil(hc / 2)));
+                    var wasmRootUrl = resolveAbsoluteUrl(cfg.wasmRoot);
+                    var ortUrl = resolveAbsoluteUrl(cfg.ortWasmScriptUrl || (wasmRootUrl + 'ort.wasm.min.js'));
+                    var presUrl = resolveAbsoluteUrl(cfg.presenceModelUrl);
+                    var digUrl = cfg.modelUrl ? resolveAbsoluteUrl(cfg.modelUrl) : null;
+
+                    var fetches = [fetch(presUrl)];
+                    fetches.push(digUrl ? fetch(digUrl) : Promise.resolve(null));
+                    fetches.push(fetch(wasmRootUrl + 'ort-wasm-simd-threaded.wasm').catch(function () { return null; }));
+                    var resps = await Promise.all(fetches);
+                    if (!resps[0] || !resps[0].ok) throw new Error('Failed to fetch presence model');
+                    var presBytes = await resps[0].arrayBuffer();
+                    var digBytes = (resps[1] && resps[1].ok) ? await resps[1].arrayBuffer() : null;
+                    var wasmBytes = (resps[2] && resps[2].ok) ? await resps[2].arrayBuffer() : null;
+
+                    var workerSrc = [
+                        'self.onmessage = async function (event) {',
+                        '  var msg = event.data;',
+                        '  try {',
+                        '    if (msg.type === "init") {',
+                        '      importScripts(msg.ortUrl);',
+                        '      if (self.ort && self.ort.env && self.ort.env.wasm) {',
+                        '        self.ort.env.wasm.wasmPaths = msg.wasmRoot;',
+                        '        self.ort.env.wasm.numThreads = 1;',
+                        '        if (msg.wasmBuffer) self.ort.env.wasm.wasmBinary = new Uint8Array(msg.wasmBuffer);',
+                        '      }',
+                        '      self._pres = await self.ort.InferenceSession.create(new Uint8Array(msg.presBuffer), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });',
+                        '      self._presIn = self._pres.inputNames[0]; self._presOut = self._pres.outputNames[0];',
+                        '      if (msg.digBuffer) {',
+                        '        self._dig = await self.ort.InferenceSession.create(new Uint8Array(msg.digBuffer), { executionProviders: ["wasm"], graphOptimizationLevel: "all" });',
+                        '        self._digIn = self._dig.inputNames[0]; self._digOut = self._dig.outputNames[0];',
+                        '      }',
+                        '      self.postMessage({ type: "ready" });',
+                        '      return;',
+                        '    }',
+                        '    if (msg.type === "run") {',
+                        '      var sess = msg.kind === "digit" ? self._dig : self._pres;',
+                        '      var inName = msg.kind === "digit" ? self._digIn : self._presIn;',
+                        '      var outName = msg.kind === "digit" ? self._digOut : self._presOut;',
+                        '      var data = new Float32Array(msg.buffer);',
+                        '      var tensor = new self.ort.Tensor("float32", data, msg.dims);',
+                        '      var feeds = {}; feeds[inName] = tensor;',
+                        '      var outMap = await sess.run(feeds, [outName]);',
+                        '      var outData = outMap[outName].data;',
+                        '      var result = new Float32Array(outData.length); result.set(outData);',
+                        '      self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                        '    }',
+                        '  } catch (err) {',
+                        '    self.postMessage({ type: "error", id: msg && msg.id, message: err && err.message ? err.message : String(err) });',
+                        '  }',
+                        '};'
+                    ].join('\n');
+
+                    var blobUrl = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }));
+                    var workers = [], idle = [], queue = [], nextJobId = 1, destroyed = false;
+                    function destroyAll() {
+                        destroyed = true;
+                        for (var i = 0; i < workers.length; i++) { try { workers[i].worker.terminate(); } catch (_e) {} }
+                        workers = []; idle = [];
+                        try { URL.revokeObjectURL(blobUrl); } catch (_e) {}
+                    }
+                    function pump() {
+                        while (!destroyed && idle.length && queue.length) {
+                            var pickedIdx = -1;
+                            for (var qi = 0; qi < queue.length; qi++) {
+                                if (queue[qi].kind !== 'digit') { pickedIdx = qi; break; }
+                                if (idle.some(function (s) { return s.hasDigit; })) { pickedIdx = qi; break; }
+                            }
+                            if (pickedIdx < 0) break;
+                            var job = queue.splice(pickedIdx, 1)[0];
+                            var slotIdx = job.kind === 'digit'
+                                ? idle.findIndex(function (s) { return s.hasDigit; })
+                                : 0;
+                            var slot = idle.splice(slotIdx, 1)[0];
+                            slot.currentJob = job;
+                            slot.worker.postMessage({
+                                type: 'run', id: job.id, kind: job.kind, dims: job.dims, buffer: job.buffer
+                            }, [job.buffer]);
+                        }
+                    }
+
+                    var initPromises = [];
+                    for (var w = 0; w < workerCount; w++) {
+                        initPromises.push(new Promise(function (resolve, reject) {
+                            var worker = new Worker(blobUrl);
+                            var hasDigit = (w === 0 && !!digBytes);
+                            var slot = { worker: worker, currentJob: null, hasDigit: hasDigit };
+                            var initialized = false;
+                            workers.push(slot);
+                            worker.onerror = function (ev) {
+                                var err = new Error(ev && ev.message ? ev.message : 'MMR worker error');
+                                if (!initialized) reject(err);
+                                else if (slot.currentJob) { var fj = slot.currentJob; slot.currentJob = null; fj.reject(err); }
+                            };
+                            worker.onmessage = function (ev) {
+                                var msg = ev.data;
+                                if (!initialized) {
+                                    if (msg && msg.type === 'ready') { initialized = true; idle.push(slot); resolve(slot); }
+                                    else reject(new Error(msg && msg.message ? msg.message : 'MMR worker init failed'));
+                                    return;
+                                }
+                                var job = slot.currentJob; slot.currentJob = null;
+                                if (!destroyed) idle.push(slot);
+                                if (job) {
+                                    if (msg && msg.type === 'result') job.resolve(new Float32Array(msg.buffer));
+                                    else job.reject(new Error(msg && msg.message ? msg.message : 'MMR inference failed'));
+                                }
+                                pump();
+                            };
+                            var pBuf = (w === workerCount - 1) ? presBytes : presBytes.slice(0);
+                            var transfers = [pBuf];
+                            var dBuf = hasDigit ? digBytes : null;
+                            if (dBuf) transfers.push(dBuf);
+                            var wBuf = wasmBytes ? ((w === workerCount - 1) ? wasmBytes : wasmBytes.slice(0)) : null;
+                            if (wBuf) transfers.push(wBuf);
+                            worker.postMessage({
+                                type: 'init', ortUrl: ortUrl, wasmRoot: wasmRootUrl,
+                                presBuffer: pBuf, digBuffer: dBuf, wasmBuffer: wBuf
+                            }, transfers);
+                        }));
+                    }
+                    await Promise.all(initPromises);
+                    mmrWorkerPoolState.pool = {
+                        workerCount: workerCount,
+                        hasDigit: !!digBytes,
+                        runChunk: function (kind, floatArr, dims) {
+                            return new Promise(function (resolve, reject) {
+                                if (destroyed) { reject(new Error('MMR pool destroyed')); return; }
+                                queue.push({ id: nextJobId++, kind: kind, dims: dims, buffer: floatArr.buffer, resolve: resolve, reject: reject });
+                                pump();
+                            });
+                        },
+                        destroy: destroyAll
+                    };
+                    return mmrWorkerPoolState.pool;
+                } catch (err) {
+                    mmrWorkerPoolState.failed = true;
+                    console.warn('[MultimeasureRestDetect] Worker pool unavailable, using main-thread session:', err && err.message ? err.message : err);
+                    return null;
+                }
+            })();
+        }
+        return mmrWorkerPoolState.promise;
+    }
+
     async function predictPresenceOnnx(crops) {
         var n = crops.length;
         if (!n) return new Float32Array(0);
+        var cropSize = PRESENCE_H * PRESENCE_W;
+        var pool = await getMmrWorkerPool();
+        if (pool) {
+            var chunkCount = (pool.workerCount > 1 && n >= 16) ? Math.min(pool.workerCount, Math.ceil(n / 16)) : 1;
+            if (chunkCount === 1) {
+                var single = new Float32Array(n * cropSize);
+                for (var s = 0; s < n; s++) single.set(crops[s], s * cropSize);
+                return pool.runChunk('presence', single, [n, PRESENCE_H, PRESENCE_W, 1]);
+            }
+            var promises = [], base = Math.floor(n / chunkCount), rem = n % chunkCount, off = 0;
+            for (var c = 0; c < chunkCount; c++) {
+                var len = base + (c < rem ? 1 : 0);
+                var chunk = new Float32Array(len * cropSize);
+                for (var p = 0; p < len; p++) chunk.set(crops[off + p], p * cropSize);
+                off += len;
+                promises.push(pool.runChunk('presence', chunk, [len, PRESENCE_H, PRESENCE_W, 1]));
+            }
+            var outs = await Promise.all(promises);
+            var merged = new Float32Array(n);
+            var wIdx = 0;
+            for (var o = 0; o < outs.length; o++) {
+                merged.set(outs[o], wIdx);
+                wIdx += outs[o].length;
+            }
+            return merged;
+        }
         var session = await getPresenceSession();
         if (!session) return null;
-        var cropSize = PRESENCE_H * PRESENCE_W;
         var batch = new Float32Array(n * cropSize);
         for (var i = 0; i < n; i++) {
             batch.set(crops[i], i * cropSize);
@@ -128,6 +313,15 @@
     async function predictBlobsOnnx(blobs) {
         var n = blobs.length;
         if (!n) return [];
+        var pool = await getMmrWorkerPool();
+        if (pool && pool.hasDigit) {
+            var batchW = new Float32Array(n * 28 * 28);
+            for (var iw = 0; iw < n; iw++) batchW.set(blobs[iw], iw * 784);
+            var dataW = await pool.runChunk('digit', batchW, [n, 28, 28, 1]);
+            var rowsW = new Array(n);
+            for (var rw = 0; rw < n; rw++) rowsW[rw] = dataW.subarray(rw * 11, (rw + 1) * 11);
+            return rowsW;
+        }
         var session = await getSession();
         if (!session) return null;
         var batch = new Float32Array(n * 28 * 28);
@@ -158,36 +352,97 @@
         return gray;
     }
 
-    function resizeGrayToFloatInk(srcGray, srcW, srcH, dstW, dstH, useArea) {
+    // Reusable scratch buffers to avoid per-measure TypedArray allocations (100+ crops/page)
+    var _rsHtmp = new Float32Array(0);
+    var _rsIx0 = new Int32Array(0);
+    var _rsIx1 = new Int32Array(0);
+    var _rsSx0 = new Float64Array(0);
+    var _rsSx1 = new Float64Array(0);
+    var _rsInvWx = new Float64Array(0);
+    var _cropPatchBuf = new Uint8Array(0);
+    var _refineProfBuf = new Float32Array(0);
+
+    function resizeGrayRegionToFloatInk(srcGray, srcStride, offX, offY, srcW, srcH, dstW, dstH, useArea) {
         var out = new Float32Array(dstW * dstH);
         if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) return out;
         if (useArea) {
+            // Separable 2-pass exact area interpolation: O(srcH * srcW + srcH * dstW)
             var scaleX = srcW / dstW;
             var scaleY = srcH / dstH;
+            var needTmp = srcH * dstW;
+            if (_rsHtmp.length < needTmp) _rsHtmp = new Float32Array(needTmp);
+            if (_rsIx0.length < dstW) {
+                _rsIx0 = new Int32Array(dstW);
+                _rsIx1 = new Int32Array(dstW);
+                _rsSx0 = new Float64Array(dstW);
+                _rsSx1 = new Float64Array(dstW);
+                _rsInvWx = new Float64Array(dstW);
+            }
+            var hTmp = _rsHtmp;
+            var ix0Arr = _rsIx0;
+            var ix1Arr = _rsIx1;
+            var sx0Arr = _rsSx0;
+            var sx1Arr = _rsSx1;
+            var invWxArr = _rsInvWx;
+            for (var dx = 0; dx < dstW; dx++) {
+                var sx0 = dx * scaleX;
+                var sx1 = (dx + 1) * scaleX;
+                var ix0 = Math.floor(sx0);
+                var ix1 = Math.min(srcW, Math.ceil(sx1));
+                ix0Arr[dx] = ix0;
+                ix1Arr[dx] = ix1;
+                sx0Arr[dx] = sx0;
+                sx1Arr[dx] = sx1;
+                var wTot = 0;
+                for (var sxW = ix0; sxW < ix1; sxW++) {
+                    wTot += (sxW + 1 < sx1 ? sxW + 1 : sx1) - (sxW > sx0 ? sxW : sx0);
+                }
+                invWxArr[dx] = wTot > 0 ? (1.0 / wTot) : 0;
+            }
+            for (var sy = 0; sy < srcH; sy++) {
+                var srcRow = (offY + sy) * srcStride + offX;
+                var tmpRow = sy * dstW;
+                for (var dx2 = 0; dx2 < dstW; dx2++) {
+                    var xLo = ix0Arr[dx2];
+                    var xHi = ix1Arr[dx2];
+                    var f0 = sx0Arr[dx2];
+                    var f1 = sx1Arr[dx2];
+                    var hSum = 0.0;
+                    if (xHi - xLo === 1) {
+                        var wxSingle = (xLo + 1 < f1 ? xLo + 1 : f1) - (xLo > f0 ? xLo : f0);
+                        hSum = srcGray[srcRow + xLo] * wxSingle;
+                    } else if (xHi > xLo) {
+                        var wFirst = (xLo + 1 < f1 ? xLo + 1 : f1) - (xLo > f0 ? xLo : f0);
+                        hSum = srcGray[srcRow + xLo] * wFirst;
+                        var xLast = xHi - 1;
+                        for (var sx = xLo + 1; sx < xLast; sx++) {
+                            hSum += srcGray[srcRow + sx];
+                        }
+                        var wLast = (xLast + 1 < f1 ? xLast + 1 : f1) - (xLast > f0 ? xLast : f0);
+                        hSum += srcGray[srcRow + xLast] * wLast;
+                    }
+                    hTmp[tmpRow + dx2] = hSum * invWxArr[dx2];
+                }
+            }
             for (var dy = 0; dy < dstH; dy++) {
                 var sy0 = dy * scaleY;
                 var sy1 = (dy + 1) * scaleY;
                 var iy0 = Math.floor(sy0);
                 var iy1 = Math.min(srcH, Math.ceil(sy1));
-                for (var dx = 0; dx < dstW; dx++) {
-                    var sx0 = dx * scaleX;
-                    var sx1 = (dx + 1) * scaleX;
-                    var ix0 = Math.floor(sx0);
-                    var ix1 = Math.min(srcW, Math.ceil(sx1));
-                    var sum = 0.0;
-                    var wsum = 0.0;
-                    for (var sy = iy0; sy < iy1; sy++) {
-                        var wy = Math.min(sy + 1, sy1) - Math.max(sy, sy0);
-                        var rowOff = sy * srcW;
-                        for (var sx = ix0; sx < ix1; sx++) {
-                            var wx = Math.min(sx + 1, sx1) - Math.max(sx, sx0);
-                            var wt = wx * wy;
-                            sum += srcGray[rowOff + sx] * wt;
-                            wsum += wt;
-                        }
+                var wySum = 0.0;
+                for (var syW = iy0; syW < iy1; syW++) {
+                    wySum += (syW + 1 < sy1 ? syW + 1 : sy1) - (syW > sy0 ? syW : sy0);
+                }
+                var invWy = wySum > 0 ? (1.0 / wySum) : 0;
+                var outRow = dy * dstW;
+                for (var dx3 = 0; dx3 < dstW; dx3++) {
+                    var vSum = 0.0;
+                    for (var sy2 = iy0; sy2 < iy1; sy2++) {
+                        var wy = (sy2 + 1 < sy1 ? sy2 + 1 : sy1) - (sy2 > sy0 ? sy2 : sy0);
+                        vSum += hTmp[sy2 * dstW + dx3] * wy;
                     }
-                    var val = wsum > 0 ? Math.round(sum / wsum) : 255;
-                    out[dy * dstW + dx] = (255.0 - val) / 255.0;
+                    var val = invWy > 0 ? Math.round(vSum * invWy) : 255;
+                    out[outRow + dx3] = (255.0 - val) / 255.0;
                 }
             }
         } else {
@@ -196,15 +451,17 @@
                 var yLo = Math.max(0, Math.min(srcH - 1, Math.floor(fy)));
                 var yHi = Math.max(0, Math.min(srcH - 1, yLo + 1));
                 var ty = Math.max(0, Math.min(1, fy - yLo));
+                var rowLo = (offY + yLo) * srcStride + offX;
+                var rowHi = (offY + yHi) * srcStride + offX;
                 for (var bx = 0; bx < dstW; bx++) {
                     var fx = (bx + 0.5) * (srcW / dstW) - 0.5;
                     var xLo = Math.max(0, Math.min(srcW - 1, Math.floor(fx)));
                     var xHi = Math.max(0, Math.min(srcW - 1, xLo + 1));
                     var tx = Math.max(0, Math.min(1, fx - xLo));
-                    var v00 = srcGray[yLo * srcW + xLo];
-                    var v01 = srcGray[yLo * srcW + xHi];
-                    var v10 = srcGray[yHi * srcW + xLo];
-                    var v11 = srcGray[yHi * srcW + xHi];
+                    var v00 = srcGray[rowLo + xLo];
+                    var v01 = srcGray[rowLo + xHi];
+                    var v10 = srcGray[rowHi + xLo];
+                    var v11 = srcGray[rowHi + xHi];
                     var v0 = v00 + (v01 - v00) * tx;
                     var v1 = v10 + (v11 - v10) * tx;
                     var interp = Math.round(v0 + (v1 - v0) * ty);
@@ -213,6 +470,10 @@
             }
         }
         return out;
+    }
+
+    function resizeGrayToFloatInk(srcGray, srcW, srcH, dstW, dstH, useArea) {
+        return resizeGrayRegionToFloatInk(srcGray, srcW, 0, 0, srcW, srcH, dstW, dstH, useArea);
     }
 
     function extractPresenceCrop(gray, gw, gh, x0, x1, top, bot, sp) {
@@ -227,17 +488,21 @@
         var sx1 = Math.min(gw, x1);
         if (sy1 <= sy0 || sx1 <= sx0) return null;
 
-        var patch = new Uint8Array(pw * ph);
-        patch.fill(255);
+        var useArea = pw > PRESENCE_W || ph > PRESENCE_H;
+        if (sy0 === y0 && sy1 === y1 && sx0 === x0 && sx1 === x1) {
+            return resizeGrayRegionToFloatInk(gray, gw, x0, y0, pw, ph, PRESENCE_W, PRESENCE_H, useArea);
+        }
+        var need = pw * ph;
+        if (_cropPatchBuf.length < need) _cropPatchBuf = new Uint8Array(need);
+        var patch = _cropPatchBuf;
+        patch.fill(255, 0, need);
+        var copyW = sx1 - sx0;
         for (var y = sy0; y < sy1; y++) {
             var dstRow = (y - y0) * pw + (sx0 - x0);
             var srcRow = y * gw + sx0;
-            for (var x = 0; x < sx1 - sx0; x++) {
-                patch[dstRow + x] = gray[srcRow + x];
-            }
+            patch.set(gray.subarray(srcRow, srcRow + copyW), dstRow);
         }
-        var useArea = pw > PRESENCE_W || ph > PRESENCE_H;
-        return resizeGrayToFloatInk(patch, pw, ph, PRESENCE_W, PRESENCE_H, useArea);
+        return resizeGrayRegionToFloatInk(patch, pw, 0, 0, pw, ph, PRESENCE_W, PRESENCE_H, useArea);
     }
 
     function normalizeDigitBlob(cropGray, w, h) {
@@ -375,7 +640,8 @@
         var profLen = y1 - y0;
         if (profLen <= 0) return [estTop, estBot, sp];
 
-        var prof = new Float32Array(profLen);
+        if (_refineProfBuf.length < profLen) _refineProfBuf = new Float32Array(profLen);
+        var prof = _refineProfBuf;
         var invW = 1.0 / spanW;
         for (var y = y0; y < y1; y++) {
             var rowOff = y * gw;
@@ -979,7 +1245,7 @@
 
             if (!signals[sysIdx]) {
                 signals[sysIdx] = {
-                    t: 0.394,
+                    t: 0.534,
                     sp: Math.round(((group.edges[0][1] - group.edges[0][0]) / 4.0) * 100) / 100,
                     gap: 0,
                     trim: 0,
@@ -1303,6 +1569,12 @@
         REVIEW_BELOW_PROB: REVIEW_BELOW_PROB,
         isAvailable: isAvailable,
         isPresenceAvailable: isPresenceAvailable,
+        loadAsync: async function () {
+            var pool = await getMmrWorkerPool();
+            if (pool) return pool;
+            if (isPresenceAvailable()) await getPresenceSession();
+            return getSession();
+        },
         getSession: getSession,
         getPresenceSession: getPresenceSession,
         extractPresenceCrop: extractPresenceCrop,

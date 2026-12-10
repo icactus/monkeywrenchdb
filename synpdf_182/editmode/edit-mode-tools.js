@@ -1257,7 +1257,15 @@ async function prepareBarlineDetectionModel() {
     try {
         if (!barlineModelPreparation) {
             // Paint the model-loading message before downloading and initializing.
-            barlineModelPreparation = yieldBarlineDetection().then(function () { return BarlinePatchCNN.loadAsync(); }).then(function () {
+            barlineModelPreparation = yieldBarlineDetection().then(function () {
+                var tasks = [BarlinePatchCNN.loadAsync()];
+                if (typeof SynpdfMultimeasureRestDetect !== 'undefined' &&
+                    typeof SynpdfMultimeasureRestDetect.loadAsync === 'function' &&
+                    SynpdfMultimeasureRestDetect.isAvailable && SynpdfMultimeasureRestDetect.isAvailable()) {
+                    tasks.push(SynpdfMultimeasureRestDetect.loadAsync().catch(function () {}));
+                }
+                return Promise.all(tasks);
+            }).then(function () {
                 barlineModelPrepared = true;
             });
         }
@@ -1694,7 +1702,7 @@ function normalizeDetectedSystemBarlines(system, detectedBarlines, existingBarli
 
 function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     options = options || {};
-    var threshold = Number.isFinite(options.threshold) ? options.threshold : 0.394;
+    var threshold = Number.isFinite(options.threshold) ? options.threshold : 0.534;
     var bars = Array.isArray(finalBarlines) ? finalBarlines : [];
     var leftAbs = bars.length > 0 ? Math.abs(bars[0]) : Math.abs(system?.xs?.x1 || 0);
     var rightAbs = bars.length > 1 ? Math.abs(bars[bars.length - 1]) : Math.abs(system?.xs?.x2 || 0);
@@ -5117,12 +5125,45 @@ function findDivisiBridges(upper, lower, image, minimumBridges) {
         var top = getSystemTopBottomAtX(upper, x), bottom = getSystemTopBottomAtX(lower, x);
         var y1 = Math.max(0, Math.round(top.top)), y2 = Math.min(height - 1, Math.round(bottom.bottom));
         var gapTop = Math.round(top.bottom) + 1, gapBottom = Math.round(bottom.top) - 1;
-        var covered = 0, gapCovered = 0, sides = 0, centerCovered = 0;
+        var gapLen = Math.max(1, gapBottom - gapTop + 1);
+        var maxGapMisses = Math.floor(gapLen * 0.1 + 1e-9);
         var hasLeft1 = x - 1 >= 0 && x - 1 < imgWidth;
         var hasMid = x >= 0 && x < imgWidth;
         var hasRight1 = x + 1 >= 0 && x + 1 < imgWidth;
         var hasLeftStep = x - step >= 0 && x - step < imgWidth;
         var hasRightStep = x + step >= 0 && x + step < imgWidth;
+
+        // Exact early-exit: a bridge must cover >= 90% of the inter-staff gap.
+        // Checking the gap first skips 99%+ of columns without scanning full staff heights or side offsets.
+        var gapCovered = 0;
+        var gapMisses = 0;
+        var gapStartY = Math.max(y1, gapTop);
+        var gapEndY = Math.min(y2, gapBottom);
+        if (gapStartY <= gapEndY) {
+            if (rgbSums) {
+                for (var gy = gapStartY; gy <= gapEndY; gy++) {
+                    var gRow = gy * imgWidth;
+                    var gInk = (hasMid && rgbSums[gRow + x] < 450) ||
+                        (hasLeft1 && rgbSums[gRow + x - 1] < 450) ||
+                        (hasRight1 && rgbSums[gRow + x + 1] < 450) ? 1 : 0;
+                    if (gInk) gapCovered++;
+                    else if (++gapMisses > maxGapMisses) break;
+                }
+            } else {
+                var gxB = x * 4, gxm1B = (x - 1) * 4, gxp1B = (x + 1) * 4;
+                for (var gy2 = gapStartY; gy2 <= gapEndY; gy2++) {
+                    var gRowOff = gy2 * stride;
+                    var gInk2 = (hasMid && (pixelData[gRowOff + gxB] + pixelData[gRowOff + gxB + 1] + pixelData[gRowOff + gxB + 2] < 450)) ||
+                        (hasLeft1 && (pixelData[gRowOff + gxm1B] + pixelData[gRowOff + gxm1B + 1] + pixelData[gRowOff + gxm1B + 2] < 450)) ||
+                        (hasRight1 && (pixelData[gRowOff + gxp1B] + pixelData[gRowOff + gxp1B + 1] + pixelData[gRowOff + gxp1B + 2] < 450)) ? 1 : 0;
+                    if (gInk2) gapCovered++;
+                    else if (++gapMisses > maxGapMisses) break;
+                }
+            }
+        }
+        if (gapCovered / gapLen < 0.9) continue;
+
+        var covered = 0, sides = 0, centerCovered = 0;
         if (rgbSums) {
             for (var y = y1; y <= y2; y++) {
                 var rowBase = y * imgWidth;
@@ -5130,7 +5171,6 @@ function findDivisiBridges(upper, lower, image, minimumBridges) {
                 var ink = dMid || (hasLeft1 && rgbSums[rowBase + x - 1] < 450) || (hasRight1 && rgbSums[rowBase + x + 1] < 450) ? 1 : 0;
                 covered += ink;
                 centerCovered += dMid;
-                if (y >= gapTop && y <= gapBottom) gapCovered += ink;
                 var dLS = hasLeftStep && rgbSums[rowBase + x - step] < 450 ? 1 : 0;
                 var dRS = hasRightStep && rgbSums[rowBase + x + step] < 450 ? 1 : 0;
                 sides += (dLS + dRS) * 0.5;
@@ -5146,14 +5186,13 @@ function findDivisiBridges(upper, lower, image, minimumBridges) {
                     (hasRight1 && (pixelData[rowOff + xp1Byte] + pixelData[rowOff + xp1Byte + 1] + pixelData[rowOff + xp1Byte + 2] < 450)) ? 1 : 0;
                 covered += ink;
                 centerCovered += dMid;
-                if (y >= gapTop && y <= gapBottom) gapCovered += ink;
                 var dLS = hasLeftStep && (pixelData[rowOff + xlsByte] + pixelData[rowOff + xlsByte + 1] + pixelData[rowOff + xlsByte + 2] < 450) ? 1 : 0;
                 var dRS = hasRightStep && (pixelData[rowOff + xrsByte] + pixelData[rowOff + xrsByte + 1] + pixelData[rowOff + xrsByte + 2] < 450) ? 1 : 0;
                 sides += (dLS + dRS) * 0.5;
             }
         }
         var span = y2 - y1 + 1;
-        if (span > 0 && covered / span >= 0.85 && gapCovered / Math.max(1, gapBottom - gapTop + 1) >= 0.9 &&
+        if (span > 0 && covered / span >= 0.85 && gapCovered / gapLen >= 0.9 &&
             (covered - sides) / span >= 0.35) {
             if (!bridges.length || x - bridges[bridges.length - 1] > 3 * sp) {
                 bridges.push(x); bridgeScores.push(centerCovered);
@@ -5273,7 +5312,7 @@ async function splitAutoDivisiSystem(pageNumber, systemIndex, image) {
         var bars = [], diagnostics = [];
         for (var index = 0; index < staves.length; index++) {
             await updateBarlineDetectionProgress(pageNumber, index, staves.length);
-            var opts = { classifierMode: 'cnn_only', allowV1Fallback: false, cnnThreshold: 0.394, diagnostics: [], perfStats: {} };
+            var opts = { classifierMode: 'cnn_only', allowV1Fallback: false, cnnThreshold: 0.534, diagnostics: [], perfStats: {} };
             var detected = await BarlineDetectV2.findBarLinesV2(staves[index], image.stride, image.pixelData, image.width, opts);
             if (!Array.isArray(detected) || detected.length < 2 || !detected.every(Number.isFinite)) throw new Error('Could not detect barlines for each single staff.');
             bars.push(normalizeDetectedSystemBarlines(staves[index], detected, []));
@@ -5751,7 +5790,7 @@ function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, di
     }
     if (page.reviewSignals?.length === page.cxs.length + removeCount - (system ? 1 : 0)) {
         const replacement = system && diagnostics && typeof buildSystemReviewSignals === 'function'
-            ? [buildSystemReviewSignals(system, bars, diagnostics, { threshold: 0.394 })]
+            ? [buildSystemReviewSignals(system, bars, diagnostics, { threshold: 0.534 })]
             : (system ? [null] : []);
         page.reviewSignals.splice(index, removeCount, ...replacement);
     }
@@ -5780,7 +5819,7 @@ async function insertClickedStaff(metrics, pageNumber, system, image) {
         if (useCnn) {
             await prepareBarlineDetectionModel();
             const detected = await BarlineDetectV2.findBarLinesV2(system, image.stride, image.pixelData, image.width,
-                { classifierMode: 'cnn_only', cnnThreshold: 0.394, allowV1Fallback: false, diagnostics });
+                { classifierMode: 'cnn_only', cnnThreshold: 0.534, allowV1Fallback: false, diagnostics });
             bars = normalizeDetectedSystemBarlines(system, detected, undefined, image);
         } else {
             bars = detectMergedSystemBarlines(image, system, getSystemEstimatedSpatium(system));
@@ -6348,6 +6387,405 @@ $(document).ready(function () {
         seedMetricStorageFromMemory();
     });
 
+    var barlinePageWorkerPoolState = { promise: null, pool: null, failed: false };
+
+    function extractColumnZeroEditorFunctions(sourceText) {
+        var text = String(sourceText || '').replace(/\r\n/g, '\n');
+        var out = [];
+        var re = /^(?:async )?function\s+[\w$]+\s*\(/gm;
+        var match;
+        while ((match = re.exec(text)) !== null) {
+            var endIdx = text.indexOf('\n}', re.lastIndex);
+            if (endIdx < 0) break;
+            out.push(text.slice(match.index, endIdx + 2));
+            re.lastIndex = endIdx + 2;
+        }
+        return out.join('\n');
+    }
+
+    function findLoadedScriptUrl(filename) {
+        if (typeof document === 'undefined' || !document.scripts) return null;
+        for (var i = 0; i < document.scripts.length; i++) {
+            var src = document.scripts[i] && document.scripts[i].src;
+            if (!src) continue;
+            var clean = src.split(/[?#]/)[0];
+            if (clean.endsWith('/' + filename) || clean === filename) return src;
+        }
+        try {
+            if (typeof window !== 'undefined' && window.location && window.location.href) {
+                return new URL(filename, window.location.href).href;
+            }
+        } catch (_e) { /* ignore */ }
+        return null;
+    }
+
+    function canUseBarlinePageWorkerPool() {
+        if (barlinePageWorkerPoolState.failed) return false;
+        if (typeof Worker !== 'function' || typeof Blob !== 'function' ||
+            typeof URL !== 'function' || typeof URL.createObjectURL !== 'function' ||
+            typeof fetch !== 'function') {
+            return false;
+        }
+        var cfg = typeof BarlinePatchCnnOnnxConfig !== 'undefined' ? BarlinePatchCnnOnnxConfig : null;
+        if (!cfg || !cfg.enabled || !cfg.modelUrl || !cfg.wasmRoot || cfg.usePageWorkerPool === false) {
+            return false;
+        }
+        return true;
+    }
+
+    async function getBarlinePageWorkerPool() {
+        if (barlinePageWorkerPoolState.pool) return barlinePageWorkerPoolState.pool;
+        if (!canUseBarlinePageWorkerPool()) return null;
+        if (!barlinePageWorkerPoolState.promise) {
+            barlinePageWorkerPoolState.promise = (async function () {
+                try {
+                    var cfg = BarlinePatchCnnOnnxConfig;
+                    var mmrCfg = typeof RestDigitCnnOnnxConfig !== 'undefined' ? RestDigitCnnOnnxConfig : null;
+                    var resolveUrl = function (u) {
+                        if (!u) return null;
+                        try { return new URL(u, window.location.href).href; } catch (_e) { return u; }
+                    };
+
+                    var wasmRootUrl = resolveUrl(cfg.wasmRoot);
+                    var ortUrl = resolveUrl(cfg.ortWasmScriptUrl || (wasmRootUrl + 'ort.wasm.min.js'));
+                    var runtimeUrl = findLoadedScriptUrl('barline-patch-cnn-runtime.js');
+                    var barlineDetectUrl = findLoadedScriptUrl('barline-detect-v2.js');
+                    var mmrDetectUrl = findLoadedScriptUrl('multimeasure-rest-detect.js');
+                    var synpdfUrl = findLoadedScriptUrl('synpdf-edit-mode.js');
+                    var toolsUrl = findLoadedScriptUrl('edit-mode-tools.js');
+                    if (!ortUrl || !runtimeUrl || !barlineDetectUrl || !synpdfUrl || !toolsUrl) {
+                        throw new Error('Missing script URLs for page worker pool');
+                    }
+
+                    var modelUrl = resolveUrl(cfg.modelUrl);
+                    var metaUrl = cfg.metadataUrl ? resolveUrl(cfg.metadataUrl) : null;
+                    var mmrPresUrl = (mmrCfg && mmrCfg.enabled && mmrCfg.presenceModelUrl) ? resolveUrl(mmrCfg.presenceModelUrl) : null;
+                    var mmrDigUrl = (mmrCfg && mmrCfg.enabled && mmrCfg.modelUrl) ? resolveUrl(mmrCfg.modelUrl) : null;
+
+                    var resps = await Promise.all([
+                        fetch(synpdfUrl),
+                        fetch(toolsUrl),
+                        fetch(modelUrl),
+                        metaUrl ? fetch(metaUrl, { cache: 'no-store' }) : Promise.resolve(null),
+                        fetch(wasmRootUrl + 'ort-wasm-simd-threaded.wasm').catch(function () { return null; }),
+                        mmrPresUrl ? fetch(mmrPresUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        mmrDigUrl ? fetch(mmrDigUrl).catch(function () { return null; }) : Promise.resolve(null)
+                    ]);
+                    if (!resps[0].ok || !resps[1].ok || !resps[2].ok) {
+                        throw new Error('Failed to fetch page worker assets');
+                    }
+                    var synpdfText = await resps[0].text();
+                    var toolsText = await resps[1].text();
+                    var editorDefs = extractColumnZeroEditorFunctions(synpdfText) + '\n' + extractColumnZeroEditorFunctions(toolsText);
+                    var barlineModelBytes = await resps[2].arrayBuffer();
+                    var barlineMeta = (resps[3] && resps[3].ok) ? await resps[3].json() : { input_shape: [64, 32, 1], crop_config: { x_spatiums: 1.5, y_spatiums: 1.0 } };
+                    var wasmBytes = (resps[4] && resps[4].ok) ? await resps[4].arrayBuffer() : null;
+                    var mmrPresBytes = (resps[5] && resps[5].ok) ? await resps[5].arrayBuffer() : null;
+                    var mmrDigBytes = (resps[6] && resps[6].ok) ? await resps[6].arrayBuffer() : null;
+
+                    var hc = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
+                    var workerCount = Math.max(1, Math.min(Math.ceil(hc / 2), 6));
+
+                    var workerSource = [
+                        'self.window = self;',
+                        'self.$ = function (sel) { return { prop: function () { return sel === "#sysprf" && !!(self.opt$$module$synpdf && self.opt$$module$synpdf.sysprf); } }; };',
+                        'self.opt$$module$synpdf = { onestf: 1, drmpl: 0.4, drmpl2: 0.1, eerst: 0, skipn: 0, seln: 0, zwgrens: 0.7, voorna: 0.9, mtdrmpl: 0.8, dx: 5, fixwd: 2000 };',
+                        'self.skipn$$module$synpdf = 0;',
+                        'self.spatium$$module$synpdf = 10;',
+                        'self.annot_fontpx$$module$synpdf = 40;',
+                        'self.witArr$$module$synpdf = [];',
+                        'self._barlineSession = null;',
+                        'self._barlineMeta = null;',
+                        'self._mmrPresSession = null;',
+                        'self._mmrDigSession = null;',
+                        'self.onmessage = async function (event) {',
+                        '  var msg = event.data;',
+                        '  try {',
+                        '    if (msg.type === "init") {',
+                        '      importScripts(msg.ortUrl);',
+                        '      importScripts(msg.runtimeUrl);',
+                        '      importScripts(msg.barlineDetectUrl);',
+                        '      if (msg.mmrDetectUrl) importScripts(msg.mmrDetectUrl);',
+                        '      (0, eval)(msg.editorDefs);',
+                        '      if (self.ort && self.ort.env && self.ort.env.wasm) {',
+                        '        self.ort.env.wasm.wasmPaths = msg.wasmRoot;',
+                        '        self.ort.env.wasm.numThreads = 1;',
+                        '        if (msg.wasmBuffer) self.ort.env.wasm.wasmBinary = new Uint8Array(msg.wasmBuffer);',
+                        '      }',
+                        '      self._barlineMeta = msg.barlineMeta;',
+                        '      self._barlineSession = await self.ort.InferenceSession.create(new Uint8Array(msg.barlineModelBuffer), {',
+                        '        executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '      });',
+                        '      if (msg.mmrPresBuffer) {',
+                        '        self._mmrPresSession = await self.ort.InferenceSession.create(new Uint8Array(msg.mmrPresBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '      }',
+                        '      if (msg.mmrDigBuffer) {',
+                        '        self._mmrDigSession = await self.ort.InferenceSession.create(new Uint8Array(msg.mmrDigBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '      }',
+                        '      var cropFn = self.BarlinePatchCNN.cropCandidatePatch;',
+                        '      self.BarlinePatchCNN = {',
+                        '        cropCandidatePatch: cropFn,',
+                        '        predictBatchCandidatesAsync: async function (pixelData, stride, width, candidates) {',
+                        '          var meta = self._barlineMeta || { input_shape: [64, 32, 1], crop_config: { x_spatiums: 1.5, y_spatiums: 1.0 } };',
+                        '          var inShape = meta.input_shape || [64, 32, 1];',
+                        '          var ph = inShape[0], pw = inShape[1], area = ph * pw;',
+                        '          var cc = meta.crop_config || {};',
+                        '          var xSp = cc.x_spatiums != null ? cc.x_spatiums : 1.5;',
+                        '          var ySp = cc.y_spatiums != null ? cc.y_spatiums : 1.0;',
+                        '          var scores = new Array(candidates.length).fill(null);',
+                        '          var patches = [], indices = [];',
+                        '          for (var i = 0; i < candidates.length; i++) {',
+                        '            var c = candidates[i];',
+                        '            var p = cropFn(pixelData, stride, width, c.xCol, c.staffTop, c.staffBot, c.spatium, xSp, ySp, pw, ph);',
+                        '            if (!p) continue;',
+                        '            patches.push(p); indices.push(i);',
+                        '          }',
+                        '          if (!patches.length) return scores;',
+                        '          var batch = new Float32Array(patches.length * area);',
+                        '          for (var b = 0; b < patches.length; b++) batch.set(patches[b], b * area);',
+                        '          var sess = self._barlineSession;',
+                        '          var feeds = {};',
+                        '          feeds[sess.inputNames[0]] = new self.ort.Tensor("float32", batch, [patches.length, ph, pw, 1]);',
+                        '          var outMap = await sess.run(feeds, [sess.outputNames[0]]);',
+                        '          var outData = outMap[sess.outputNames[0]].data;',
+                        '          for (var k = 0; k < indices.length; k++) scores[indices[k]] = outData[k];',
+                        '          return scores;',
+                        '        }',
+                        '      };',
+                        '      self.postMessage({ type: "ready" });',
+                        '      return;',
+                        '    }',
+                        '    if (msg.type === "processPage") {',
+                        '      var tPage0 = performance.now();',
+                        '      var pixelData = new Uint8ClampedArray(msg.buffer);',
+                        '      var width = msg.width, height = msg.height, stride = msg.stride;',
+                        '      self.opt$$module$synpdf = Object.assign({}, msg.opt, { onestf: 1 });',
+                        '      self.skipn$$module$synpdf = parseInt(self.opt$$module$synpdf.skipn) || 0;',
+                        '      self.witArr$$module$synpdf = [];',
+                        '      var pageImageData = { pixelData: pixelData, stride: stride, width: width, height: height };',
+                        '      pageImageData.analysis = createPageAnalysis$$module$synpdf(pageImageData);',
+                        '      var pageData = scanPageMetrics$$module$synpdf(pageImageData, parseInt(self.opt$$module$synpdf.seln) || 0, {',
+                        '        analysis: pageImageData.analysis, skipBarlines: true',
+                        '      });',
+                        '      if (!pageData || !pageData.cxs) pageData = { cxs: [], bxs: [] };',
+                        '      if (pageData.cxs.length) {',
+                        '        pageData.bxs = pageData.cxs.map(function (sys, idx) {',
+                        '          return normalizeDetectedSystemBarlines(sys, pageData.bxs && pageData.bxs[idx], [sys.xs.x1, sys.xs.x2]);',
+                        '        });',
+                        '        if (msg.allowGapRecovery) recoverStavesInGaps(pageData, pageImageData);',
+                        '      }',
+                        '      if (msg.divisiSingles) pageData.divisiSingles = msg.divisiSingles;',
+                        '      if (msg.savedPartJumps) pageData.partJumps = msg.savedPartJumps;',
+                        '      if (!pageData.cxs || !pageData.cxs.length) {',
+                        '        self.postMessage({ type: "result", id: msg.id, result: { ok: !!msg.allowEmptyPages, empty: true, pageData: { cxs: [], bxs: [] }, systemDiagnostics: [], totalMs: performance.now() - tPage0 } });',
+                        '        return;',
+                        '      }',
+                        '      var systemsForDetection = JSON.parse(JSON.stringify(pageData.cxs));',
+                        '      systemsForDetection.forEach(function (sys, idx) { applyExistingBoundaryXs(sys, pageData.bxs && pageData.bxs[idx]); });',
+                        '      var detectionJobs = buildDivisiDetectionJobs(systemsForDetection, pageData.bxs, pageImageData, pageData.divisiSingles);',
+                        '      systemsForDetection = detectionJobs.map(function (job) { return job.system; });',
+                        '      var cnnThreshold = msg.cnnThreshold != null ? msg.cnnThreshold : 0.534;',
+                        '      var systemDiagnostics = new Array(systemsForDetection.length);',
+                        '      var systemPerf = new Array(systemsForDetection.length);',
+                        '      var v2Barlines = new Array(systemsForDetection.length);',
+                        '      var cnnIndices = [], cnnSystems = [], cnnOptsList = [];',
+                        '      for (var i = 0; i < systemsForDetection.length; i++) {',
+                        '        systemDiagnostics[i] = [];',
+                        '        systemPerf[i] = {};',
+                        '        if (detectionJobs[i].legacyBarlines) {',
+                        '          v2Barlines[i] = detectionJobs[i].legacyBarlines;',
+                        '        } else {',
+                        '          cnnIndices.push(i);',
+                        '          cnnSystems.push(systemsForDetection[i]);',
+                        '          cnnOptsList.push({ allowV1Fallback: false, classifierMode: "cnn_only", cnnThreshold: cnnThreshold, diagnostics: systemDiagnostics[i], perfStats: systemPerf[i], rgbSums: pageImageData.analysis.rgbSums });',
+                        '        }',
+                        '      }',
+                        '      if (cnnSystems.length > 0) {',
+                        '        var pageDetected = await BarlineDetectV2.findPageBarLinesCnnOnlyAsync(cnnSystems, stride, pixelData, width, cnnOptsList);',
+                        '        for (var ci = 0; ci < cnnIndices.length; ci++) v2Barlines[cnnIndices[ci]] = pageDetected[ci];',
+                        '      }',
+                        '      pageData.cxs = systemsForDetection;',
+                        '      var trimmedEnds = new Array(v2Barlines.length).fill(false);',
+                        '      pageData.bxs = v2Barlines.map(function (detectedBarlines, idx) {',
+                        '        delete pageData.cxs[idx].restSplitXs;',
+                        '        var imgForEnd = !detectionJobs[idx].legacyBarlines ? pageImageData : undefined;',
+                        '        var existing = detectionJobs[idx].bxs;',
+                        '        var rightBefore = Array.isArray(existing) && existing.length > 0 ? Math.abs(existing[existing.length - 1]) : Math.abs((pageData.cxs[idx] && pageData.cxs[idx].xs && pageData.cxs[idx].xs.x2) || 0);',
+                        '        var normalized = normalizeDetectedSystemBarlines(pageData.cxs[idx], detectedBarlines, existing, imgForEnd);',
+                        '        var rightAfter = normalized.length > 0 ? Math.abs(normalized[normalized.length - 1]) : rightBefore;',
+                        '        if (imgForEnd && rightAfter < rightBefore - 0.5) trimmedEnds[idx] = true;',
+                        '        return normalized;',
+                        '      });',
+                        '      if (typeof buildSystemReviewSignals === "function") {',
+                        '        var sameQuarterCount = Array.isArray(pageData.quarterSources) && pageData.quarterSources.length === pageData.cxs.length;',
+                        '        pageData.reviewSignals = pageData.cxs.map(function (sys, idx) {',
+                        '          return buildSystemReviewSignals(sys, pageData.bxs[idx], systemDiagnostics[idx], {',
+                        '            threshold: cnnThreshold, gapRecovered: sameQuarterCount && pageData.quarterSources[idx] === "gap_scan", trimmedEnd: trimmedEnds[idx]',
+                        '          });',
+                        '        });',
+                        '      }',
+                        '      pageData = fitPageSystemsWithStandardGeometry(pageData, pageImageData, true);',
+                        '      removeDuplicateFittedStaves(pageData, systemsForDetection, systemDiagnostics);',
+                        '      if (self.SynpdfMultimeasureRestDetect && self._mmrDigSession) {',
+                        '        var mmrOpts = {',
+                        '          autoApply: true,',
+                        '          predictFn: async function (blobs) {',
+                        '            if (!blobs.length) return [];',
+                        '            var bArr = new Float32Array(blobs.length * 784);',
+                        '            for (var bi = 0; bi < blobs.length; bi++) bArr.set(blobs[bi], bi * 784);',
+                        '            var s = self._mmrDigSession;',
+                        '            var fd = {}; fd[s.inputNames[0]] = new self.ort.Tensor("float32", bArr, [blobs.length, 28, 28, 1]);',
+                        '            var om = await s.run(fd, [s.outputNames[0]]);',
+                        '            var dt = om[s.outputNames[0]].data;',
+                        '            var rows = new Array(blobs.length);',
+                        '            for (var r = 0; r < blobs.length; r++) rows[r] = dt.subarray(r * 11, (r + 1) * 11);',
+                        '            return rows;',
+                        '          }',
+                        '        };',
+                        '        if (self._mmrPresSession) {',
+                        '          mmrOpts.presencePredictFn = async function (crops) {',
+                        '            if (!crops.length) return new Float32Array(0);',
+                        '            var sz = 64 * 96;',
+                        '            var cArr = new Float32Array(crops.length * sz);',
+                        '            for (var ci2 = 0; ci2 < crops.length; ci2++) cArr.set(crops[ci2], ci2 * sz);',
+                        '            var ps = self._mmrPresSession;',
+                        '            var pf = {}; pf[ps.inputNames[0]] = new self.ort.Tensor("float32", cArr, [crops.length, 64, 96, 1]);',
+                        '            var po = await ps.run(pf, [ps.outputNames[0]]);',
+                        '            return po[ps.outputNames[0]].data;',
+                        '          };',
+                        '        }',
+                        '        try {',
+                        '          await self.SynpdfMultimeasureRestDetect.detectPage({ gray: pageImageData.analysis.gray, width: width, height: height }, pageData, msg.metricWidth || width, mmrOpts);',
+                        '        } catch (_mmrErr) { /* skip MMR on error */ }',
+                        '      }',
+                        '      self.postMessage({ type: "result", id: msg.id, result: { ok: true, pageData: pageData, systemDiagnostics: systemDiagnostics, systemPerf: systemPerf, totalMs: performance.now() - tPage0 } });',
+                        '    }',
+                        '  } catch (err) {',
+                        '    self.postMessage({ type: "error", id: msg && msg.id, message: err && err.stack ? err.stack : (err && err.message ? err.message : String(err)) });',
+                        '  }',
+                        '};'
+                    ].join('\n');
+
+                    var blobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+                    var workers = [], idleWorkers = [], queue = [], nextJobId = 1, destroyed = false;
+
+                    function destroyAll() {
+                        destroyed = true;
+                        for (var i = 0; i < workers.length; i++) {
+                            try { workers[i].worker.terminate(); } catch (_e) { /* ignore */ }
+                        }
+                        workers = [];
+                        idleWorkers = [];
+                        try { URL.revokeObjectURL(blobUrl); } catch (_e) { /* ignore */ }
+                    }
+
+                    function pump() {
+                        while (!destroyed && idleWorkers.length > 0 && queue.length > 0) {
+                            var slot = idleWorkers.shift();
+                            var job = queue.shift();
+                            slot.currentJob = job;
+                            slot.worker.postMessage(job.payload, [job.payload.buffer]);
+                        }
+                    }
+
+                    var initPromises = [];
+                    for (var w = 0; w < workerCount; w++) {
+                        initPromises.push(new Promise(function (resolve, reject) {
+                            var worker = new Worker(blobUrl);
+                            var slot = { worker: worker, currentJob: null };
+                            var initialized = false;
+                            workers.push(slot);
+                            worker.onerror = function (errEvent) {
+                                var err = new Error(errEvent && errEvent.message ? errEvent.message : 'Page worker error');
+                                if (!initialized) reject(err);
+                                else if (slot.currentJob) {
+                                    var failedJob = slot.currentJob;
+                                    slot.currentJob = null;
+                                    failedJob.reject(err);
+                                }
+                            };
+                            worker.onmessage = function (ev) {
+                                var msg = ev.data;
+                                if (!initialized) {
+                                    if (msg && msg.type === 'ready') {
+                                        initialized = true;
+                                        idleWorkers.push(slot);
+                                        resolve(slot);
+                                    } else {
+                                        reject(new Error(msg && msg.message ? msg.message : 'Page worker init failed'));
+                                    }
+                                    return;
+                                }
+                                var job = slot.currentJob;
+                                slot.currentJob = null;
+                                if (!destroyed) idleWorkers.push(slot);
+                                if (job) {
+                                    if (msg && msg.type === 'result') job.resolve(msg.result);
+                                    else job.reject(new Error(msg && msg.message ? msg.message : 'Page worker processing failed'));
+                                }
+                                pump();
+                            };
+
+                            var isLast = (w === workerCount - 1);
+                            var bBuf = isLast ? barlineModelBytes : barlineModelBytes.slice(0);
+                            var transfers = [bBuf];
+                            var wBuf = wasmBytes ? (isLast ? wasmBytes : wasmBytes.slice(0)) : null;
+                            if (wBuf) transfers.push(wBuf);
+                            var mpBuf = mmrPresBytes ? (isLast ? mmrPresBytes : mmrPresBytes.slice(0)) : null;
+                            if (mpBuf) transfers.push(mpBuf);
+                            var mdBuf = mmrDigBytes ? (isLast ? mmrDigBytes : mmrDigBytes.slice(0)) : null;
+                            if (mdBuf) transfers.push(mdBuf);
+
+                            worker.postMessage({
+                                type: 'init',
+                                ortUrl: ortUrl,
+                                wasmRoot: wasmRootUrl,
+                                runtimeUrl: runtimeUrl,
+                                barlineDetectUrl: barlineDetectUrl,
+                                mmrDetectUrl: mmrDetectUrl,
+                                editorDefs: editorDefs,
+                                barlineMeta: barlineMeta,
+                                barlineModelBuffer: bBuf,
+                                wasmBuffer: wBuf,
+                                mmrPresBuffer: mpBuf,
+                                mmrDigBuffer: mdBuf
+                            }, transfers);
+                        }));
+                    }
+
+                    await Promise.all(initPromises);
+                    console.log('BarlinePageWorkerPool initialized (' + workerCount + ' page workers)');
+                    barlinePageWorkerPoolState.pool = {
+                        workerCount: workerCount,
+                        processPage: function (payload) {
+                            return new Promise(function (resolve, reject) {
+                                if (destroyed) {
+                                    reject(new Error('Page worker pool destroyed'));
+                                    return;
+                                }
+                                payload.type = 'processPage';
+                                payload.id = nextJobId++;
+                                queue.push({ payload: payload, resolve: resolve, reject: reject });
+                                pump();
+                            });
+                        },
+                        destroy: destroyAll
+                    };
+                    return barlinePageWorkerPoolState.pool;
+                } catch (err) {
+                    barlinePageWorkerPoolState.failed = true;
+                    console.warn('BarlinePageWorkerPool unavailable, falling back to main-thread pipeline:', err && err.message ? err.message : err);
+                    return null;
+                }
+            })();
+        }
+        return barlinePageWorkerPoolState.promise;
+    }
+
     async function runPageBarlineDetection(runMode, options) {
         options = options || {};
         if (typeof BarlineDetectV2 === 'undefined') {
@@ -6442,7 +6880,7 @@ $(document).ready(function () {
             classifierMode: runMode === 'cnn_only' ? 'cnn_only' : 'rf'
         };
         if (runMode === 'cnn_only') {
-            detectionOpts.cnnThreshold = 0.394;
+            detectionOpts.cnnThreshold = 0.534;
         }
         const systemDiagnostics = [];
         const systemRenderGeometry = [];
@@ -6468,7 +6906,8 @@ $(document).ready(function () {
                     cnnSystems.push(systemsForDetection[index]);
                     cnnOptsList.push(Object.assign({}, detectionOpts, {
                         diagnostics: systemDiagnostics[index],
-                        perfStats: systemPerf[index]
+                        perfStats: systemPerf[index],
+                        rgbSums: pageImageData.analysis && pageImageData.analysis.rgbSums ? pageImageData.analysis.rgbSums : null
                     }));
                 }
             }
@@ -6560,8 +6999,11 @@ $(document).ready(function () {
                 try {
                     const mmrMetricWidth = Number(deMetriek$$module$synpdf[0]) || width;
                     const mmrHeight = pageImageData.height || Math.floor(pixelData.length / stride);
+                    const mmrImageInput = (pageImageData.analysis && pageImageData.analysis.gray instanceof Uint8Array)
+                        ? { gray: pageImageData.analysis.gray, width: width, height: mmrHeight }
+                        : { data: pixelData, width: width, height: mmrHeight };
                     await SynpdfMultimeasureRestDetect.detectPage(
-                        { data: pixelData, width: width, height: mmrHeight },
+                        mmrImageInput,
                         pageData,
                         mmrMetricWidth,
                         { autoApply: true }
@@ -6718,10 +7160,13 @@ $(document).ready(function () {
                 return true;
             }
 
-            // Fast offscreen pipelined path: initialize the CNN model, decode PDF
-            // pages across parallel PDF.js workers, and overlap JS scanning with
-            // async CNN inference across pages.
-            var modelReadyPromise = prepareBarlineDetectionModel();
+            // Fast offscreen pipelined path: initialize page workers (or the CNN model),
+            // decode PDF pages across parallel PDF.js workers, and run complete pages in
+            // parallel Web Workers off the main thread.
+            var usePagePool = (typeof getBarlinePageWorkerPool === 'function' && lastPage >= 2 &&
+                typeof canUseBarlinePageWorkerPool === 'function' && canUseBarlinePageWorkerPool());
+            var pageWorkerPoolPromise = usePagePool ? getBarlinePageWorkerPool() : Promise.resolve(null);
+            var modelReadyPromise = usePagePool ? Promise.resolve() : prepareBarlineDetectionModel();
             var targetWidth = Number(deMetriek$$module$synpdf[0]) || Number(opt$$module$synpdf.fixwd) || 2000;
             var displayedPageNum = getDisplayedPageNumber();
             var cachedDisplayedImage = null;
@@ -6762,9 +7207,9 @@ $(document).ready(function () {
                 }
             })();
 
-            // Bounded lookahead render queue (max 3 rendered pages buffered).
+            // Bounded lookahead render queue (keep all page workers fed without unbounded RAM).
             var nextRenderPage = 1;
-            var maxBuffered = 3;
+            var maxBuffered = usePagePool ? 6 : 3;
             var readyByPage = new Map();
             var waitersByPage = new Map();
             var renderError = null;
@@ -6820,8 +7265,14 @@ $(document).ready(function () {
                         if (!isCurrent() || renderError || nextRenderPage > lastPage) break;
                         var pNum = nextRenderPage++;
                         if (cachedDisplayedImage && cachedDisplayedImage.pageNum === pNum) {
-                            publishRenderedPage(pNum, cachedDisplayedImage.imageData);
+                            var cachedCopy = cachedDisplayedImage.imageData;
                             cachedDisplayedImage = null;
+                            publishRenderedPage(pNum, {
+                                pixelData: usePagePool ? cachedCopy.pixelData.slice() : cachedCopy.pixelData,
+                                stride: cachedCopy.stride,
+                                width: cachedCopy.width,
+                                height: cachedCopy.height || Math.floor(cachedCopy.pixelData.length / cachedCopy.stride)
+                            });
                             continue;
                         }
                         var page = await doc.getPage(pNum);
@@ -6863,13 +7314,25 @@ $(document).ready(function () {
                 }
             });
 
-            await modelReadyPromise;
+            var pageWorkerPool = await pageWorkerPoolPromise;
+            if (!pageWorkerPool && usePagePool) {
+                await prepareBarlineDetectionModel();
+            } else {
+                await modelReadyPromise;
+            }
             if (!isCurrent()) return false;
 
             setSingleStaffMode(true);
             var nextProcessPage = 1;
             var pipelineError = null;
-            var pageConcurrency = Math.min(lastPage, 3);
+            var pageConcurrency = pageWorkerPool
+                ? Math.min(lastPage, pageWorkerPool.workerCount)
+                : Math.min(lastPage, 3);
+            var optSnapshot = pageWorkerPool ? Object.assign({}, opt$$module$synpdf, { onestf: 1 }) : null;
+            var scoreNameForGap = typeof scoreFnm$$module$synpdf === 'string' ? scoreFnm$$module$synpdf : '';
+            var pdfNameForGap = typeof pdfFnm$$module$synpdf === 'string' ? pdfFnm$$module$synpdf : '';
+            var partExclusionFn = typeof window !== 'undefined' && window.SynpdfAutoBarlines && window.SynpdfAutoBarlines.exclusion;
+            var allowGapRecovery = !!(partExclusionFn && !partExclusionFn(scoreNameForGap) && !partExclusionFn(pdfNameForGap));
 
             async function runPagePipelineWorker() {
                 while (isCurrent() && !pipelineError && nextProcessPage <= lastPage) {
@@ -6877,19 +7340,52 @@ $(document).ready(function () {
                     var pageImageData = await takeRenderedPage(pNum);
                     if (!isCurrent() || pipelineError) break;
                     setBatchButtonState(true, Math.min(lastPage, barlineDetectionProgress.completedPages + 1), lastPage, 'cnn');
-                    var pageOptions = {
-                        suppressRefresh: true,
-                        pageNum: pNum,
-                        pageImageData: pageImageData,
-                        skipPersist: true,
-                        skipProgressYield: true,
-                        allowEmptyPages: !!options.automatic,
-                        isCurrent: isCurrent
-                    };
-                    var ok = await runPageBarlineDetection(runMode, pageOptions);
-                    // Release pixel data immediately after this page completes.
-                    pageImageData.pixelData = null;
-                    pageImageData.analysis = null;
+                    var ok = false;
+                    if (pageWorkerPool) {
+                        var existingPage = deMetriek$$module$synpdf[pNum];
+                        var rawBuf = pageImageData.pixelData.buffer;
+                        if (pageImageData.pixelData.byteOffset !== 0 || pageImageData.pixelData.byteLength !== rawBuf.byteLength) {
+                            rawBuf = pageImageData.pixelData.slice().buffer;
+                        }
+                        var workerRes = await pageWorkerPool.processPage({
+                            pNum: pNum,
+                            width: pageImageData.width,
+                            height: pageImageData.height || Math.floor(pageImageData.pixelData.length / pageImageData.stride),
+                            stride: pageImageData.stride,
+                            metricWidth: targetWidth,
+                            buffer: rawBuf,
+                            opt: optSnapshot,
+                            divisiSingles: existingPage && existingPage.divisiSingles ? JSON.parse(JSON.stringify(existingPage.divisiSingles)) : null,
+                            savedPartJumps: existingPage && existingPage.partJumps ? JSON.parse(JSON.stringify(existingPage.partJumps)) : null,
+                            allowGapRecovery: allowGapRecovery,
+                            allowEmptyPages: !!options.automatic,
+                            cnnThreshold: 0.534
+                        });
+                        pageImageData.pixelData = null;
+                        pageImageData.analysis = null;
+                        if (!isCurrent()) break;
+                        ok = !!(workerRes && workerRes.ok);
+                        if (ok && workerRes.pageData) {
+                            deMetriek$$module$synpdf[pNum] = workerRes.pageData;
+                            if (typeof SynpdfCorrectionTools !== 'undefined' && SynpdfCorrectionTools.snapshotV2BaselineForPage) {
+                                SynpdfCorrectionTools.snapshotV2BaselineForPage(pNum, workerRes.pageData, workerRes.systemDiagnostics || [], []);
+                            }
+                        }
+                    } else {
+                        var pageOptions = {
+                            suppressRefresh: true,
+                            pageNum: pNum,
+                            pageImageData: pageImageData,
+                            skipPersist: true,
+                            skipProgressYield: true,
+                            allowEmptyPages: !!options.automatic,
+                            isCurrent: isCurrent
+                        };
+                        ok = await runPageBarlineDetection(runMode, pageOptions);
+                        // Release pixel data immediately after this page completes.
+                        pageImageData.pixelData = null;
+                        pageImageData.analysis = null;
+                    }
                     if (!isCurrent()) break;
                     if (!ok) {
                         throw new Error('Detection failed on page ' + pNum);
@@ -7244,6 +7740,7 @@ $(document).ready(function () {
 
     window.SynpdfBarlineDetection = {
         runAllPages: runAllPagesBarlineDetection,
+        preloadPageWorkerPool: getBarlinePageWorkerPool,
         supportsDirectPdfRender: true,
         get busy() { return batchDetectionInProgress; }
     };

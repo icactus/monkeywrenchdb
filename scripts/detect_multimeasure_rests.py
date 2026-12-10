@@ -543,7 +543,7 @@ def detect_page_multimeasure_rests(gray, page, metric_width, digit_model, auto_a
                     entry['alt'] = det['alt']
                 mmr_entries.append(entry)
             if signals[s_idx] is None:
-                signals[s_idx] = {'t': 0.394, 'sp': round((edges[0][1] - edges[0][0]) / 4.0, 2),
+                signals[s_idx] = {'t': 0.534, 'sp': round((edges[0][1] - edges[0][0]) / 4.0, 2),
                                   'gap': 0, 'trim': 0, 'divisi': 0, 'acc': [], 'rej': [], 'nms': []}
             signals[s_idx]['mmr'] = mmr_entries
         return page
@@ -636,7 +636,7 @@ def detect_page_multimeasure_rests(gray, page, metric_width, digit_model, auto_a
             mmr_entries.append(entry)
 
         if signals[s_idx] is None:
-            signals[s_idx] = {'t': 0.394, 'sp': round((edges[0][1] - edges[0][0]) / 4.0, 2),
+            signals[s_idx] = {'t': 0.534, 'sp': round((edges[0][1] - edges[0][0]) / 4.0, 2),
                               'gap': 0, 'trim': 0, 'divisi': 0, 'acc': [], 'rej': [], 'nms': []}
         signals[s_idx]['mmr'] = mmr_entries
 

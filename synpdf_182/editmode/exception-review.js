@@ -176,11 +176,11 @@
                             systemIndex,
                             x: liveBar,
                             score: entry.s,
-                            threshold: sig.t || 0.394,
+                            threshold: sig.t || 0.534,
                             spatium,
                             risk: 1 - entry.s,
                             label: 'Low-confidence barline',
-                            detail: `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${((sig.t || 0.394) * 100).toFixed(1)}%). Keep if real or remove if false.`
+                            detail: `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${((sig.t || 0.534) * 100).toFixed(1)}%). Keep if real or remove if false.`
                         });
                     }
                 }
@@ -205,7 +205,7 @@
                             altX: entry.x,
                             score: entry.ws,
                             altScore: entry.s,
-                            threshold: sig.t || 0.394,
+                            threshold: sig.t || 0.534,
                             spatium,
                             risk: 0.75 * entry.s,
                             label: 'Competing nearby barline',
@@ -230,7 +230,7 @@
                             systemIndex,
                             x: entry.x,
                             score: entry.s,
-                            threshold: sig.t || 0.394,
+                            threshold: sig.t || 0.534,
                             spatium,
                             risk: 0.4 + entry.s,
                             label: 'Possible missed barline',

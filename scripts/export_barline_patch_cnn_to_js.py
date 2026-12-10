@@ -6,7 +6,7 @@ import numpy as np
 import tensorflow as tf
 
 
-LAYER_NAMES = [
+LEGACY_LAYER_NAMES = [
     "conv2d",
     "conv2d_1",
     "conv2d_2",
@@ -16,16 +16,35 @@ LAYER_NAMES = [
     "dense_1",
 ]
 
+V2_LAYER_NAMES = [
+    "b1_conv",
+    "b2_conv",
+    "b3_conv",
+    "b4_conv",
+    "b5_conv",
+    "sp_conv",
+    "dense_1",
+    "prob",
+]
+
 
 def to_payload(model):
     input_shape = model.input_shape
     if not isinstance(input_shape, (list, tuple)) or len(input_shape) != 4:
         raise ValueError(f"Unexpected model input shape: {input_shape}")
+    layer_names_present = {layer.name for layer in model.layers}
+    if all(name in layer_names_present for name in V2_LAYER_NAMES):
+        arch = "v2_stride21"
+        names = V2_LAYER_NAMES
+    else:
+        arch = "gap"
+        names = LEGACY_LAYER_NAMES
     payload = {
+        "architecture": arch,
         "input_shape": [int(input_shape[1]), int(input_shape[2]), int(input_shape[3])],
         "layers": {},
     }
-    for layer_name in LAYER_NAMES:
+    for layer_name in names:
         layer = model.get_layer(layer_name)
         weights = layer.get_weights()
         if len(weights) != 2:

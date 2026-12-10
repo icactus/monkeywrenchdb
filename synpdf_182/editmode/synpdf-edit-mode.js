@@ -1759,14 +1759,45 @@ function createPageAnalysis$$module$synpdf(image) {
         : image.getContext("2d").getImageData(0, 0, image.width, image.height).data;
     var width = image.width;
     var height = image.height || (image.stride ? Math.floor(pixels.length / image.stride) : Math.floor(pixels.length / (width * 4)));
-    var rgbSums = new Uint16Array(width * height);
-    for (var pixel = 0, offset = 0; pixel < rgbSums.length; pixel++, offset += 4) {
-        rgbSums[pixel] = pixels[offset] + pixels[offset + 1] + pixels[offset + 2];
+    var totalPixels = width * height;
+    var rgbSums = new Uint16Array(totalPixels);
+    var gray = new Uint8Array(totalPixels);
+    var numSlices = 16;
+    var sliceBounds = new Int32Array(numSlices + 1);
+    for (var sb = 0; sb <= numSlices; sb++) {
+        sliceBounds[sb] = Math.floor((sb * width) / numSlices);
+    }
+    var sliceSums = new Uint32Array(height * numSlices);
+    for (var row = 0; row < height; row++) {
+        var rowPixBase = row * width;
+        var rowSliceBase = row * numSlices;
+        for (var s = 0; s < numSlices; s++) {
+            var xStart = sliceBounds[s];
+            var xEnd = sliceBounds[s + 1];
+            var sSum = 0;
+            var pix = rowPixBase + xStart;
+            var off = pix * 4;
+            for (var x = xStart; x < xEnd; x++, pix++, off += 4) {
+                var r = pixels[off];
+                var g = pixels[off + 1];
+                var b = pixels[off + 2];
+                var rgb = r + g + b;
+                rgbSums[pix] = rgb;
+                gray[pix] = (77 * r + 150 * g + 29 * b + 128) >> 8;
+                sSum += rgb;
+            }
+            sliceSums[rowSliceBase + s] = sSum;
+        }
     }
     return {
         pixelData: pixels,
         rgbSums: rgbSums,
-        rowScores: []
+        gray: gray,
+        sliceBounds: sliceBounds,
+        sliceSums: sliceSums,
+        rowScores: [],
+        vsysCache: Object.create(null),
+        vsysGapCache: Object.create(null)
     };
 }
 
@@ -1804,14 +1835,39 @@ function countPix$$module$synpdf(image, sliceIndex, analysis) {
     var rowStartPix = loopStartOffset / 4;
     var rowEndPix = loopEndOffset / 4;
     var rowDenom = 3 * (loopEndOffset - loopStartOffset);
-    for (currentRow = 0; currentRow < imageHeight; currentRow++) {  // Go through each row in the image
-        var colorSum = 0;  // Initialize colorSum, which will contain sum of pixels' color
-        var basePix = currentRow * imageWidth;
-        for (pixelIndex = basePix + rowStartPix; pixelIndex < basePix + rowEndPix; pixelIndex++)
-            colorSum += rgbSums[pixelIndex];
-        avgRowColor = colorSum / rowDenom;  // Get an average color value
-        colorIntensityArray.push(avgRowColor);  // Add this value into colorIntensityArray
-        currentPixelOffset += g  // Increase currentPixelOffset for the next iteration
+    var sliceSums = analysis.sliceSums;
+    var sliceBounds = analysis.sliceBounds;
+    if (sliceSums && sliceBounds && sliceBounds.length === 17) {
+        var firstSlice = 0;
+        while (firstSlice < 16 && sliceBounds[firstSlice] < rowStartPix) firstSlice++;
+        var lastSlice = 16;
+        while (lastSlice > firstSlice && sliceBounds[lastSlice] > rowEndPix) lastSlice--;
+        var preEnd = firstSlice < lastSlice ? sliceBounds[firstSlice] : rowEndPix;
+        var postStart = firstSlice < lastSlice ? sliceBounds[lastSlice] : rowEndPix;
+        colorIntensityArray = new Array(imageHeight);
+        for (currentRow = 0; currentRow < imageHeight; currentRow++) {
+            var colorSum = 0;
+            var basePix = currentRow * imageWidth;
+            for (pixelIndex = basePix + rowStartPix; pixelIndex < basePix + preEnd; pixelIndex++)
+                colorSum += rgbSums[pixelIndex];
+            var sliceBase = currentRow * 16;
+            for (var si = firstSlice; si < lastSlice; si++)
+                colorSum += sliceSums[sliceBase + si];
+            for (pixelIndex = basePix + postStart; pixelIndex < basePix + rowEndPix; pixelIndex++)
+                colorSum += rgbSums[pixelIndex];
+            colorIntensityArray[currentRow] = colorSum / rowDenom;
+            currentPixelOffset += g;
+        }
+    } else {
+        for (currentRow = 0; currentRow < imageHeight; currentRow++) {  // Go through each row in the image
+            var colorSum = 0;  // Initialize colorSum, which will contain sum of pixels' color
+            var basePix = currentRow * imageWidth;
+            for (pixelIndex = basePix + rowStartPix; pixelIndex < basePix + rowEndPix; pixelIndex++)
+                colorSum += rgbSums[pixelIndex];
+            avgRowColor = colorSum / rowDenom;  // Get an average color value
+            colorIntensityArray.push(avgRowColor);  // Add this value into colorIntensityArray
+            currentPixelOffset += g  // Increase currentPixelOffset for the next iteration
+        }
     }
     let drawResResult = drawRes$$module$synpdf(colorIntensityArray, imageWidth, imageHeight, imagePixelData, analysis);
     for (drawResResult = countVsys$$module$synpdf(drawResResult, g, imagePixelData, analysis); drawResResult.length && skipn$$module$synpdf;) drawResResult.shift(), --skipn$$module$synpdf;  // Further process the image data
@@ -2127,53 +2183,68 @@ function countVsys$$module$synpdf(a, b, c, analysis) {
         m = [];
     var imgW = b / 4;
     var colSums = new Uint32Array(imgW);
+    var hBuf = new Float64Array(imgW);
+    var vsysCache = analysis && analysis.vsysCache;
     for (f = 0; f < a.length; ++f) {
         var n = Math.round(a[f][0]);
         var l = Math.round(a[f][a[f].length - 1]);
-        var h = new Array(imgW);
-        colSums.fill(0);
-        if (rgbSums) {
-            for (var rowY = n; rowY < l; ++rowY) {
-                var rowOff = rowY * imgW;
-                for (var colX = 0; colX < imgW; ++colX) colSums[colX] += rgbSums[rowOff + colX];
-            }
-        } else {
-            for (var rowY = n; rowY < l; ++rowY) {
-                var byteRowOff = rowY * b;
-                for (var colX = 0, byteX = 0; colX < imgW; ++colX, byteX += 4) {
-                    var pxOff = byteRowOff + byteX;
-                    colSums[colX] += c[pxOff] + c[pxOff + 1] + c[pxOff + 2];
+        var cacheKey = vsysCache ? (n + ',' + l) : null;
+        var cachedEntry = vsysCache ? vsysCache[cacheKey] : null;
+        if (!cachedEntry) {
+            colSums.fill(0);
+            if (rgbSums) {
+                for (var rowY = n; rowY < l; ++rowY) {
+                    var rowOff = rowY * imgW;
+                    for (var colX = 0; colX < imgW; ++colX) colSums[colX] += rgbSums[rowOff + colX];
+                }
+            } else {
+                for (var rowY = n; rowY < l; ++rowY) {
+                    var byteRowOff = rowY * b;
+                    for (var colX = 0, byteX = 0; colX < imgW; ++colX, byteX += 4) {
+                        var pxOff = byteRowOff + byteX;
+                        colSums[colX] += c[pxOff] + c[pxOff + 1] + c[pxOff + 2];
+                    }
                 }
             }
-        }
-        var denomH = 3 * (l - n);
-        for (var colX = 0; colX < imgW; ++colX) h[colX] = colSums[colX] / denomH;
-        for (d = k = 0; d < h.length; ++d) h[d] > k && (k = h[d]);
-        d = Math.floor(h.length / 2);
-        e = d + d / 2;
-        for (n = 0; d < e; d++) l = h[d], l > k - 10 && (n += 1);
-        if (!(5 < n) || opt$$module$synpdf.eerst) {
-            l = [];
-            for (d = 0; d < h.length;)
+            var denomH = 3 * (l - n);
+            var maxH = 0;
+            for (var colX = 0; colX < imgW; ++colX) {
+                var val = colSums[colX] / denomH;
+                hBuf[colX] = val;
+                if (val > maxH) maxH = val;
+            }
+            var midStart = Math.floor(imgW / 2);
+            var midEnd = midStart + midStart / 2;
+            var whiteMidCount = 0;
+            for (d = midStart; d < midEnd; d++) {
+                if (hBuf[d] > maxH - 10) whiteMidCount += 1;
+            }
+            var bestSpan = null;
+            var bestSpanLen = -1;
+            for (d = 0; d < imgW;) {
                 // Invalid pixels must advance too. Otherwise both comparisons
-                // with NaN fail and l.push repeats forever at the same column.
-                if (!Number.isFinite(h[d]) || h[d] > k - 15) d += 1;
+                // with NaN fail and the scan repeats forever at the same column.
+                if (!Number.isFinite(hBuf[d]) || hBuf[d] > maxH - 15) d += 1;
                 else {
-                    for (e =
-                        d; d < h.length && h[d] <= k - 5;) d += 1;
-                    l.push([e, d - 1])
-                } l.sort(function (a, b) {
-                    return b[1] - b[0] - (a[1] - a[0])
-                });
-            if (!l.length) continue;
+                    for (e = d; d < imgW && hBuf[d] <= maxH - 5;) d += 1;
+                    var spanLen = (d - 1) - e;
+                    if (spanLen > bestSpanLen) {
+                        bestSpanLen = spanLen;
+                        bestSpan = [e, d - 1];
+                    }
+                }
+            }
+            cachedEntry = { k: maxH, whiteMidCount: whiteMidCount, span: bestSpan };
+            if (vsysCache) vsysCache[cacheKey] = cachedEntry;
+        }
+        if (!(5 < cachedEntry.whiteMidCount) || opt$$module$synpdf.eerst) {
+            if (!cachedEntry.span) continue;
             g.push(a[f]);
-            witArr$$module$synpdf.push(k * opt$$module$synpdf.zwgrens);
-            h = l[0][0];
-            d = l[0][1];
+            witArr$$module$synpdf.push(cachedEntry.k * opt$$module$synpdf.zwgrens);
             m.push({
-                x1: h,
-                x2: d
-            })
+                x1: cachedEntry.span[0],
+                x2: cachedEntry.span[1]
+            });
         }
     }
     a = g;
@@ -2186,33 +2257,44 @@ function countVsys$$module$synpdf(a, b, c, analysis) {
         });
         return g;
     }
+    var vsysGapCache = analysis && analysis.vsysGapCache;
     for (f = 0; f < a.length - 1; ++f) {
         l = Math.round(a[f][a[f].length - 1]);
         n = Math.round(a[f + 1][0]);
-        h = new Array(imgW);
-        colSums.fill(0);
-        if (rgbSums) {
-            for (var gapRow = l; gapRow < n; ++gapRow) {
-                var gapRowOff = gapRow * imgW;
-                for (var gapCol = 0; gapCol < imgW; ++gapCol) colSums[gapCol] += rgbSums[gapRowOff + gapCol];
-            }
-        } else {
-            for (var gapRow = l; gapRow < n; ++gapRow) {
-                var gapByteOff = gapRow * b;
-                for (var gapCol = 0, gapByteX = 0; gapCol < imgW; ++gapCol, gapByteX += 4) {
-                    var gapPxOff = gapByteOff + gapByteX;
-                    colSums[gapCol] += c[gapPxOff] + c[gapPxOff + 1] + c[gapPxOff + 2];
+        var gapKey = vsysGapCache ? (l + ',' + n) : null;
+        var gapVal = vsysGapCache ? vsysGapCache[gapKey] : undefined;
+        if (gapVal === undefined) {
+            colSums.fill(0);
+            if (rgbSums) {
+                for (var gapRow = l; gapRow < n; ++gapRow) {
+                    var gapRowOff = gapRow * imgW;
+                    for (var gapCol = 0; gapCol < imgW; ++gapCol) colSums[gapCol] += rgbSums[gapRowOff + gapCol];
+                }
+            } else {
+                for (var gapRow = l; gapRow < n; ++gapRow) {
+                    var gapByteOff = gapRow * b;
+                    for (var gapCol = 0, gapByteX = 0; gapCol < imgW; ++gapCol, gapByteX += 4) {
+                        var gapPxOff = gapByteOff + gapByteX;
+                        colSums[gapCol] += c[gapPxOff] + c[gapPxOff + 1] + c[gapPxOff + 2];
+                    }
                 }
             }
+            var gapDenom = 3 * (n - l);
+            for (var gapCol = 0; gapCol < imgW; ++gapCol) hBuf[gapCol] = colSums[gapCol] / gapDenom;
+            e = hBuf[0];
+            gapVal = 0;
+            for (d = 0; d < imgW; d++) {
+                var curH = hBuf[d];
+                var diffH = Math.abs(curH - e);
+                if (10 < diffH && diffH > gapVal) gapVal = diffH;
+                e = curH;
+            }
+            if (vsysGapCache) vsysGapCache[gapKey] = gapVal;
         }
-        var gapDenom = 3 * (n - l);
-        for (var gapCol = 0; gapCol < imgW; ++gapCol) h[gapCol] = colSums[gapCol] / gapDenom;
-        e = h[0];
-        for (d = k = 0; d < h.length; d++) l = h[d], e = Math.abs(l - e), 10 < e && e > k && (k = e), e = l;
 
         // Every staff pair needs an entry, including gaps without a connector.
         // Omitting zero shifts every subsequent grouping decision to another gap.
-        p.push(k);
+        p.push(gapVal);
     }
     f = p.slice();
     f.sort(function (a, b) {

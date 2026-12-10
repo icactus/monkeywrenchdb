@@ -323,13 +323,24 @@ var BarlineDetectV2 = (function () {
      * Trace staff lines across the page width by sliding a 5-line template.
      * Returns per-column y-offsets interpolated between sample points.
      */
-    function traceStaffLines(staffLines, pixelData, stride, imageWidth, sampleInterval) {
+    function traceStaffLines(staffLines, pixelData, stride, imageWidth, sampleInterval, rgbSums) {
         if (!staffLines || staffLines.length < 5) return null;
         sampleInterval = sampleInterval || 20;
 
         var spatium = (staffLines[4] - staffLines[0]) / 4;
         var searchRange = Math.max(3, Math.round(0.85 * spatium));
         var numSamples = Math.ceil(imageWidth / sampleInterval) + 1;
+        var pixelLen = pixelData.length;
+        var imgHeight = Math.floor(pixelLen / stride);
+        var useRgb = !!(rgbSums && rgbSums.length >= imgHeight * imageWidth && stride === imageWidth * 4);
+        var roundedLines = [
+            Math.round(staffLines[0]), Math.round(staffLines[1]), Math.round(staffLines[2]),
+            Math.round(staffLines[3]), Math.round(staffLines[4])
+        ];
+        var minBandY = Math.max(0, roundedLines[0] - searchRange - 1);
+        var maxBandY = Math.min(imgHeight - 1, roundedLines[4] + searchRange + 1);
+        var bandLen = Math.max(0, maxBandY - minBandY + 1);
+        var rawBlack = new Float32Array(bandLen);
 
         var samples = [];
         for (var si = 0; si < numSamples; si++) {
@@ -337,20 +348,35 @@ var BarlineDetectV2 = (function () {
             var bestOffset = 0;
             var bestScore = -1;
 
+            if (useRgb) {
+                for (var bi = 0; bi < bandLen; bi++) {
+                    rawBlack[bi] = 255 - rgbSums[(minBandY + bi) * imageWidth + x] / 3;
+                }
+            } else {
+                var xByte = x * 4;
+                for (var bi2 = 0; bi2 < bandLen; bi2++) {
+                    var idx = (minBandY + bi2) * stride + xByte;
+                    if (idx >= 0 && idx + 2 < pixelLen) {
+                        rawBlack[bi2] = 255 - (pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2]) / 3;
+                    } else {
+                        rawBlack[bi2] = 0;
+                    }
+                }
+            }
+
             for (var offset = -searchRange; offset <= searchRange; offset++) {
                 var score = 0;
                 for (var line = 0; line < 5; line++) {
                     var y = Math.round(staffLines[line] + offset);
-                    if (y < 0 || y * stride >= pixelData.length) continue;
+                    if (y < 0 || y >= imgHeight) continue;
 
                     var maxBlack = 0;
-                    for (var dy = -1; dy <= 1; dy++) {
-                        var sy = y + dy;
-                        if (sy < 0) continue;
-                        var idx = sy * stride + x * 4;
-                        if (idx < 0 || idx + 2 >= pixelData.length) continue;
-                        var brightness = (pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2]) / 3;
-                        var black = 255 - brightness;
+                    var yLo = y - 1;
+                    if (yLo < minBandY) yLo = minBandY;
+                    var yHi = y + 1;
+                    if (yHi > maxBandY) yHi = maxBandY;
+                    for (var sy = yLo; sy <= yHi; sy++) {
+                        var black = rawBlack[sy - minBandY];
                         if (black > maxBlack) maxBlack = black;
                     }
                     score += maxBlack;
@@ -621,7 +647,7 @@ var BarlineDetectV2 = (function () {
                 botY = avgLines[4];
                 staffHeight = botY - topY;
                 spatium = Math.max(4, Math.round((staffHeight) / 4));
-                tracedLines = traceStaffLines(normLines, pixelData, stride, imageWidth, 20);
+                tracedLines = undefined;
                 maxLineOffset = Math.max(4, Math.round(1.15 * spatium));
                 minStaffHeight = Math.max(4, Math.round(staffHeight * 0.82));
                 maxStaffHeight = Math.max(minStaffHeight + 2, Math.round(staffHeight * 1.18));
@@ -643,7 +669,7 @@ var BarlineDetectV2 = (function () {
             staffHeight = botY - topY;
             var subStaves = parseSubStaves(staffLines);
             spatium = getDominantSpatium(subStaves);
-            tracedLines = traceStaffLines(normLines, pixelData, stride, imageWidth, 20);
+            tracedLines = undefined;
             maxLineOffset = Math.max(4, Math.round(1.15 * spatium));
             minStaffHeight = Math.max(4, Math.round(staffHeight * 0.82));
             maxStaffHeight = Math.max(minStaffHeight + 2, Math.round(staffHeight * 1.18));
@@ -818,6 +844,9 @@ var BarlineDetectV2 = (function () {
         }
 
         function getEffectiveLinesAtCol(col) {
+            if (tracedLines === undefined) {
+                tracedLines = traceStaffLines(normLines, pixelData, stride, imageWidth, 20);
+            }
             var x = Math.max(0, Math.min(imageWidth - 1, Math.round(col)));
             var effectiveLines = [];
             var usedTraceFallback = false;
@@ -868,7 +897,8 @@ var BarlineDetectV2 = (function () {
             if (!leftLines) continue;
             leftEntries.push({
                 score: leftFit.candidateFits[lf].score,
-                lines: leftLines
+                lines: leftLines,
+                origIdx: leftEntries.length
             });
         }
         var rightEntries = [];
@@ -877,7 +907,8 @@ var BarlineDetectV2 = (function () {
             if (!rightLines) continue;
             rightEntries.push({
                 score: rightFit.candidateFits[rf].score,
-                lines: rightLines
+                lines: rightLines,
+                origIdx: rightEntries.length
             });
         }
 
@@ -887,6 +918,11 @@ var BarlineDetectV2 = (function () {
         var pairEndX = Math.min(imageWidth - 1, Math.round(Math.max(leftAnchorX, rightAnchorX)));
 
         if (pairEndX > pairStartX && leftEntries.length > 0 && rightEntries.length > 0) {
+            // Sort by edge score descending so branch-and-bound prunes low-scoring pairs early
+            // while preserving exact original tie-breaking via origIdx.
+            leftEntries.sort(function (a, b) { return (b.score - a.score) || (a.origIdx - b.origIdx); });
+            rightEntries.sort(function (a, b) { return (b.score - a.score) || (a.origIdx - b.origIdx); });
+
             var minY = Infinity;
             var maxY = -Infinity;
             for (var liMin = 0; liMin < leftEntries.length; liMin++) {
@@ -930,29 +966,55 @@ var BarlineDetectV2 = (function () {
                 }
             }
 
-            // Fold dy = -2..2 vertical window into row-major flags: bit 0 = dark (<128), bit 1 = faint (<216).
-            var flags = new Uint8Array(ySpan * numX);
+            // Fold dy = -2..2 vertical window and build per-row 1D prefix sums for exact
+            // O(|diff| + 1) piecewise-constant line integration (bit-identical to O(numX) scan).
+            var strideP = numX + 1;
+            var darkPrefix = new Uint16Array(ySpan * strideP);
+            var faintPrefix = new Uint16Array(ySpan * strideP);
             for (var fy = 0; fy < ySpan; fy++) {
-                var dstRow = fy * numX;
                 var r0 = fy * numX;
-                var r1 = (fy + 1) * numX;
-                var r2 = (fy + 2) * numX;
-                var r3 = (fy + 3) * numX;
-                var r4 = (fy + 4) * numX;
+                var r1 = r0 + numX;
+                var r2 = r1 + numX;
+                var r3 = r2 + numX;
+                var r4 = r3 + numX;
+                var pRow = fy * strideP;
+                var dAcc = 0;
+                var fAcc = 0;
                 for (var fx = 0; fx < numX; fx++) {
-                    flags[dstRow + fx] = rawFlags[r0 + fx] | rawFlags[r1 + fx] | rawFlags[r2 + fx] | rawFlags[r3 + fx] | rawFlags[r4 + fx];
+                    var folded = rawFlags[r0 + fx] | rawFlags[r1 + fx] | rawFlags[r2 + fx] | rawFlags[r3 + fx] | rawFlags[r4 + fx];
+                    dAcc += folded & 1;
+                    fAcc += folded >> 1;
+                    darkPrefix[pRow + fx + 1] = dAcc;
+                    faintPrefix[pRow + fx + 1] = fAcc;
                 }
             }
 
-            var deltaOffsetCache = Object.create(null);
-            function getDeltaRowOffsets(diff) {
-                var cached = deltaOffsetCache[diff];
+            var deltaSegCache = Object.create(null);
+            function getDeltaSegments(diff) {
+                var cached = deltaSegCache[diff];
                 if (cached) return cached;
-                var arr = new Int32Array(numX);
-                for (var k = 0; k < numX; k++) {
-                    arr[k] = Math.round(tArr[k] * diff) * numX + k;
+                if (diff === 0) {
+                    var flat = new Int32Array(3);
+                    flat[0] = 0;
+                    flat[1] = 0;
+                    flat[2] = numX;
+                    deltaSegCache[0] = flat;
+                    return flat;
                 }
-                deltaOffsetCache[diff] = arr;
+                var tmp = [];
+                var curDy = Math.round(tArr[0] * diff);
+                var segStart = 0;
+                for (var k = 1; k < numX; k++) {
+                    var dy = Math.round(tArr[k] * diff);
+                    if (dy !== curDy) {
+                        tmp.push(curDy * strideP, segStart, k);
+                        curDy = dy;
+                        segStart = k;
+                    }
+                }
+                tmp.push(curDy * strideP, segStart, numX);
+                var arr = new Int32Array(tmp);
+                deltaSegCache[diff] = arr;
                 return arr;
             }
 
@@ -969,16 +1031,21 @@ var BarlineDetectV2 = (function () {
             var invNumX = 1 / numX;
             var bestLeftLines = null;
             var bestRightLines = null;
+            var bestLiOrig = Infinity;
+            var bestRiOrig = Infinity;
+            var maxRightScore = rightEntries[0].score;
 
             for (var li = 0; li < leftEntries.length; li++) {
                 var lEntry = leftEntries[li];
-                var lLines = lEntry.lines;
                 var lScore = lEntry.score;
+                if (lScore + maxRightScore + 1250 < bestPairScore) break;
+                var lLines = lEntry.lines;
+                var lOrig = lEntry.origIdx;
 
                 for (var ri = 0; ri < rightEntries.length; ri++) {
                     var rEntry = rightEntries[ri];
                     var edgeSum = lScore + rEntry.score;
-                    if (edgeSum + 1250 <= bestPairScore) continue;
+                    if (edgeSum + 1250 < bestPairScore) break;
 
                     var rLines = rEntry.lines;
                     if (hasAnchor) {
@@ -998,14 +1065,17 @@ var BarlineDetectV2 = (function () {
                     for (var lineIdx = 0; lineIdx < 5; lineIdx++) {
                         var leftY = lLines[lineIdx];
                         var diff = rLines[lineIdx] - leftY;
-                        var baseRow = (leftY - minY) * numX;
-                        var dOff = getDeltaRowOffsets(diff);
+                        var baseP = (leftY - minY) * strideP;
+                        var segs = getDeltaSegments(diff);
+                        var segLen = segs.length;
                         var hits = 0;
                         var faintHits = 0;
-                        for (var sx = 0; sx < numX; sx++) {
-                            var fl = flags[baseRow + dOff[sx]];
-                            hits += fl & 1;
-                            faintHits += fl >> 1;
+                        for (var si = 0; si < segLen; si += 3) {
+                            var rowBase = baseP + segs[si];
+                            var s0 = segs[si + 1];
+                            var s1 = segs[si + 2];
+                            hits += darkPrefix[rowBase + s1] - darkPrefix[rowBase + s0];
+                            faintHits += faintPrefix[rowBase + s1] - faintPrefix[rowBase + s0];
                         }
                         var darkCov = hits * invNumX;
                         var faintCov = faintHits * invNumX;
@@ -1016,16 +1086,24 @@ var BarlineDetectV2 = (function () {
                         }
                         totalCov += cov;
                         if (cov < minCov) minCov = cov;
+                        if ((totalCov + (4 - lineIdx)) * 200 + minCov * 250 + edgeSum < bestPairScore) {
+                            usable = false;
+                            break;
+                        }
                     }
                     if (!usable) continue;
                     var avgCov = totalCov / 5;
                     if (avgCov < 0.36) continue;
 
                     var combinedScore = avgCov * 1000 + minCov * 250 + edgeSum;
-                    if (combinedScore > bestPairScore) {
+                    var rOrig = rEntry.origIdx;
+                    if (combinedScore > bestPairScore ||
+                        (combinedScore === bestPairScore && (lOrig < bestLiOrig || (lOrig === bestLiOrig && rOrig < bestRiOrig)))) {
                         bestPairScore = combinedScore;
                         bestLeftLines = lLines;
                         bestRightLines = rLines;
+                        bestLiOrig = lOrig;
+                        bestRiOrig = rOrig;
                     }
                 }
             }
@@ -1559,6 +1637,23 @@ var BarlineDetectV2 = (function () {
         return null;
     }
 
+    function rightEndpointTrainingCandidates(system, finalBoundary, pixelData, stride, imageWidth) {
+        const ink = staffEndInk(system, pixelData, stride, imageWidth);
+        if (!ink) return [];
+        const candidates = [];
+        const end = Math.abs(finalBoundary);
+        const edge = Math.round(system.xs.x2);
+        const printed = finalBoundary > 0 ? ink.strokeAt(end) : null;
+        if (printed !== null) candidates.push({ crop: ink.crop(printed), trainingLabel: 1 });
+        // A reviewed final bar before the edge, or a marked continuation, can
+        // supply an open-edge example when the edge pixels confirm it.
+        if ((finalBoundary < 0 || (printed !== null && edge - end > 1.4 * ink.spatium)) &&
+            ink.strokeAt(edge, 0.625) === null) {
+            candidates.push({ crop: ink.crop(edge), trainingLabel: 0 });
+        }
+        return candidates;
+    }
+
     function prepareCnnCandidatesForSystem(system, stride, pixelData, imageWidth, opts) {
         opts = opts || {};
         var perfStats = opts.perfStats || null;
@@ -1597,7 +1692,7 @@ var BarlineDetectV2 = (function () {
         var staffHeight = botY - topY;
         var subStaves = parseSubStaves(staffLines);
         var spatium = getDominantSpatium(subStaves);
-        var tracedLines = traceStaffLines(normLines, pixelData, stride, imageWidth, 20);
+        var tracedLines = traceStaffLines(normLines, pixelData, stride, imageWidth, 20, opts.rgbSums);
         // Keep CNN crops tied to the same full-width fit used for display.
         // A local five-line template can move by one space near ledger notes,
         // leaving a convincing barline cropped against the wrong staff bounds.
@@ -1685,77 +1780,123 @@ var BarlineDetectV2 = (function () {
 
         var pixelLen = pixelData.length;
         var imgHeight = Math.floor(pixelLen / stride);
+        var numCols = imageWidth;
+        var rgbSums = (opts.rgbSums && opts.rgbSums.length >= imgHeight * numCols && stride === numCols * 4)
+            ? opts.rgbSums
+            : null;
         var maxWit = 0;
-        for (var col = 0; col < imageWidth; col++) {
-            var maxWitGeom = getStaffGeometry(col);
-            var maxWitTop = maxWitGeom.top;
-            var maxWitBot = maxWitGeom.bot;
-            var colSum = 0;
-            var rowCount = 0;
-            var startRow = maxWitTop < 0 ? 0 : maxWitTop;
-            var endRow = maxWitBot > imgHeight ? imgHeight : maxWitBot;
-            for (var row = startRow; row < endRow; row++) {
-                var idx = row * stride + col * 4;
-                if (idx + 2 >= pixelLen) continue;
-                colSum += pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2];
-                rowCount++;
+        var ext = Math.round(1 * spatium);
+        var tArr = new Float32Array(numCols);
+        var yArr = new Float32Array(numCols);
+        var colTops = new Int32Array(numCols);
+        var colBots = new Int32Array(numCols);
+
+        for (var col = 0; col < numCols; col++) {
+            var geom = getStaffGeometry(col);
+            var localTop = geom.top;
+            var localBot = geom.bot;
+            var localHeight = geom.height;
+            colTops[col] = localTop;
+            colBots[col] = localBot;
+
+            var startRow = localTop < 0 ? 0 : localTop;
+            var endRow = localBot > imgHeight ? imgHeight : localBot;
+            var staffSum = 0;
+            var staffRows = 0;
+            if (rgbSums) {
+                for (var row = startRow; row < endRow; row++) {
+                    staffSum += rgbSums[row * numCols + col];
+                }
+                staffRows = endRow > startRow ? (endRow - startRow) : 0;
+            } else {
+                var colByte = col * 4;
+                for (var row = startRow; row < endRow; row++) {
+                    var idx = row * stride + colByte;
+                    if (idx + 2 >= pixelLen) continue;
+                    staffSum += pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2];
+                    staffRows++;
+                }
             }
-            var avg = rowCount > 0 ? colSum / (3 * rowCount) : 0;
+            var avg = staffRows > 0 ? staffSum / (3 * staffRows) : 0;
             if (avg > maxWit) maxWit = avg;
+
+            if (localHeight > 0) {
+                var extTop = Math.max(0, localTop - ext);
+                var extBot = Math.min(imgHeight - 1, localBot + ext);
+                if (rgbSums) {
+                    var extSum = staffSum;
+                    var extRows = staffRows;
+                    for (var er1 = extTop; er1 < startRow; er1++) {
+                        extSum += rgbSums[er1 * numCols + col];
+                        extRows++;
+                    }
+                    for (var er2 = endRow; er2 <= extBot; er2++) {
+                        extSum += rgbSums[er2 * numCols + col];
+                        extRows++;
+                    }
+                    tArr[col] = extRows > 0 ? extSum / (3 * extRows) : 0;
+                } else {
+                    var extSumRaw = 0;
+                    var extRowsRaw = 0;
+                    var colByteOffset = col * 4;
+                    for (var extRow = extTop; extRow <= extBot; extRow++) {
+                        var extRowOffset = extRow * stride;
+                        if (extRowOffset < 0 || extRowOffset + (numCols * 4) > pixelLen) continue;
+                        var extColIdx = extRowOffset + colByteOffset;
+                        if (extColIdx + 2 < pixelLen && extColIdx >= 0) {
+                            extSumRaw += pixelData[extColIdx] + pixelData[extColIdx + 1] + pixelData[extColIdx + 2];
+                            extRowsRaw++;
+                        }
+                    }
+                    tArr[col] = extRowsRaw > 0 ? extSumRaw / (3 * extRowsRaw) : 0;
+                }
+            }
         }
         var witThreshold = 3 * maxWit * zwgrens;
 
-        var numCols = imageWidth;
-        var tArr = new Float32Array(numCols);
-        var yArr = new Float32Array(numCols);
-        var ext = Math.round(1 * spatium);
-
         for (var dataCol = 0; dataCol < numCols; dataCol++) {
-            var dataGeom = getStaffGeometry(dataCol);
-            var localTop = dataGeom.top;
-            var localBot = dataGeom.bot;
-            var localHeight = dataGeom.height;
-            if (localHeight <= 0) continue;
+            var localTop2 = colTops[dataCol];
+            var localBot2 = colBots[dataCol];
+            if (localBot2 - localTop2 <= 0) continue;
 
-            var extTop = Math.max(0, localTop - ext);
-            var extBot = Math.min(imgHeight - 1, localBot + ext);
-
-            var brightnessSum = 0;
-            var brightnessRows = 0;
             var blackCount = 0;
-            var colByteOffset = dataCol * 4;
-
-            for (var extRow = extTop; extRow <= extBot; extRow++) {
-                var extRowOffset = extRow * stride;
-                if (extRowOffset < 0 || extRowOffset + (numCols * 4) > pixelLen) continue;
-
-                var extColIdx = extRowOffset + colByteOffset;
-                if (extColIdx + 2 < pixelLen && extColIdx >= 0) {
-                    brightnessSum += pixelData[extColIdx] + pixelData[extColIdx + 1] + pixelData[extColIdx + 2];
-                    brightnessRows++;
-                }
-            }
-
             var hasNextCol = dataCol + 1 < numCols;
-            for (var staffRow = localTop; staffRow <= localBot; staffRow++) {
-                var staffRowOffset = staffRow * stride;
-                if (staffRowOffset < 0 || staffRowOffset + (numCols * 4) > pixelLen) continue;
-
-                var pIdx = staffRowOffset + colByteOffset;
-                if (pIdx + 2 >= pixelLen || pIdx < 0) continue;
-                var pxBrightness = pixelData[pIdx] + pixelData[pIdx + 1] + pixelData[pIdx + 2];
-
-                var adjBrightness = 765;
-                if (hasNextCol && pIdx + 6 < pixelLen) {
-                    adjBrightness = pixelData[pIdx + 4] + pixelData[pIdx + 5] + pixelData[pIdx + 6];
+            if (rgbSums) {
+                var rStart = localTop2 < 0 ? 0 : localTop2;
+                var rEnd = localBot2 >= imgHeight ? imgHeight - 1 : localBot2;
+                if (hasNextCol) {
+                    for (var sRow = rStart; sRow <= rEnd; sRow++) {
+                        var pPos = sRow * numCols + dataCol;
+                        var b0 = rgbSums[pPos];
+                        var b1 = rgbSums[pPos + 1];
+                        if ((b0 < b1 ? b0 : b1) < witThreshold) blackCount++;
+                    }
+                } else {
+                    for (var sRow2 = rStart; sRow2 <= rEnd; sRow2++) {
+                        var bOnly = rgbSums[sRow2 * numCols + dataCol];
+                        if (bOnly < witThreshold) blackCount++;
+                    }
                 }
+            } else {
+                var colByteOffset2 = dataCol * 4;
+                for (var staffRow = localTop2; staffRow <= localBot2; staffRow++) {
+                    var staffRowOffset = staffRow * stride;
+                    if (staffRowOffset < 0 || staffRowOffset + (numCols * 4) > pixelLen) continue;
 
-                if ((pxBrightness < adjBrightness ? pxBrightness : adjBrightness) < witThreshold) {
-                    blackCount++;
+                    var pIdx = staffRowOffset + colByteOffset2;
+                    if (pIdx + 2 >= pixelLen || pIdx < 0) continue;
+                    var pxBrightness = pixelData[pIdx] + pixelData[pIdx + 1] + pixelData[pIdx + 2];
+
+                    var adjBrightness = 765;
+                    if (hasNextCol && pIdx + 6 < pixelLen) {
+                        adjBrightness = pixelData[pIdx + 4] + pixelData[pIdx + 5] + pixelData[pIdx + 6];
+                    }
+
+                    if ((pxBrightness < adjBrightness ? pxBrightness : adjBrightness) < witThreshold) {
+                        blackCount++;
+                    }
                 }
             }
-
-            tArr[dataCol] = brightnessRows > 0 ? brightnessSum / (3 * brightnessRows) : 0;
             yArr[dataCol] = blackCount;
         }
 
@@ -1797,27 +1938,50 @@ var BarlineDetectV2 = (function () {
             var localBot = geom.bot;
             var localHeight = geom.height;
 
-            for (var row = localTop; row <= localBot; row++) {
-                var rowOffset = row * stride;
-                if (rowOffset < 0 || rowOffset + (numCols * 4) > pixelLen) continue;
-
-                var isDark = false;
-                for (var dxOff = -drift; dxOff <= drift; dxOff++) {
-                    var cx = scanCol + dxOff;
-                    if (cx < 0 || cx >= numCols) continue;
-                    var rowIdx = rowOffset + cx * 4;
-                    if (rowIdx + 2 >= pixelLen || rowIdx < 0) continue;
-                    if (pixelData[rowIdx] + pixelData[rowIdx + 1] + pixelData[rowIdx + 2] < 384) {
-                        isDark = true;
-                        break;
+            if (rgbSums) {
+                var rLo = localTop < 0 ? 0 : localTop;
+                var rHi = localBot >= imgHeight ? imgHeight - 1 : localBot;
+                var cxLo = scanCol - drift < 0 ? 0 : scanCol - drift;
+                var cxHi = scanCol + drift >= numCols ? numCols - 1 : scanCol + drift;
+                for (var row = rLo; row <= rHi; row++) {
+                    var rOff = row * numCols;
+                    var isDark = false;
+                    for (var cx = cxLo; cx <= cxHi; cx++) {
+                        if (rgbSums[rOff + cx] < 384) {
+                            isDark = true;
+                            break;
+                        }
+                    }
+                    if (isDark) {
+                        consecutiveDark++;
+                        if (consecutiveDark > maxConsecutive) maxConsecutive = consecutiveDark;
+                    } else {
+                        consecutiveDark = 0;
                     }
                 }
+            } else {
+                for (var row = localTop; row <= localBot; row++) {
+                    var rowOffset = row * stride;
+                    if (rowOffset < 0 || rowOffset + (numCols * 4) > pixelLen) continue;
 
-                if (isDark) {
-                    consecutiveDark++;
-                    if (consecutiveDark > maxConsecutive) maxConsecutive = consecutiveDark;
-                } else {
-                    consecutiveDark = 0;
+                    var isDark = false;
+                    for (var dxOff = -drift; dxOff <= drift; dxOff++) {
+                        var cx = scanCol + dxOff;
+                        if (cx < 0 || cx >= numCols) continue;
+                        var rowIdx = rowOffset + cx * 4;
+                        if (rowIdx + 2 >= pixelLen || rowIdx < 0) continue;
+                        if (pixelData[rowIdx] + pixelData[rowIdx + 1] + pixelData[rowIdx + 2] < 384) {
+                            isDark = true;
+                            break;
+                        }
+                    }
+
+                    if (isDark) {
+                        consecutiveDark++;
+                        if (consecutiveDark > maxConsecutive) maxConsecutive = consecutiveDark;
+                    } else {
+                        consecutiveDark = 0;
+                    }
                 }
             }
 
@@ -1830,19 +1994,32 @@ var BarlineDetectV2 = (function () {
 
                 var tcMaxConsec = 0;
                 var tcConsec = 0;
-                for (var traceRow = localTop; traceRow <= localBot; traceRow++) {
-                    var traceRowOffset = traceRow * stride;
-                    if (traceRowOffset < 0 || traceRowOffset + (numCols * 4) > pixelLen) continue;
+                if (rgbSums) {
+                    var trLo = localTop < 0 ? 0 : localTop;
+                    var trHi = localBot >= imgHeight ? imgHeight - 1 : localBot;
+                    for (var traceRow = trLo; traceRow <= trHi; traceRow++) {
+                        if (rgbSums[traceRow * numCols + tc] < 384) {
+                            tcConsec++;
+                            if (tcConsec > tcMaxConsec) tcMaxConsec = tcConsec;
+                        } else {
+                            tcConsec = 0;
+                        }
+                    }
+                } else {
+                    for (var traceRow = localTop; traceRow <= localBot; traceRow++) {
+                        var traceRowOffset = traceRow * stride;
+                        if (traceRowOffset < 0 || traceRowOffset + (numCols * 4) > pixelLen) continue;
 
-                    var traceIdx = traceRowOffset + tc * 4;
-                    var isDarkTc = traceIdx + 2 < pixelLen && traceIdx >= 0 &&
-                        (pixelData[traceIdx] + pixelData[traceIdx + 1] + pixelData[traceIdx + 2] < 384);
+                        var traceIdx = traceRowOffset + tc * 4;
+                        var isDarkTc = traceIdx + 2 < pixelLen && traceIdx >= 0 &&
+                            (pixelData[traceIdx] + pixelData[traceIdx + 1] + pixelData[traceIdx + 2] < 384);
 
-                    if (isDarkTc) {
-                        tcConsec++;
-                        if (tcConsec > tcMaxConsec) tcMaxConsec = tcConsec;
-                    } else {
-                        tcConsec = 0;
+                        if (isDarkTc) {
+                            tcConsec++;
+                            if (tcConsec > tcMaxConsec) tcMaxConsec = tcConsec;
+                        } else {
+                            tcConsec = 0;
+                        }
                     }
                 }
                 colScores.push({ c: tc, score: tcMaxConsec });
@@ -1907,7 +2084,7 @@ var BarlineDetectV2 = (function () {
         }
 
         var mlCandidates = [];
-        var threshold = opts.cnnThreshold !== undefined ? opts.cnnThreshold : 0.394;
+        var threshold = opts.cnnThreshold !== undefined ? opts.cnnThreshold : 0.534;
         for (var candIdx = 0; candIdx < candidateSpecs.length; candIdx++) {
             var candidate = candidateSpecs[candIdx];
             var score = scores[candIdx];
@@ -2829,7 +3006,7 @@ var BarlineDetectV2 = (function () {
                 }
 
                 var cnnOnlyFinalScore = cnnOnlyScore !== null ? cnnOnlyScore : 0;
-                var cnnOnlyValid = cnnOnlyScore !== null && cnnOnlyScore >= (opts.cnnThreshold !== undefined ? opts.cnnThreshold : 0.394);
+                var cnnOnlyValid = cnnOnlyScore !== null && cnnOnlyScore >= (opts.cnnThreshold !== undefined ? opts.cnnThreshold : 0.534);
                 var cnnOnlyVetoReason = cnnOnlyScore === null ? "cnn_unavailable" : (cnnOnlyValid ? "accepted_cnn_only" : "cnn_low_score");
 
                 if (opts.diagnostics) {
@@ -3235,7 +3412,7 @@ var BarlineDetectV2 = (function () {
                 if (cnnScore === null) {
                     vetoReason = "cnn_unavailable";
                     isValid = false;
-                } else if (cnnScore >= (opts.cnnThreshold !== undefined ? opts.cnnThreshold : 0.394)) {
+                } else if (cnnScore >= (opts.cnnThreshold !== undefined ? opts.cnnThreshold : 0.534)) {
                     isValid = true;
                     vetoReason = "accepted_cnn_only";
                 } else {
@@ -3721,6 +3898,7 @@ var BarlineDetectV2 = (function () {
         buildRenderGeometry: buildRenderGeometry,
         buildPianoGrandStaffGeometry: buildPianoGrandStaffGeometry,
         findOpenStaffEndBoundary: findOpenStaffEndBoundary,
+        rightEndpointTrainingCandidates: rightEndpointTrainingCandidates,
         parseSubStaves: parseSubStaves,
         getSpatiumForY: getSpatiumForY,
         getDominantSpatium: getDominantSpatium,
