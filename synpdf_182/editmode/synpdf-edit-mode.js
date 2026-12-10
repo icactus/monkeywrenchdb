@@ -1066,13 +1066,21 @@ function readPdf$$module$synpdf(a, b) {
         c = URL.createObjectURL(c);
     }
 
+    var loadToken = typeof foregroundRenderToken$$module$synpdf === "number" ? foregroundRenderToken$$module$synpdf : 0;
+    function finishOpen(doc) {
+        if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) return;
+        pdfDoc$$module$synpdf = doc;
+        if (doc && doc.numPages) $("#pagenum").attr("max", doc.numPages);
+        readPdfdoc$$module$synpdf();
+    }
+
     function applyAutoWidthAndRead(doc) {
         var hasSavedMetrics = typeof deMetriek$$module$synpdf !== "undefined" &&
             Array.isArray(deMetriek$$module$synpdf) &&
             deMetriek$$module$synpdf.length > 1 &&
             Number(deMetriek$$module$synpdf[0]) >= 500;
         if (opt$$module$synpdf.manualPageWidth || hasSavedMetrics || typeof resolvePdfAutoWidth$$module$synpdf !== "function") {
-            readPdfdoc$$module$synpdf();
+            finishOpen(doc);
             return;
         }
         if (doc && doc.src) {
@@ -1081,37 +1089,36 @@ function readPdf$$module$synpdf(a, b) {
                 opt$$module$synpdf.fixwd = Math.min(4000, Math.round(imgW));
                 $("#fixwd").val(opt$$module$synpdf.fixwd);
             }
-            readPdfdoc$$module$synpdf();
+            finishOpen(doc);
             return;
         }
         if (!doc || typeof doc.getPage !== "function") {
-            readPdfdoc$$module$synpdf();
+            finishOpen(doc);
             return;
         }
+        if (typeof rendering$$module$synpdf !== "undefined") rendering$$module$synpdf = 1;
         resolvePdfAutoWidth$$module$synpdf(doc, 4000).then(function (autoWidth) {
-            if (pdfDoc$$module$synpdf !== doc) return;
+            if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) return;
             if (!opt$$module$synpdf.manualPageWidth && Number.isFinite(autoWidth) && autoWidth >= 500) {
                 opt$$module$synpdf.fixwd = Math.min(4000, Math.round(autoWidth));
                 $("#fixwd").val(opt$$module$synpdf.fixwd);
             }
-            readPdfdoc$$module$synpdf();
+            finishOpen(doc);
         }, function () {
-            if (pdfDoc$$module$synpdf === doc) readPdfdoc$$module$synpdf();
+            finishOpen(doc);
         });
     }
 
     if (b === "url" && (d || /^blob:/.test(c))) {
-        pdfDoc$$module$synpdf = new Image();
-        pdfDoc$$module$synpdf.crossOrigin = "anonymous";
-        pdfDoc$$module$synpdf.src = c;
-        pdfDoc$$module$synpdf.onload = function () {
-            applyAutoWidthAndRead(pdfDoc$$module$synpdf);
+        var imgDoc = new Image();
+        imgDoc.crossOrigin = "anonymous";
+        imgDoc.src = c;
+        imgDoc.onload = function () {
+            applyAutoWidthAndRead(imgDoc);
         };
     } else {
-        pdfjsLib.getDocument(a).promise.then(function (a) {
-            pdfDoc$$module$synpdf = a;
-            $("#pagenum").attr("max", pdfDoc$$module$synpdf.numPages);
-            applyAutoWidthAndRead(pdfDoc$$module$synpdf);
+        pdfjsLib.getDocument(a).promise.then(function (loadedDoc) {
+            applyAutoWidthAndRead(loadedDoc);
         });
     }
 }

@@ -102,3 +102,43 @@ test('auto detection width uses min(4000, native raster width) without upscaling
     assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf({ src: 'blob:x', naturalWidth: 1800 }, 4000), 1800);
     assert.equal(await ctx.resolvePdfAutoWidth$$module$synpdf({ src: 'blob:x', naturalWidth: 5000 }, 4000), 4000);
 });
+
+test('readPdf waits for auto-width resolution before exposing pdfDoc so auto-detection never races at stale 2000px width', async () => {
+    const startAuto = source.indexOf('async function resolvePdfAutoWidth$$module$synpdf(');
+    const autoFn = source.slice(startAuto, source.indexOf('\n}', startAuto) + 2);
+    const startRead = source.indexOf('function readPdf$$module$synpdf(');
+    const readFn = source.slice(startRead, source.indexOf('\n}', startRead) + 2);
+    const ops = { paintImageXObject: 85, paintJpegXObject: 82, paintInlineImageXObject: 86, paintImageMaskXObject: 83 };
+    let resolveOpList;
+    const opListPromise = new Promise(r => { resolveOpList = r; });
+    const fakeDoc = {
+        numPages: 29,
+        getPage: async () => ({ rotate: 0, getOperatorList: () => opListPromise })
+    };
+    let readPdfdocWidth = null;
+    const chain = { val() { return chain; }, attr() { return chain; } };
+    const ctx = vm.createContext({
+        pdfjsLib: { OPS: ops, getDocument: () => ({ promise: Promise.resolve(fakeDoc) }) },
+        opt$$module$synpdf: { fixwd: 2000, pagewd: 2000, pagenum: 1 },
+        deMetriek$$module$synpdf: [2000],
+        pdfDoc$$module$synpdf: {},
+        rendering$$module$synpdf: 0,
+        foregroundRenderToken$$module$synpdf: 0,
+        initGlobals$$module$synpdf() { ctx.foregroundRenderToken$$module$synpdf += 1; ctx.pdfDoc$$module$synpdf = {}; },
+        $: () => chain,
+        readPdfdoc$$module$synpdf() { readPdfdocWidth = ctx.opt$$module$synpdf.fixwd; }
+    });
+    vm.runInContext(autoFn + '\n' + readFn, ctx);
+    ctx.readPdf$$module$synpdf('/pdfs/177-1.pdf', 'url');
+    await Promise.resolve();
+    await Promise.resolve();
+    // While auto-width is still resolving, pdfDoc must NOT be exposed with numPages and rendering must be 1.
+    assert.equal(ctx.pdfDoc$$module$synpdf.numPages, undefined);
+    assert.equal(ctx.rendering$$module$synpdf, 1);
+    assert.equal(readPdfdocWidth, null);
+    resolveOpList({ fnArray: [ops.paintImageXObject], argsArray: [['img_1', 4000, 5200]] });
+    await new Promise(r => setImmediate(r));
+    assert.equal(ctx.opt$$module$synpdf.fixwd, 4000);
+    assert.equal(ctx.pdfDoc$$module$synpdf, fakeDoc);
+    assert.equal(readPdfdocWidth, 4000);
+});
