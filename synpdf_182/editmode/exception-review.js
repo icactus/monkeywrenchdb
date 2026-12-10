@@ -647,6 +647,18 @@
         return Array.isArray(metrics?.[1]?.reviewHardCases) ? metrics[1].reviewHardCases.length : 0;
     }
 
+    function disposeCanvas(canvas) {
+        if (!canvas) return;
+        try {
+            canvas.width = 0;
+            canvas.height = 0;
+        } catch (_err) { /* ignore */ }
+    }
+
+    function getMaxPageCacheEntries(targetWidth) {
+        return Number(targetWidth) >= 3000 ? 2 : 4;
+    }
+
     if (typeof module !== 'undefined' && module.exports) {
         module.exports = {
             PRESETS,
@@ -663,7 +675,9 @@
             restoreHardCasesInMetrics,
             isSplittableAutoDivisi,
             splitWrongDivisiInMetrics,
-            purgeHardCasesForSystemInMetrics
+            purgeHardCasesForSystemInMetrics,
+            disposeCanvas,
+            getMaxPageCacheEntries
         };
     }
 
@@ -711,6 +725,13 @@
         return state.pinnedItem || state.queue[state.index] || null;
     }
 
+    function clearPageCache() {
+        for (const canvas of state.pageCache.values()) {
+            disposeCanvas(canvas);
+        }
+        state.pageCache.clear();
+    }
+
     function resetSessionIfDocChanged() {
         const key = currentDocKey();
         if (key !== state.documentKey) {
@@ -720,7 +741,7 @@
             state.undoStack = [];
             state.stats = { confirmed: 0, added: 0, removed: 0, swapped: 0 };
             state.index = 0;
-            state.pageCache.clear();
+            clearPageCache();
         }
     }
 
@@ -830,12 +851,20 @@
         ctx.fillStyle = '#ffffff';
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         await page.render({ canvasContext: ctx, viewport }).promise;
+        try { page.cleanup?.(); } catch (_err) { /* ignore */ }
+        if (!state.open) {
+            disposeCanvas(canvas);
+            return null;
+        }
 
-        // Keep an LRU cache of 4 pages to bound memory
+        // Keep an LRU cache bounded to 2 pages at >=3000px (4 pages below) and zero evicted backing stores
+        const maxEntries = getMaxPageCacheEntries(targetWidth);
         state.pageCache.set(cacheKey, canvas);
-        while (state.pageCache.size > 4) {
+        while (state.pageCache.size > maxEntries) {
             const oldestKey = state.pageCache.keys().next().value;
+            const oldestCanvas = state.pageCache.get(oldestKey);
             state.pageCache.delete(oldestKey);
+            disposeCanvas(oldestCanvas);
         }
         return canvas;
     }
@@ -1726,6 +1755,8 @@
     function closeDialog() {
         state.open = false;
         state.pinnedItem = null;
+        clearPageCache();
+        disposeCanvas(stripCanvas);
         if (dialog?.open) {
             if (typeof dialog.close === 'function') dialog.close();
             else dialog.removeAttribute('open');
@@ -1847,6 +1878,8 @@
         dialog.append(header, typeBarEl, noticeEl, bodyEl, actionsEl);
         dialog.addEventListener('close', () => {
             state.open = false;
+            clearPageCache();
+            disposeCanvas(stripCanvas);
             updateTriggerButton();
         });
         document.body.appendChild(dialog);
@@ -1989,6 +2022,7 @@
         document.addEventListener('synpdf:part-submitted', () => {
             state.dismissed.clear();
             state.undoStack = [];
+            clearPageCache();
             scheduleButtonRefresh();
         });
         updateTriggerButton();

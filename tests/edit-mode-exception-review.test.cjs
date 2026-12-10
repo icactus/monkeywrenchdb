@@ -599,3 +599,31 @@ test('combined divisi staves (autoDivisi, trainingDivisi, sig.divisi, tall 2-lin
     assert.equal(queue.every(i => i.systemIndex === 0), true);
     assert.equal(review.recordHardCaseInMetrics(metrics, 1, 3, 500, 1), null);
 });
+
+test('Exception Review bounds high-res pageCache to 2 pages and zeroes disposed canvases', () => {
+    assert.equal(review.getMaxPageCacheEntries(2000), 4);
+    assert.equal(review.getMaxPageCacheEntries(2999), 4);
+    assert.equal(review.getMaxPageCacheEntries(3000), 2);
+    assert.equal(review.getMaxPageCacheEntries(4000), 2);
+
+    const fakeCanvas = { width: 4000, height: 5200 };
+    review.disposeCanvas(fakeCanvas);
+    assert.equal(fakeCanvas.width, 0);
+    assert.equal(fakeCanvas.height, 0);
+    assert.doesNotThrow(() => review.disposeCanvas(null));
+
+    const src = fs.readFileSync(path.join(__dirname, '..', 'synpdf_182/editmode/exception-review.js'), 'utf8');
+    assert.match(src, /function closeDialog\(\)[\s\S]*?clearPageCache\(\);[\s\S]*?disposeCanvas\(stripCanvas\);/);
+    assert.match(src, /dialog\.addEventListener\('close'[\s\S]*?clearPageCache\(\);[\s\S]*?disposeCanvas\(stripCanvas\);/);
+    assert.match(src, /while \(state\.pageCache\.size > maxEntries\)[\s\S]*?disposeCanvas\(oldestCanvas\);/);
+    assert.match(src, /page\.cleanup\?\.\(\)/);
+});
+
+test('Edit Mode releases parallel page worker pool after batch detection and caps 4K lookahead buffer', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'synpdf_182/editmode/edit-mode-tools.js'), 'utf8');
+    assert.match(src, /var maxBuffered = targetWidth >= 3000 \? 2 : \(usePagePool \? 6 : 3\);/);
+    assert.match(src, /function releaseBarlinePageWorkerPool\(\)[\s\S]*?barlinePageWorkerPoolState\.generation\+\+;[\s\S]*?barlinePageWorkerPoolState\.pool = null;[\s\S]*?barlinePageWorkerPoolState\.promise = null;[\s\S]*?pool\.destroy\(\)/);
+    assert.match(src, /if \(initGen !== barlinePageWorkerPoolState\.generation\) \{\s*destroyAll\(\);\s*return null;\s*\}/);
+    assert.match(src, /finally \{[\s\S]*?if \(readyByPage\) readyByPage\.clear\(\);[\s\S]*?releaseBarlinePageWorkerPool\(\);/);
+    assert.match(src, /releasePageWorkerPool: releaseBarlinePageWorkerPool/);
+});

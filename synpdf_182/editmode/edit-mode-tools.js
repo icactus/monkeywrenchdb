@@ -6514,7 +6514,40 @@ $(document).ready(function () {
         seedMetricStorageFromMemory();
     });
 
-    var barlinePageWorkerPoolState = { promise: null, pool: null, failed: false };
+    var barlinePageWorkerPoolState = { promise: null, pool: null, failed: false, generation: 0, idleTimer: null };
+
+    function clearBarlinePageWorkerPoolIdleTimer() {
+        if (barlinePageWorkerPoolState.idleTimer) {
+            clearTimeout(barlinePageWorkerPoolState.idleTimer);
+            barlinePageWorkerPoolState.idleTimer = null;
+        }
+    }
+
+    function releaseBarlinePageWorkerPool() {
+        clearBarlinePageWorkerPoolIdleTimer();
+        barlinePageWorkerPoolState.generation++;
+        var pool = barlinePageWorkerPoolState.pool;
+        barlinePageWorkerPoolState.pool = null;
+        barlinePageWorkerPoolState.promise = null;
+        if (pool && typeof pool.destroy === 'function') {
+            try { pool.destroy(); } catch (_e) { /* ignore */ }
+        }
+    }
+
+    function scheduleBarlinePageWorkerPoolIdleRelease(delayMs) {
+        clearBarlinePageWorkerPoolIdleTimer();
+        if (typeof setTimeout !== 'function') return;
+        barlinePageWorkerPoolState.idleTimer = setTimeout(function () {
+            barlinePageWorkerPoolState.idleTimer = null;
+            if (!batchDetectionInProgress) {
+                releaseBarlinePageWorkerPool();
+            }
+        }, delayMs != null ? delayMs : 30000);
+    }
+
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+        window.addEventListener('pagehide', releaseBarlinePageWorkerPool);
+    }
 
     function extractColumnZeroEditorFunctions(sourceText) {
         var text = String(sourceText || '').replace(/\r\n/g, '\n');
@@ -6561,10 +6594,13 @@ $(document).ready(function () {
     }
 
     async function getBarlinePageWorkerPool() {
+        clearBarlinePageWorkerPoolIdleTimer();
         if (barlinePageWorkerPoolState.pool) return barlinePageWorkerPoolState.pool;
         if (!canUseBarlinePageWorkerPool()) return null;
         if (!barlinePageWorkerPoolState.promise) {
+            var initGen = barlinePageWorkerPoolState.generation;
             barlinePageWorkerPoolState.promise = (async function () {
+                var destroyAll = null;
                 try {
                     var cfg = BarlinePatchCnnOnnxConfig;
                     var mmrCfg = typeof RestDigitCnnOnnxConfig !== 'undefined' ? RestDigitCnnOnnxConfig : null;
@@ -6743,6 +6779,7 @@ $(document).ready(function () {
                         '      if (msg.divisiSingles) pageData.divisiSingles = msg.divisiSingles;',
                         '      if (msg.savedPartJumps) pageData.partJumps = msg.savedPartJumps;',
                         '      if (!pageData.cxs || !pageData.cxs.length) {',
+                        '        pixelData = null; pageImageData = null; pageData = null;',
                         '        self.postMessage({ type: "result", id: msg.id, result: { ok: !!msg.allowEmptyPages, empty: true, pageData: { cxs: [], bxs: [] }, systemDiagnostics: [], totalMs: performance.now() - tPage0 } });',
                         '        return;',
                         '      }',
@@ -6862,6 +6899,7 @@ $(document).ready(function () {
                         '        } catch (_mmrErr) { /* skip MMR on error */ }',
                         '      }',
                         '      self.postMessage({ type: "result", id: msg.id, result: { ok: true, pageData: pageData, systemDiagnostics: systemDiagnostics, systemPerf: systemPerf, totalMs: performance.now() - tPage0 } });',
+                        '      pixelData = null; pageImageData = null; pageData = null;',
                         '    }',
                         '  } catch (err) {',
                         '    self.postMessage({ type: "error", id: msg && msg.id, message: err && err.stack ? err.stack : (err && err.message ? err.message : String(err)) });',
@@ -6872,15 +6910,25 @@ $(document).ready(function () {
                     var blobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
                     var workers = [], idleWorkers = [], queue = [], nextJobId = 1, destroyed = false;
 
-                    function destroyAll() {
+                    destroyAll = function () {
+                        if (destroyed) return;
                         destroyed = true;
                         for (var i = 0; i < workers.length; i++) {
+                            var activeJob = workers[i].currentJob;
+                            workers[i].currentJob = null;
+                            if (activeJob) {
+                                try { activeJob.reject(new Error('Page worker pool destroyed')); } catch (_e) { /* ignore */ }
+                            }
                             try { workers[i].worker.terminate(); } catch (_e) { /* ignore */ }
+                        }
+                        while (queue.length > 0) {
+                            var pendingJob = queue.shift();
+                            try { pendingJob.reject(new Error('Page worker pool destroyed')); } catch (_e) { /* ignore */ }
                         }
                         workers = [];
                         idleWorkers = [];
                         try { URL.revokeObjectURL(blobUrl); } catch (_e) { /* ignore */ }
-                    }
+                    };
 
                     function pump() {
                         while (!destroyed && idleWorkers.length > 0 && queue.length > 0) {
@@ -6968,10 +7016,15 @@ $(document).ready(function () {
                     }
 
                     await Promise.all(initPromises);
+                    if (initGen !== barlinePageWorkerPoolState.generation) {
+                        destroyAll();
+                        return null;
+                    }
                     console.log('BarlinePageWorkerPool initialized (' + workerCount + ' page workers)');
                     barlinePageWorkerPoolState.pool = {
                         workerCount: workerCount,
                         processPage: function (payload) {
+                            clearBarlinePageWorkerPoolIdleTimer();
                             return new Promise(function (resolve, reject) {
                                 if (destroyed) {
                                     reject(new Error('Page worker pool destroyed'));
@@ -6985,9 +7038,18 @@ $(document).ready(function () {
                         },
                         destroy: destroyAll
                     };
+                    if (!batchDetectionInProgress) {
+                        scheduleBarlinePageWorkerPoolIdleRelease(30000);
+                    }
                     return barlinePageWorkerPoolState.pool;
                 } catch (err) {
-                    barlinePageWorkerPoolState.failed = true;
+                    if (destroyAll) {
+                        try { destroyAll(); } catch (_e) { /* ignore */ }
+                    }
+                    if (initGen === barlinePageWorkerPoolState.generation) {
+                        barlinePageWorkerPoolState.promise = null;
+                        barlinePageWorkerPoolState.failed = true;
+                    }
                     console.warn('BarlinePageWorkerPool unavailable, falling back to main-thread pipeline:', err && err.message ? err.message : err);
                     return null;
                 }
@@ -7427,7 +7489,7 @@ $(document).ready(function () {
 
             // Bounded lookahead render queue (keep all page workers fed without unbounded RAM).
             var nextRenderPage = 1;
-            var maxBuffered = usePagePool ? 6 : 3;
+            var maxBuffered = targetWidth >= 3000 ? 2 : (usePagePool ? 6 : 3);
             var readyByPage = new Map();
             var waitersByPage = new Map();
             var renderError = null;
@@ -7645,12 +7707,17 @@ $(document).ready(function () {
             if (!options.automatic) alert('All-pages CNN detection stopped: ' + err.message);
             return false;
         } finally {
+            if (readyByPage) readyByPage.clear();
+            cachedDisplayedImage = null;
             for (var t = 0; t < extraLoadingTasks.length; t++) {
                 if (extraLoadingTasks[t] && !extraLoadingTasks[t].destroyed) {
                     try { await extraLoadingTasks[t].destroy(); } catch (_err) { /* ignore */ }
                 }
             }
             batchDetectionInProgress = false;
+            if (typeof releaseBarlinePageWorkerPool === 'function') {
+                releaseBarlinePageWorkerPool();
+            }
             setBatchButtonState(false);
             if (isCurrent()) finishBarlineDetectionProgress(error);
             else {
@@ -7959,6 +8026,7 @@ $(document).ready(function () {
     window.SynpdfBarlineDetection = {
         runAllPages: runAllPagesBarlineDetection,
         preloadPageWorkerPool: getBarlinePageWorkerPool,
+        releasePageWorkerPool: releaseBarlinePageWorkerPool,
         supportsDirectPdfRender: true,
         get busy() { return batchDetectionInProgress; }
     };
