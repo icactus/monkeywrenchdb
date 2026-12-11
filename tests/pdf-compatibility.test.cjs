@@ -42,8 +42,6 @@ function setup(initializePDFjs) {
         console: { debug() {}, error() {} },
         currentPdfLoadingTask$$module$synpdf: null,
         lastPdfLoadParams$$module$synpdf: null,
-        pdfLoadAutoRetries$$module$synpdf: 0,
-        pdfStallTimer$$module$synpdf: null,
         initGlobals$$module$synpdf() {},
         clearPlayerLoadError() {},
         showPlayerLoadError: (kind, text, retry) => errors.push({ kind, text, retry }),
@@ -62,6 +60,10 @@ test('a score selected before PDF.js is ready waits for initialization', async (
     resolve(h.library);
     await load;
     assert.equal(h.requests[0].url, '/pdfs/1-2.pdf');
+    assert.equal(h.requests[0].disableRange, false, 'initial pages can use byte ranges');
+    assert.equal(h.requests[0].disableStream, true, 'avoid full-file background stream starving range reads');
+    assert.equal(h.requests[0].disableAutoFetch, true, 'fetch only chunks needed for layout and visible pages');
+    assert.equal(h.requests[0].rangeChunkSize, 262144);
     assert.equal(h.errors.length, 0);
 });
 

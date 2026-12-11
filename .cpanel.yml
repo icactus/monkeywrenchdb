@@ -74,7 +74,7 @@ deployment:
     - /bin/cp synpdf_182/editmode/synpdf-edit-mode.php $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/part-pdf-queue.php synpdf_182/editmode/part-pdf-queue.js synpdf_182/editmode/part-pdf-queue.css synpdf_182/editmode/auto-barline-detection.js $DEPLOYPATH3
     - /bin/mkdir -p /home/monkcdmb/pdf-queue-tools
-    - /bin/cp scripts/compress-pdf-low-memory.py scripts/process-pdf-queue.py scripts/deskew-pdf.py scripts/pdf-compressor-requirements.txt /home/monkcdmb/pdf-queue-tools/
+    - /bin/cp scripts/compress-pdf-low-memory.py scripts/process-pdf-queue.py scripts/deskew-pdf.py scripts/optimize-pdfs-fast-load.py scripts/pdf-compressor-requirements.txt /home/monkcdmb/pdf-queue-tools/
     - /bin/rm -f /home/monkcdmb/pdf-queue-tools/scan-pdf-barlines.py /home/monkcdmb/pdf-queue-tools/barline-worker-runner.js /home/monkcdmb/pdf-queue-tools/detect_multimeasure_rests.py /home/monkcdmb/pdf-queue-tools/barline-worker-requirements.txt /home/monkcdmb/pdf-queue-tools/.barline-worker-enabled
     - /bin/cp synpdf_182/editmode/CNN-editor-mode.php $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/ml-label-editor.php $DEPLOYPATH3

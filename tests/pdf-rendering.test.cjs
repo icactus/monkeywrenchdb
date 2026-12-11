@@ -91,7 +91,7 @@ test('visible pages start before neighbors, with at most two renders', async () 
     assert.deepEqual(h.started, [10, 11]);
     assert.equal(h.run('renderingQueue.running'), 2);
     await h.drain();
-    assert.deepEqual(h.started, [10, 11, 12, 9]);
+    assert.deepEqual(h.started, [10, 11, 12, 13, 9]);
 });
 
 test('fast jumps discard old neighbors and render the destination next', async () => {
@@ -100,7 +100,7 @@ test('fast jumps discard old neighbors and render the destination next', async (
     await flush();
     h.intersect([30], [10, 11], 39000);
     await h.drain();
-    assert.deepEqual(h.started, [10, 11, 30, 31, 29]);
+    assert.deepEqual(h.started, [10, 11, 30, 31, 32, 29]);
     assert.equal(h.run('renderingStatus[9]'), 'idle');
     h.intersect([9], [30], 11700);
     await h.drain();
@@ -111,7 +111,7 @@ test('two-up prefetches complete adjacent spreads in scrolling direction', async
     const h = setup(true);
     h.intersect([9, 10], [], 10000);
     await h.drain();
-    assert.deepEqual(h.started, [9, 10, 11, 12, 7, 8]);
+    assert.deepEqual(h.started, [9, 10, 11, 12, 13, 14, 7, 8]);
     h.started.length = 0;
     h.intersect([3, 4], [9, 10], 2000);
     await h.drain();

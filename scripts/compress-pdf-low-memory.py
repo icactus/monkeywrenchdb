@@ -166,7 +166,10 @@ def compress(source, destination, width=4000, max_pages=500, max_height=16000):
             output.set_metadata({'producer': 'Monkey Wrench Database — single-page Group 4 compressor'})
             handle, temporary = tempfile.mkstemp(prefix='.mw-pdf-', suffix='.pdf', dir=destination.parent)
             os.close(handle)
-            output.save(temporary, garbage=4, deflate=True)
+            # Pack non-stream objects (including all /Page dicts) into compressed
+            # /ObjStm streams next to the XRef table so PDF.js loads any score
+            # in 2 byte-range requests (head + tail) instead of scanning the file.
+            output.save(temporary, garbage=4, deflate=True, use_objstms=True)
         # Verify the saved document before publishing a complete output filename.
         with fitz.open(temporary) as check:
             if check.page_count != pages:

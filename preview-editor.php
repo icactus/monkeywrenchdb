@@ -686,8 +686,8 @@ $is_share_link = isset($_GET['share']);
     <script src="js/favorites-manager.js?v=1"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=5"></script>
-    <script src="stripped-synpdf.js?v=352"></script>
-    <script src="stripped-synpdf-extras.js?v=293"></script>
+    <script src="stripped-synpdf.js?v=353"></script>
+    <script src="stripped-synpdf-extras.js?v=294"></script>
     <script>
         window.setDarkMode = function (isDark) {
             document.documentElement.classList.toggle('inverted', isDark);

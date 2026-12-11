@@ -1040,9 +1040,15 @@ $('#instruments-dropdown').change(function () {
     console.log('INSTRUMENT DROPDOWN DATA:', instrumentData);
     window.MW.player.instrumentId = instrumentData.instrument_id;
     window.MW.player.metricArrId = instrumentData.metric_arr_id;
-    if (currentPdfLoadingTask$$module$synpdf) {
-        currentPdfLoadingTask$$module$synpdf.destroy();
-        currentPdfLoadingTask$$module$synpdf = null;
+    cancelPdfLoad$$module$synpdf();
+    const activePieceId = window.MW.player.recordingData?.piece_id || window.MW.player.pieceId;
+    if (activePieceId && typeof window.prefetchPdfForPart === 'function') {
+        window.prefetchPdfForPart(
+            activePieceId,
+            instrumentData.instrument_id,
+            instrumentData.edition_label,
+            instrumentData.pdf_bytes
+        );
     }
     msc_wz$$module$synpdf = null;
     const scroller = document.getElementById('notation-scroll');
@@ -1215,6 +1221,15 @@ function handleRecordingSelection(recordingFullData, prepared = null) {
     window.MW.player.recordingId = recordingFullData.recording_id;
     window.MW.player.pieceId = recordingFullData.piece_id;
     window.MW.player.metricArrId = recordingFullData.metric_arr_id;
+
+    if (typeof window.prefetchPdfForPart === 'function') {
+        window.prefetchPdfForPart(
+            recordingFullData.piece_id,
+            recordingFullData.instrument_id,
+            recordingFullData.edition_label,
+            recordingFullData.pdf_bytes
+        );
+    }
 
     document.getElementById("notation-scroll").innerHTML = "";  // clear notation section so it looks responsive faster
 
@@ -2063,6 +2078,13 @@ $(document).ready(function () {
             initializePDFjs().catch(function (error) {
                 console.error('Failed to preload PDF.js:', error);
             });
+        }
+        if (seoLandingConfig && typeof window.prefetchPdfForPart === 'function') {
+            window.prefetchPdfForPart(
+                seoLandingConfig.pieceId,
+                seoLandingConfig.instrumentId,
+                seoLandingConfig.editionLabel
+            );
         }
         // Set global variables
         window.MW.player.metricArrId = urlMetricArrId;

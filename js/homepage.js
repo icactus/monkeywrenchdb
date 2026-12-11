@@ -119,8 +119,15 @@
     async function start(piece, part, recording, trigger) {
         if (launching) return;
         launching = true; if (trigger) trigger.disabled = true; message('');
+        if (typeof window.prefetchPdfForPart === 'function') {
+            window.prefetchPdfForPart(piece.piece_id, part.instrument_id, part.edition_label, part.pdf_bytes);
+        }
         try {
-            const recordings = await recordingsFor(piece);
+            // Overlap recordings list, sync assets, and PDF head+tail range prefetch.
+            const [recordings, prepared] = await Promise.all([
+                recordingsFor(piece),
+                window.MWLibrary.prepare(fullRecording(piece, part, recording))
+            ]);
             // Reuse the player entry point, with the Change Recording menu already populated.
             const dropdown = document.getElementById('recordings-dropdown');
             if (!dropdown) throw new Error('Player controls are unavailable. Please reload the page.');
@@ -130,8 +137,6 @@
                 option.value = r.recording_id;
                 window.jQuery(option).data('recordingFullData', fullRecording(piece, part, r)); dropdown.append(option);
             });
-            // Verify required local sync assets before the player removes the homepage DOM.
-            const prepared = await window.MWLibrary.prepare(fullRecording(piece, part, recording));
             write('part-' + piece.piece_id, part.metric_arr_id);
             write('recording-' + piece.piece_id, recording.recording_id);
             persist();

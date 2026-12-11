@@ -79,7 +79,16 @@ function mwLibraryReadSnapshot(string $url, ?string $root = null): array
     return json_decode(file_get_contents(mwLibraryWebroot($root) . '/' . $url), true, 512, JSON_THROW_ON_ERROR);
 }
 
-function mwLibraryBuildCatalog(mysqli $db): array
+function mwLibraryPdfBytes(?string $root, int $pieceId, int $instrumentId, ?string $editionLabel): ?int
+{
+    if ($root === null || $root === '') return null;
+    $path = $root . '/pdfs/' . buildPdfFilename($pieceId, $instrumentId, $editionLabel);
+    if (!is_file($path)) return null;
+    $size = @filesize($path);
+    return ($size !== false && $size > 0) ? (int) $size : null;
+}
+
+function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
 {
     require_once __DIR__ . '/metric-arr-functions.php';
     $rows = $db->query("SELECT p.piece_id, p.piece_name, p.solo_instrument_id,
@@ -118,6 +127,10 @@ function mwLibraryBuildCatalog(mysqli $db): array
             'instrument_name' => $r['instrument_name'], 'part_number' => $r['part_number'],
             'instrument_key' => $r['instrument_key'], 'edition_label' => $r['edition_label'], 'is_score' => $isScore
         ];
+        $pdfBytes = mwLibraryPdfBytes($root, $id, $part['instrument_id'], $r['edition_label']);
+        if ($pdfBytes !== null) {
+            $part['pdf_bytes'] = $pdfBytes;
+        }
         if (!$isScore && preg_match('/^[a-f0-9]{64}$/D', $r['cnn_pdf_sha256'] ?? '')) {
             $part['cnn_training'] = [
                 'pdf_file' => buildPdfFilename($id, $part['instrument_id'], $r['edition_label']),
@@ -140,6 +153,7 @@ function mwLibraryBuildCatalog(mysqli $db): array
 
 function mwLibraryBuildPiece(mysqli $db, int $pieceId, string $root): ?array
 {
+    require_once __DIR__ . '/metric-arr-functions.php';
     $stmt = $db->prepare('SELECT p.piece_id, p.piece_name, c.composer_last FROM pieces p JOIN composers c ON c.composer_id = p.composer_id WHERE p.piece_id = ?');
     $stmt->bind_param('i', $pieceId); $stmt->execute();
     $piece = $stmt->get_result()->fetch_assoc(); $stmt->close();
@@ -164,6 +178,10 @@ function mwLibraryBuildPiece(mysqli $db, int $pieceId, string $root): ?array
         if (!empty($row['instrument_key'])) $row['displayText'] .= ', ' . $row['instrument_key'];
         if (!empty($row['edition_label'])) $row['displayText'] .= ' (' . $row['edition_label'] . ')';
         $row['metric_url'] = $json ? mwLibraryPublish($root, 'metrics', $json) : null;
+        $pdfBytes = mwLibraryPdfBytes($root, $pieceId, $row['instrument_id'], $row['edition_label']);
+        if ($pdfBytes !== null) {
+            $row['pdf_bytes'] = $pdfBytes;
+        }
         $piece['parts'][] = $row;
     }
     $stmt->close();
@@ -205,7 +223,7 @@ function mwLibraryRefresh(mysqli $db, ?int $pieceId = null, ?string $webroot = n
             foreach ($piece['parts'] as $part) $index['metrics'][$part['metric_arr_id']] = $id;
             foreach ($piece['recordings'] as $recording) $index['recordings'][$recording['recording_id']] = $id;
         }
-        $index['catalog'] = mwLibraryPublish($root, 'catalog', mwLibraryJson(mwLibraryBuildCatalog($db)));
+        $index['catalog'] = mwLibraryPublish($root, 'catalog', mwLibraryJson(mwLibraryBuildCatalog($db, $root)));
         mwLibraryAtomicWrite($dir . '/current.json', mwLibraryJson($index));
         return $index;
     } finally {

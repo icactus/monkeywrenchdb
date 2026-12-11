@@ -229,6 +229,24 @@ class CompressionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             WORKER.apply_replacements(queue, replacement)
 
+    def test_compressed_output_uses_object_streams_for_fast_range_loading(self):
+        self.convert()
+        raw = self.output.read_bytes()
+        self.assertIn(b'/ObjStm', raw[-262144:], 'compressed PDFs must pack page dicts into /ObjStm for fast PDF.js range loading')
+
+    def test_fast_load_optimizer_packs_object_streams_and_preserves_geometry(self):
+        opt_spec = importlib.util.spec_from_file_location('fast_opt', ROOT / 'scripts/optimize-pdfs-fast-load.py')
+        opt = importlib.util.module_from_spec(opt_spec)
+        opt_spec.loader.exec_module(opt)
+        target = self.root / 'legacy.pdf'
+        target.write_bytes(self.source.read_bytes())
+        self.assertFalse(opt.has_tail_objstm(target))
+        result = opt.optimize_pdf(target)
+        self.assertEqual(result['status'], 'optimized')
+        self.assertTrue(opt.has_tail_objstm(target))
+        with fitz.open(self.source) as orig, fitz.open(target) as after:
+            opt.verify_equivalent(orig, after)
+
 
 if __name__ == '__main__':
     unittest.main()

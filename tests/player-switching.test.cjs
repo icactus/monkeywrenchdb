@@ -34,6 +34,10 @@ function setup() {
             trigger: () => handlers[selector].call(selector === '#instruments-dropdown' ? partSelector : recordingSelector) }),
         fetch: fixtureFetch({ pieces: [piece] }),
         currentPdfLoadingTask$$module$synpdf: null, renderedCanvasesQueue: new Set(), renderingTasks: [], renderingQueue: { clear() {} },
+        cancelPdfLoad$$module$synpdf() {
+            if (this.currentPdfLoadingTask$$module$synpdf) this.currentPdfLoadingTask$$module$synpdf.destroy();
+            this.currentPdfLoadingTask$$module$synpdf = null;
+        },
         readPdf$$module$synpdf: url => { pdfs.push(url); scroller.innerHTML = 'new score'; },
         getPdfBaseDir: () => '/pdfs/', buildPdfFilename: (piece, inst) => `${piece}-${inst}.pdf`,
         metricArrCacheBusters: {}, dummyPlayer$$module$synpdf: { clearKlok() {} },
@@ -81,6 +85,19 @@ test('recording changes do not cancel a pending part or leave blank notation', a
     assert.equal(h.pdfs.length, 1);
     assert.equal(h.videos[0].videoId, 'new');
     assert.equal(h.context.times_arr$$module$synpdf[0].url, fixtureUrl('times', 92));
+});
+
+test('part selection cancels old PDF recovery before awaiting metadata, even without an active download', async () => {
+    const h = setup(), metadata = deferred(), fetch = h.context.fetch;
+    let cancellations = 0;
+    h.context.cancelPdfLoad$$module$synpdf = () => { cancellations++; };
+    h.context.fetch = url => url.includes('/metrics/') ? metadata.promise : fetch(url);
+    assert.equal(h.context.currentPdfLoadingTask$$module$synpdf, null);
+    h.part({});
+    assert.equal(cancellations, 1);
+    assert.equal(h.pdfs.length, 0, 'the new PDF has not started while metadata is pending');
+    metadata.resolve(response({ metric_arr_id: 42 })); await flush();
+    assert.equal(h.pdfs.length, 1);
 });
 
 test('late part sync data cannot replace a newer recording timeline', async () => {
@@ -185,17 +202,41 @@ test('native controls own Space while the score retains playback and navigation 
 test('a PDF download failure shows Retry and retries the same PDF', async () => {
     const requests = [], errors = [];
     const c = vm.createContext({ console: { debug() {}, error() {} },
-        currentPdfLoadingTask$$module$synpdf: null, initGlobals$$module$synpdf() {},
+        currentPdfLoadingTask$$module$synpdf: null, lastPdfLoadParams$$module$synpdf: null,
+        initGlobals$$module$synpdf() {},
         clearPlayerLoadError() {}, showPlayerLoadError: (kind, text, retry) => errors.push({ kind, text, retry }),
         pdfjsLib: { getDocument: options => {
             let reject;
             const task = { promise: new Promise((_, no) => { reject = no; }), destroy() {} };
             requests.push({ options, reject }); return task;
         } } });
-    vm.runInContext(playerSource.slice(playerSource.indexOf('async function readPdf$$module$synpdf'), playerSource.indexOf('let renderedPages = 1;')), c);
+    vm.runInContext(playerSource.slice(playerSource.indexOf('function pdfCacheBustUrl$$module$synpdf'), playerSource.indexOf('let renderedPages = 1;')), c);
     c.readPdf$$module$synpdf('/pdfs/1-2.pdf', 'url');
     requests[0].reject(new Error('offline')); await flush();
     assert.match(errors[0].text, /Could not load the PDF/);
-    errors[0].retry();
+    errors[0].retry(); await flush();
+    assert.match(requests[1].options.url, /^\/pdfs\/1-2\.pdf\?_cb=\d+$/);
+});
+
+test('a stalled PDF load auto-retries with cache-bust', async () => {
+    const requests = [], errors = [];
+    const timers = [];
+    const c = vm.createContext({ console: { debug() {}, error() {} },
+        currentPdfLoadingTask$$module$synpdf: null, lastPdfLoadParams$$module$synpdf: null,
+        initGlobals$$module$synpdf() {},
+        clearPlayerLoadError() {}, showPlayerLoadError: (kind, text, retry) => errors.push({ kind, text, retry }),
+        setTimeout: (fn) => { timers.push(fn); return timers.length; },
+        clearTimeout: () => {},
+        pdfjsLib: { getDocument: options => {
+            const task = { promise: new Promise(() => {}), destroy() {} };
+            requests.push({ options }); return task;
+        } } });
+    vm.runInContext(playerSource.slice(playerSource.indexOf('function pdfCacheBustUrl$$module$synpdf'), playerSource.indexOf('let renderedPages = 1;')), c);
+    c.readPdf$$module$synpdf('/pdfs/1-2.pdf', 'url');
+    assert.equal(requests.length, 1);
+    assert.equal(timers.length, 1, 'stall timer armed');
+    timers.shift()(); await flush();
+    assert.match(errors[0].text, /Could not load the PDF/);
+    timers.shift()(); await flush();
     assert.match(requests[1].options.url, /^\/pdfs\/1-2\.pdf\?_cb=\d+$/);
 });

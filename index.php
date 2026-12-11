@@ -128,6 +128,7 @@ if ($hasInitialRecordingTarget) {
     <link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon-32x32.png">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,100..700;1,100..700&display=swap"
         rel="stylesheet">
     <script src="jquery.min.js"></script>
@@ -589,11 +590,11 @@ if ($hasInitialRecordingTarget) {
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=5"></script>
-    <script src="stripped-synpdf.js?v=352"></script>
+    <script src="stripped-synpdf.js?v=353"></script>
     <script src="js/library-data.js?v=1"></script>
-    <script src="stripped-synpdf-extras.js?v=293"></script>
+    <script src="stripped-synpdf-extras.js?v=294"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
-    <script src="js/homepage.js?v=25"></script>
+    <script src="js/homepage.js?v=26"></script>
     <script src="js/player-pane.js?v=2"></script>
     <script>
         // Dark Mode: mobile menu toggle + desktop floating button, persisted in localStorage

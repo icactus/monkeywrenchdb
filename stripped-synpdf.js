@@ -981,6 +981,10 @@ Wijzer$$module$synpdf.prototype.setOffsetX = function () {
 Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) {
     var timelineIndex, timelineEntry;
     this.cursorTime = scoreTime;
+    // Saved repeats address the expanded reading order, which is finalized
+    // after all measure geometry is assembled. Replay this time on completion.
+    if (typeof rendering$$module$synpdf !== 'undefined' && rendering$$module$synpdf &&
+        deMetriek$$module$synpdf[1]?.partJumps) return;
 
     var low = 0;
     var high = deTijden$$module$synpdf.length - 1;
@@ -1752,8 +1756,14 @@ function knip$$module$synpdf(canvas, pageMetricArray, cumulativeHeight, pageNum)
 }
 
 function addDummySys$$module$synpdf(geometryOnly) {
+    // Guard: PDF never loaded (stalled/failed download) leaves Cs/deMaten empty.
+    // Without this, reading the last system's bounds masks the real PDF error.
+    if (!Array.isArray(Cs$$module$synpdf) || !Cs$$module$synpdf.length) return;
+    if (!Array.isArray(deMaten$$module$synpdf) || !deMaten$$module$synpdf.length) return;
+    if (!Array.isArray(deTijden$$module$synpdf) || !deTijden$$module$synpdf.length) return;
     var lastSystem = Cs$$module$synpdf[Cs$$module$synpdf.length - 1],
-        rightEdge = lastSystem.xs.x2;
+        rightEdge = lastSystem && lastSystem.xs ? lastSystem.xs.x2 : null;
+    if (typeof rightEdge !== 'number') return;
     Cs$$module$synpdf.push({
         cs: [lastSystem.cs[0], lastSystem.cs[lastSystem.cs.length - 1]],
         csl: Array.isArray(lastSystem.csl) ? lastSystem.csl.slice() : [lastSystem.cs[0], lastSystem.cs[lastSystem.cs.length - 1]],
@@ -1788,10 +1798,21 @@ function addDummySys$$module$synpdf(geometryOnly) {
     msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin()
 }
 
-function readPdfdoc$$module$synpdf() {
+function readPdfdoc$$module$synpdf(loadParams, attempt) {
+    // Guard: never build shells from a missing/failed PDF doc. Previously this
+    // produced cascading `xs` TypeErrors and a blank notation div.
+    if (!pdfDoc$$module$synpdf || !Number.isFinite(pdfDoc$$module$synpdf.numPages)) {
+        return Promise.reject(new Error('PDF not loaded'));
+    }
+    const pdfDocument = pdfDoc$$module$synpdf;
     // make sure the first 2-up spread of each new doc refits/re-syncs
     window.__didInitialTwoUpFit = false;
     const scroller = deNot$$module$synpdf;
+    const layoutToken = {};
+    scroller.__pdfLayoutToken = layoutToken;
+    const isCurrent = () => pdfDoc$$module$synpdf === pdfDocument &&
+        scroller.__pdfLayoutToken === layoutToken &&
+        (!loadParams || isCurrentPdfLoad$$module$synpdf(loadParams, attempt));
     if (scroller?.classList.contains('two-up')) {
         const styles = getComputedStyle(scroller);
         const colGap = parseFloat(styles.columnGap) || 0;
@@ -1818,8 +1839,9 @@ function readPdfdoc$$module$synpdf() {
     if (observer) observer.disconnect();
     initIntersectionObserver();
 
-    // Build page shells up-front (no raster), render on demand
-    return buildAllPageShells$$module$synpdf().then(function () {
+    // Start the first spread before preparing the remaining layout in batches.
+    return buildAllPageShells$$module$synpdf(pdfDocument, isCurrent).then(function () {
+        if (!isCurrent()) return;
         rendering$$module$synpdf = 0;
         addDummySys$$module$synpdf();
         $("#loadingMessage2").hide();
@@ -1828,75 +1850,712 @@ function readPdfdoc$$module$synpdf() {
             window.__TwoUpAllowScaleOnce = true;
             try { resizePageFitToHeight(); } finally { window.__TwoUpAllowScaleOnce = prev; }
         }
-        return Promise.resolve();
+        // Snap immediately to any deferred seek / mid-piece part switch target
+        // without waiting for the next media player tick.
+        if (msc_wz$$module$synpdf && msc_wz$$module$synpdf.cursorTime > 0) {
+            msc_wz$$module$synpdf.time2x(msc_wz$$module$synpdf.cursorTime);
+        }
+    }).catch(function (error) {
+        if (!isCurrent()) return;
+        rendering$$module$synpdf = 0;
+        throw error;
     });
 }
 
-async function buildAllPageShells$$module$synpdf() {
+async function buildAllPageShells$$module$synpdf(pdfDocument = pdfDoc$$module$synpdf,
+    isCurrent = () => pdfDoc$$module$synpdf === pdfDocument) {
     let cumulativeHeight = 0;
     const scroller = deNot$$module$synpdf;
     const isTwoUp = scroller?.classList.contains('two-up');
     const rowGap = isTwoUp ? (parseFloat(getComputedStyle(scroller).rowGap) || 0) : 0;
-
-    for (let pageNumber = 1; pageNumber <= pdfDoc$$module$synpdf.numPages;) {
-        // LEFT PAGE
-        const pageL = await (pageCache[pageNumber] || (pageCache[pageNumber] = pdfDoc$$module$synpdf.getPage(pageNumber)));
-        const viewL = pageL._pageInfo.view; // [x0,y0,x1,y1]
-        const cssW = deMetriek$$module$synpdf[0];
-        const cssHL = cssW * ((viewL[3] - viewL[1]) / (viewL[2] - viewL[0]));
-
-        let cnvL = document.createElement('canvas');
-        cnvL.id = `canvas${pageNumber}`;
-        cnvL.width = 1; cnvL.height = 1;
-        cnvL.style.width = cssW + 'px';
-        cnvL.style.height = cssHL + 'px';
-        cnvL.classList.remove('rendered');
-        cnvL = compPage$$module$synpdf(cnvL, pageNumber, cumulativeHeight); // same top for both pages in a spread
-        if (observer) observer.observe(cnvL);
-        if (pageNumber === 1) {
-            pageRenderPriorities.set(1, 0);
-            renderPageIfNotRendered(1);
+    const spreadSize = isTwoUp ? 2 : 1;
+    const cache = pageCache;
+    const views = pageView;
+    const prefetch = (first, count) => {
+        for (let page = first; page < first + count && page <= pdfDocument.numPages; page++) {
+            // Surface failures through the ordered builder, rather than an
+            // unhandled rejection from an ahead-of-view metadata request.
+            getPdfPage$$module$synpdf(pdfDocument, page, cache).catch(() => {});
         }
-
-        let rowMaxH = cssHL;
-        let step = 1;
-
-        // RIGHT PAGE (if any)
-        if (isTwoUp && pageNumber + 1 <= pdfDoc$$module$synpdf.numPages) {
-            const rightPageNumber = pageNumber + 1;
-            const pageR = await (pageCache[rightPageNumber] || (pageCache[rightPageNumber] = pdfDoc$$module$synpdf.getPage(rightPageNumber)));
-            const viewR = pageR._pageInfo.view;
-            const cssHR = cssW * ((viewR[3] - viewR[1]) / (viewR[2] - viewR[0]));
-
-            let cnvR = document.createElement('canvas');
-            cnvR.id = `canvas${rightPageNumber}`;
-            cnvR.width = 1; cnvR.height = 1;
-            cnvR.style.width = cssW + 'px';
-            cnvR.style.height = cssHR + 'px';
-            cnvR.classList.remove('rendered');
-            cnvR = compPage$$module$synpdf(cnvR, rightPageNumber, cumulativeHeight); // <-- same cumulativeHeight
-            if (observer) observer.observe(cnvR);
-
-            rowMaxH = Math.max(cssHL, cssHR);
-            step = 2;
+    };
+    const yieldForPaint = () => new Promise(resolve => {
+        requestAnimationFrame(() => setTimeout(resolve, 0));
+    });
+    // When switching parts mid-piece, skip eagerly rasterizing page 1 if the
+    // active playback position is clearly beyond page 1's measures.
+    let deferInitialPageRender = false;
+    if (typeof newInstrumentTime2xFlag !== 'undefined' && newInstrumentTime2xFlag === 1 &&
+        pdfDocument.numPages > spreadSize && Array.isArray(deMetriek$$module$synpdf) &&
+        typeof deTijden$$module$synpdf !== 'undefined' && Array.isArray(deTijden$$module$synpdf) &&
+        deTijden$$module$synpdf.length > 0 && typeof elmed$$module$synpdf !== 'undefined' && elmed$$module$synpdf) {
+        const rawTime = (typeof elmed$$module$synpdf.getCurrentTime === 'function')
+            ? elmed$$module$synpdf.getCurrentTime()
+            : Number(elmed$$module$synpdf.currentTime || 0);
+        const targetScoreTime = rawTime - (typeof offset$$module$synpdf === 'number' ? offset$$module$synpdf : 0);
+        if (targetScoreTime > 0) {
+            let initialMeasures = 0;
+            for (let p = 1; p <= spreadSize && p < deMetriek$$module$synpdf.length; p++) {
+                const bxs = deMetriek$$module$synpdf[p]?.bxs;
+                if (Array.isArray(bxs)) {
+                    for (const sys of bxs) {
+                        if (Array.isArray(sys) && sys.length > 1) {
+                            for (let bi = 0; bi < sys.length - 1; bi++) {
+                                if (sys[bi] >= 0) initialMeasures++;
+                            }
+                        }
+                    }
+                }
+            }
+            const firstAfterSpread = deTijden$$module$synpdf.find(entry => entry && entry.mix >= initialMeasures);
+            if (initialMeasures > 0 && firstAfterSpread && targetScoreTime >= firstAfterSpread.t) {
+                deferInitialPageRender = true;
+            }
         }
+    }
 
-        cumulativeHeight += isTwoUp ? (rowMaxH + rowGap) : rowMaxH;
-        pageNumber += step;
+    for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += spreadSize) {
+        if (!isCurrent()) return;
+        // Fetch only the initial spread before first paint. Later, overlap a
+        // bounded window of metadata requests while assembling shells in order.
+        prefetch(pageNumber, pageNumber === 1 ? spreadSize : 4);
+        let rowMaxH = 0;
+        for (let side = 0; side < spreadSize && pageNumber + side <= pdfDocument.numPages; side++) {
+            const number = pageNumber + side;
+            const page = await getPdfPage$$module$synpdf(pdfDocument, number, cache);
+            if (!isCurrent()) return;
+            const viewport = page.getViewport({ scale: 1 });
+            const cssW = deMetriek$$module$synpdf[0];
+            const cssH = cssW * viewport.height / viewport.width;
+            views[number] = { w: viewport.width, h: viewport.height, rotation: page.rotate || 0 };
+            let canvas = document.createElement('canvas');
+            canvas.id = `canvas${number}`;
+            canvas.width = 1; canvas.height = 1;
+            canvas.style.width = cssW + 'px';
+            canvas.style.height = cssH + 'px';
+            canvas = compPage$$module$synpdf(canvas, number, cumulativeHeight);
+            // compPage observes every new shell; raster work stays bounded by
+            // the render queue and canvas memory budget.
+            if (pageNumber === 1 && !deferInitialPageRender) {
+                pageRenderPriorities.set(number, 0);
+                renderPageIfNotRendered(number);
+            }
+            rowMaxH = Math.max(rowMaxH, cssH);
+        }
+        cumulativeHeight += isTwoUp ? rowMaxH + rowGap : rowMaxH;
+        if (pageNumber + spreadSize <= pdfDocument.numPages) {
+            if (pageNumber === 1) await yieldForPaint();
+            else if ((pageNumber - 1) % 16 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+        }
     }
 }
 
-async function readPdf$$module$synpdf(pdfData, dataType) {
-    if (typeof clearPlayerLoadError === 'function') clearPlayerLoadError('pdf');
-    // Cancel any existing PDF load
-    if (currentPdfLoadingTask$$module$synpdf) {
-        console.debug("[PDF] Cancelling previous load");
-        currentPdfLoadingTask$$module$synpdf.destroy();
-        currentPdfLoadingTask$$module$synpdf = null;
-    }
+function pdfCacheBustUrl$$module$synpdf(url) {
+    if (typeof url !== 'string') return url;
+    const hashIndex = url.indexOf('#');
+    const fragment = hashIndex < 0 ? '' : url.slice(hashIndex);
+    const resource = hashIndex < 0 ? url : url.slice(0, hashIndex);
+    const queryIndex = resource.indexOf('?');
+    const pathname = queryIndex < 0 ? resource : resource.slice(0, queryIndex);
+    const query = queryIndex < 0 ? [] : resource.slice(queryIndex + 1).split('&')
+        .filter(parameter => parameter && !/^_cb(?:=|$)/.test(parameter));
+    query.push('_cb=' + Date.now());
+    return pathname + '?' + query.join('&') + fragment;
+}
 
-    // Store params for retry
-    const loadParams = lastPdfLoadParams$$module$synpdf = { pdfData, dataType };
+const PDF_RANGE_CHUNK_SIZE$$module$synpdf = 262144; // 256 KiB aligned chunks
+const PDF_SMALL_FULL_FETCH_BYTES$$module$synpdf = 524288; // <= 512 KiB fetched in 1 RTT
+const PDF_CACHE_MAX_DOCS$$module$synpdf = 6;
+const PDF_CACHE_MAX_BYTES$$module$synpdf = 16 * 1024 * 1024;
+const pdfRangeCache$$module$synpdf = new Map();
+let pdfRangeCacheBytes$$module$synpdf = 0;
+let activePdfPrefetch$$module$synpdf = null;
+
+function isCacheablePdfUrl$$module$synpdf(url) {
+    return typeof url === 'string' && url.length > 0 &&
+        !/^(?:blob|data):/i.test(url) && !/[?&]_cb=/.test(url);
+}
+
+function canUseFastRangeTransport$$module$synpdf(url, pdfjsLib) {
+    return typeof url === 'string' && url.length > 0 &&
+        !/^(?:blob|data):/i.test(url) && !/jpe?g$/i.test(url) &&
+        typeof fetch === 'function' && typeof AbortController === 'function' &&
+        (!pdfjsLib || typeof pdfjsLib.PDFDataRangeTransport === 'function');
+}
+
+function computePdfTailRange$$module$synpdf(totalLength) {
+    const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+    if (!(totalLength > chunk)) return null;
+    const lastChunkStart = Math.floor((totalLength - 1) / chunk) * chunk;
+    const lastChunkBytes = totalLength - lastChunkStart;
+    // If the final aligned chunk is small (< 128 KiB), include the previous aligned
+    // chunk so XRef + /ObjStm spanning a chunk boundary arrive in a single RTT.
+    const start = (lastChunkBytes < chunk / 2 && lastChunkStart >= chunk)
+        ? lastChunkStart - chunk
+        : lastChunkStart;
+    return { start, end: totalLength };
+}
+
+function parseContentRangeTotal$$module$synpdf(headerValue) {
+    if (typeof headerValue !== 'string') return NaN;
+    const match = headerValue.match(/bytes\s+(\d+)-(\d+)\/(\d+)/i);
+    if (!match) return NaN;
+    return {
+        start: parseInt(match[1], 10),
+        end: parseInt(match[2], 10),
+        total: parseInt(match[3], 10)
+    };
+}
+
+function createPdfHttpError$$module$synpdf(status, message) {
+    const error = new Error(message || `HTTP ${status}`);
+    error.status = status;
+    if (status === 404 || status === 410) error.missing = true;
+    return error;
+}
+
+function evictPdfRangeCache$$module$synpdf(keepUrl) {
+    for (const [url, entry] of pdfRangeCache$$module$synpdf) {
+        if (pdfRangeCache$$module$synpdf.size <= PDF_CACHE_MAX_DOCS$$module$synpdf &&
+            pdfRangeCacheBytes$$module$synpdf <= PDF_CACHE_MAX_BYTES$$module$synpdf) {
+            break;
+        }
+        if (url === keepUrl) continue;
+        pdfRangeCache$$module$synpdf.delete(url);
+        pdfRangeCacheBytes$$module$synpdf = Math.max(0, pdfRangeCacheBytes$$module$synpdf - entry.totalBytes);
+    }
+}
+
+function getOrCreatePdfCacheEntry$$module$synpdf(url, length) {
+    if (!isCacheablePdfUrl$$module$synpdf(url)) {
+        return { url, length, fullData: null, chunks: new Map(), totalBytes: 0, volatile: true };
+    }
+    let entry = pdfRangeCache$$module$synpdf.get(url);
+    if (entry && entry.length !== length) {
+        pdfRangeCache$$module$synpdf.delete(url);
+        pdfRangeCacheBytes$$module$synpdf = Math.max(0, pdfRangeCacheBytes$$module$synpdf - entry.totalBytes);
+        entry = null;
+    }
+    if (!entry) {
+        entry = { url, length, fullData: null, chunks: new Map(), totalBytes: 0, volatile: false };
+    } else {
+        pdfRangeCache$$module$synpdf.delete(url);
+    }
+    pdfRangeCache$$module$synpdf.set(url, entry);
+    evictPdfRangeCache$$module$synpdf(url);
+    return entry;
+}
+
+function storePdfCacheFull$$module$synpdf(url, bytes) {
+    if (!isCacheablePdfUrl$$module$synpdf(url) || !bytes || bytes.byteLength > 2 * 1024 * 1024) return;
+    const entry = getOrCreatePdfCacheEntry$$module$synpdf(url, bytes.byteLength);
+    if (entry.volatile) return;
+    pdfRangeCacheBytes$$module$synpdf = Math.max(0, pdfRangeCacheBytes$$module$synpdf - entry.totalBytes);
+    entry.chunks.clear();
+    entry.fullData = bytes.slice();
+    entry.totalBytes = entry.fullData.byteLength;
+    pdfRangeCacheBytes$$module$synpdf += entry.totalBytes;
+    evictPdfRangeCache$$module$synpdf(url);
+}
+
+function storePdfCacheChunks$$module$synpdf(entry, begin, bytes) {
+    if (!entry || !bytes || !bytes.byteLength) return;
+    const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+    if (begin % chunk !== 0) return;
+    let offset = 0;
+    while (offset < bytes.byteLength) {
+        const chunkBegin = begin + offset;
+        const expectedLen = Math.min(chunk, entry.length - chunkBegin);
+        if (bytes.byteLength - offset < expectedLen) break;
+        const slice = bytes.subarray(offset, offset + expectedLen).slice();
+        const prev = entry.chunks.get(chunkBegin);
+        if (!entry.volatile && prev) {
+            pdfRangeCacheBytes$$module$synpdf = Math.max(0, pdfRangeCacheBytes$$module$synpdf - prev.byteLength);
+            entry.totalBytes = Math.max(0, entry.totalBytes - prev.byteLength);
+        }
+        entry.chunks.set(chunkBegin, slice);
+        entry.totalBytes += slice.byteLength;
+        if (!entry.volatile) {
+            pdfRangeCacheBytes$$module$synpdf += slice.byteLength;
+        }
+        offset += expectedLen;
+    }
+    if (!entry.volatile) {
+        evictPdfRangeCache$$module$synpdf(entry.url);
+    }
+}
+
+function readPdfCacheRange$$module$synpdf(entry, begin, end) {
+    if (!entry) return null;
+    if (entry.fullData) {
+        return entry.fullData.subarray(begin, end).slice();
+    }
+    const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+    const firstChunk = Math.floor(begin / chunk) * chunk;
+    const lastChunk = Math.floor((end - 1) / chunk) * chunk;
+    for (let pos = firstChunk; pos <= lastChunk; pos += chunk) {
+        if (!entry.chunks.has(pos)) return null;
+    }
+    if (firstChunk === lastChunk) {
+        const stored = entry.chunks.get(firstChunk);
+        const startOffset = begin - firstChunk;
+        return stored.subarray(startOffset, startOffset + (end - begin)).slice();
+    }
+    const out = new Uint8Array(end - begin);
+    let writePos = 0;
+    for (let pos = firstChunk; pos <= lastChunk; pos += chunk) {
+        const stored = entry.chunks.get(pos);
+        const sliceStart = Math.max(begin, pos) - pos;
+        const sliceEnd = Math.min(end, pos + stored.byteLength) - pos;
+        out.set(stored.subarray(sliceStart, sliceEnd), writePos);
+        writePos += (sliceEnd - sliceStart);
+    }
+    return out;
+}
+
+function abortPdfPrefetch$$module$synpdf(preserveUrl = null) {
+    const current = activePdfPrefetch$$module$synpdf;
+    if (!current) return;
+    if (preserveUrl && current.url === preserveUrl) return;
+    activePdfPrefetch$$module$synpdf = null;
+    current.aborted = true;
+    try { current.headController.abort(); } catch (e) {}
+    try { current.tailController.abort(); } catch (e) {}
+}
+
+function startTailRangeFetch$$module$synpdf(url, tail, expectedTotal, entry, controller, pendingRanges) {
+    if (!tail || !entry) return null;
+    const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+    const promise = fetch(url, {
+        headers: { Range: `bytes=${tail.start}-${tail.end - 1}` },
+        signal: controller.signal
+    }).then(async response => {
+        if (response.status !== 206) return null;
+        const parsed = parseContentRangeTotal$$module$synpdf(response.headers.get('content-range'));
+        if (!parsed || parsed.start !== tail.start || (expectedTotal && parsed.total !== expectedTotal)) {
+            return null;
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.byteLength !== (tail.end - tail.start)) return null;
+        storePdfCacheChunks$$module$synpdf(entry, tail.start, bytes);
+        return bytes;
+    }).catch(() => null).finally(() => {
+        for (let pos = tail.start; pos < tail.end; pos += chunk) {
+            if (pendingRanges.get(pos) === promise) pendingRanges.delete(pos);
+        }
+    });
+    for (let pos = tail.start; pos < tail.end; pos += chunk) {
+        pendingRanges.set(pos, promise);
+    }
+    return promise;
+}
+
+function prefetchPdfUrl$$module$synpdf(url, knownLength = 0) {
+    if (!canUseFastRangeTransport$$module$synpdf(url, null)) return null;
+    if (typeof initializePDFjs === 'function') {
+        initializePDFjs().catch(() => {});
+    }
+    const existing = activePdfPrefetch$$module$synpdf;
+    if (existing && !existing.aborted && existing.url === url) {
+        return existing;
+    }
+    abortPdfPrefetch$$module$synpdf();
+
+    const headController = new AbortController();
+    const tailController = new AbortController();
+    const state = {
+        url,
+        aborted: false,
+        headController,
+        tailController,
+        promise: null
+    };
+    activePdfPrefetch$$module$synpdf = state;
+
+    const cleanLength = (Number.isFinite(Number(knownLength)) && Number(knownLength) > 0)
+        ? Math.floor(Number(knownLength))
+        : 0;
+
+    state.promise = (async () => {
+        // Fast path: in-memory LRU hit (e.g. switching back to a previously opened part).
+        if (isCacheablePdfUrl$$module$synpdf(url)) {
+            const cached = pdfRangeCache$$module$synpdf.get(url);
+            if (cached) {
+                pdfRangeCache$$module$synpdf.delete(url);
+                pdfRangeCache$$module$synpdf.set(url, cached);
+                if (cached.fullData) {
+                    return { mode: 'full', data: cached.fullData.slice(), length: cached.length };
+                }
+                const headChunk = cached.chunks.get(0);
+                if (headChunk && cached.length > 0) {
+                    const pendingRanges = new Map();
+                    const tail = computePdfTailRange$$module$synpdf(cached.length);
+                    if (tail && !readPdfCacheRange$$module$synpdf(cached, tail.start, tail.end)) {
+                        startTailRangeFetch$$module$synpdf(url, tail, cached.length, cached, tailController, pendingRanges);
+                    }
+                    return {
+                        mode: 'range',
+                        url,
+                        length: cached.length,
+                        initialData: headChunk.slice(),
+                        cacheEntry: cached,
+                        pendingRanges
+                    };
+                }
+            }
+        }
+
+        // Small PDFs (<= 512 KiB) finish in one single GET request.
+        if (cleanLength > 0 && cleanLength <= PDF_SMALL_FULL_FETCH_BYTES$$module$synpdf) {
+            const res = await fetch(url, { signal: headController.signal });
+            if (!res.ok) throw createPdfHttpError$$module$synpdf(res.status, `Failed to fetch PDF (${res.status})`);
+            const bytes = new Uint8Array(await res.arrayBuffer());
+            storePdfCacheFull$$module$synpdf(url, bytes);
+            return { mode: 'full', data: bytes.slice(), length: bytes.byteLength };
+        }
+
+        const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+        const specTail = cleanLength > PDF_SMALL_FULL_FETCH_BYTES$$module$synpdf
+            ? computePdfTailRange$$module$synpdf(cleanLength)
+            : null;
+        // Fire head (0..256 KiB) and tail (XRef + /ObjStm) IN PARALLEL when length is known.
+        const headFetch = fetch(url, {
+            headers: { Range: `bytes=0-${chunk - 1}` },
+            signal: headController.signal
+        });
+        const specTailFetch = specTail ? fetch(url, {
+            headers: { Range: `bytes=${specTail.start}-${specTail.end - 1}` },
+            signal: tailController.signal
+        }).catch(() => null) : null;
+
+        const headRes = await headFetch;
+        if (headRes.status === 200) {
+            try { tailController.abort(); } catch (e) {}
+            const bytes = new Uint8Array(await headRes.arrayBuffer());
+            storePdfCacheFull$$module$synpdf(url, bytes);
+            return { mode: 'full', data: bytes.slice(), length: bytes.byteLength };
+        }
+        if (headRes.status === 416) {
+            try { tailController.abort(); } catch (e) {}
+            return { mode: 'fallback' };
+        }
+        if (headRes.status !== 206) {
+            try { tailController.abort(); } catch (e) {}
+            throw createPdfHttpError$$module$synpdf(headRes.status, `Failed to fetch PDF (${headRes.status})`);
+        }
+
+        const parsed = parseContentRangeTotal$$module$synpdf(headRes.headers.get('content-range'));
+        const headBytes = new Uint8Array(await headRes.arrayBuffer());
+        if (!parsed || parsed.start !== 0 || !(parsed.total > 0)) {
+            try { tailController.abort(); } catch (e) {}
+            return { mode: 'fallback' };
+        }
+        if (headBytes.byteLength >= parsed.total) {
+            try { tailController.abort(); } catch (e) {}
+            storePdfCacheFull$$module$synpdf(url, headBytes);
+            return { mode: 'full', data: headBytes.slice(), length: parsed.total };
+        }
+
+        const entry = getOrCreatePdfCacheEntry$$module$synpdf(url, parsed.total);
+        storePdfCacheChunks$$module$synpdf(entry, 0, headBytes);
+        const pendingRanges = new Map();
+        const realTail = computePdfTailRange$$module$synpdf(parsed.total);
+
+        if (specTail && specTailFetch && parsed.total === cleanLength) {
+            const tailAttach = specTailFetch.then(async tailRes => {
+                if (!tailRes || tailRes.status !== 206) return null;
+                const tailParsed = parseContentRangeTotal$$module$synpdf(tailRes.headers.get('content-range'));
+                if (!tailParsed || tailParsed.start !== specTail.start || tailParsed.total !== parsed.total) return null;
+                const tailBytes = new Uint8Array(await tailRes.arrayBuffer());
+                if (tailBytes.byteLength !== (specTail.end - specTail.start)) return null;
+                storePdfCacheChunks$$module$synpdf(entry, specTail.start, tailBytes);
+                return tailBytes;
+            }).catch(() => null).finally(() => {
+                for (let pos = specTail.start; pos < specTail.end; pos += chunk) {
+                    if (pendingRanges.get(pos) === tailAttach) pendingRanges.delete(pos);
+                }
+            });
+            for (let pos = specTail.start; pos < specTail.end; pos += chunk) {
+                pendingRanges.set(pos, tailAttach);
+            }
+        } else {
+            // Either knownLength was omitted or the file size changed on disk; abort
+            // any mismatched speculative request and fetch the real tail immediately.
+            try { tailController.abort(); } catch (e) {}
+            if (realTail && !readPdfCacheRange$$module$synpdf(entry, realTail.start, realTail.end)) {
+                const freshTailController = new AbortController();
+                state.tailController = freshTailController;
+                startTailRangeFetch$$module$synpdf(url, realTail, parsed.total, entry, freshTailController, pendingRanges);
+            }
+        }
+
+        return {
+            mode: 'range',
+            url,
+            length: parsed.total,
+            initialData: headBytes.slice(),
+            cacheEntry: entry,
+            pendingRanges
+        };
+    })();
+
+    // Prevent unhandled rejection noise if the user switches pieces before readPdf consumes it.
+    state.promise.catch(() => {});
+    return state;
+}
+
+function prefetchPdfForPart$$module$synpdf(pieceId, instrumentId, editionLabel, knownLength) {
+    if (!pieceId || !instrumentId || typeof buildPdfFilename !== 'function') return null;
+    const baseDir = (typeof getPdfBaseDir === 'function') ? getPdfBaseDir() : '/pdfs/';
+    const url = `${baseDir}${buildPdfFilename(pieceId, instrumentId, editionLabel)}`;
+    // knownLength in library metadata tracks /pdfs/, not /hd-pdfs/.
+    const expectedBytes = (baseDir === '/pdfs/') ? knownLength : 0;
+    return prefetchPdfUrl$$module$synpdf(url, expectedBytes);
+}
+if (typeof window !== 'undefined') {
+    window.prefetchPdfUrl = prefetchPdfUrl$$module$synpdf;
+    window.prefetchPdfForPart = prefetchPdfForPart$$module$synpdf;
+}
+
+function createFastPdfRangeTransport$$module$synpdf(pdfjsLib, state, onRangeError) {
+    class FastPdfRangeTransport extends pdfjsLib.PDFDataRangeTransport {
+        constructor() {
+            super(state.length, state.initialData, false, null);
+            this._url = state.url;
+            this._cacheEntry = state.cacheEntry;
+            this._pendingRanges = state.pendingRanges || new Map();
+            this._loadedBytes = state.initialData ? state.initialData.byteLength : 0;
+            this._aborted = false;
+            this._controllers = new Set();
+            this._onRangeError = onRangeError;
+        }
+
+        async _fetchRangeWithRetry(begin, end) {
+            const expectedLen = end - begin;
+            let lastError = null;
+            for (let attempt = 0; attempt < 3; attempt++) {
+                if (this._aborted) return null;
+                const controller = new AbortController();
+                this._controllers.add(controller);
+                try {
+                    const response = await fetch(this._url, {
+                        headers: { Range: `bytes=${begin}-${end - 1}` },
+                        signal: controller.signal
+                    });
+                    if (response.status === 206) {
+                        const bytes = new Uint8Array(await response.arrayBuffer());
+                        if (bytes.byteLength === expectedLen) {
+                            storePdfCacheChunks$$module$synpdf(this._cacheEntry, begin, bytes);
+                            return bytes;
+                        }
+                        lastError = createPdfHttpError$$module$synpdf(502, `Incomplete range response (${bytes.byteLength}/${expectedLen})`);
+                    } else if (response.status === 200) {
+                        const fullBytes = new Uint8Array(await response.arrayBuffer());
+                        storePdfCacheFull$$module$synpdf(this._url, fullBytes);
+                        return fullBytes.subarray(begin, end).slice();
+                    } else {
+                        lastError = createPdfHttpError$$module$synpdf(response.status, `Range fetch failed (${response.status})`);
+                        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                            throw lastError;
+                        }
+                    }
+                } catch (error) {
+                    if (this._aborted || (error && error.name === 'AbortError')) return null;
+                    lastError = error;
+                    const status = Number(error && error.status);
+                    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+                        throw error;
+                    }
+                } finally {
+                    this._controllers.delete(controller);
+                }
+                if (attempt < 2 && !this._aborted) {
+                    await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 250 : 800));
+                }
+            }
+            throw lastError || new Error('Range fetch failed');
+        }
+
+        requestDataRange(begin, end) {
+            if (this._aborted) return;
+            // Always deliver asynchronously: PDFDataTransportStream registers the
+            // range reader right after requestDataRange() returns.
+            Promise.resolve().then(async () => {
+                if (this._aborted) return;
+                let bytes = readPdfCacheRange$$module$synpdf(this._cacheEntry, begin, end);
+                if (!bytes) {
+                    const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+                    const firstChunk = Math.floor(begin / chunk) * chunk;
+                    const lastChunk = Math.floor((end - 1) / chunk) * chunk;
+                    const waits = new Set();
+                    for (let pos = firstChunk; pos <= lastChunk; pos += chunk) {
+                        const inflight = this._pendingRanges.get(pos);
+                        if (inflight) waits.add(inflight);
+                    }
+                    if (waits.size > 0) {
+                        await Promise.all([...waits]);
+                        if (this._aborted) return;
+                        bytes = readPdfCacheRange$$module$synpdf(this._cacheEntry, begin, end);
+                    }
+                }
+                if (!bytes) {
+                    bytes = await this._fetchRangeWithRetry(begin, end);
+                }
+                if (this._aborted || !bytes) return;
+                this._loadedBytes = Math.min(this.length, this._loadedBytes + bytes.byteLength);
+                this.onDataProgress(this._loadedBytes, this.length);
+                this.onDataRange(begin, bytes.slice());
+            }).catch(error => {
+                if (this._aborted) return;
+                if (typeof this._onRangeError === 'function') {
+                    this._onRangeError(error);
+                }
+            });
+        }
+
+        abort() {
+            this._aborted = true;
+            for (const controller of this._controllers) {
+                try { controller.abort(); } catch (e) {}
+            }
+            this._controllers.clear();
+        }
+    }
+    return new FastPdfRangeTransport();
+}
+
+function isCurrentPdfLoad$$module$synpdf(loadParams, attempt) {
+    return !!loadParams && lastPdfLoadParams$$module$synpdf === loadParams &&
+        !loadParams.cancelled && (attempt == null || loadParams.attempt === attempt);
+}
+
+function clearPdfStallTimer$$module$synpdf(loadParams = lastPdfLoadParams$$module$synpdf) {
+    if (loadParams && loadParams.stallTimer != null) {
+        if (typeof clearTimeout === 'function') clearTimeout(loadParams.stallTimer);
+        loadParams.stallTimer = null;
+    }
+}
+
+function destroyPdfLoadingTask$$module$synpdf(loadingTask) {
+    if (!loadingTask || typeof loadingTask.destroy !== 'function') return;
+    try {
+        Promise.resolve(loadingTask.destroy()).catch(function (error) {
+            console.debug('[PDF] Cleanup failed:', error);
+        });
+    } catch (error) {
+        console.debug('[PDF] Cleanup failed:', error);
+    }
+}
+
+function cancelPdfLoad$$module$synpdf(preservePrefetchUrl = null) {
+    abortPdfPrefetch$$module$synpdf(preservePrefetchUrl);
+    const loadParams = lastPdfLoadParams$$module$synpdf;
+    const loadingTask = currentPdfLoadingTask$$module$synpdf;
+    lastPdfLoadParams$$module$synpdf = null;
+    currentPdfLoadingTask$$module$synpdf = null;
+    if (loadParams) {
+        loadParams.cancelled = true;
+        clearPdfStallTimer$$module$synpdf(loadParams);
+        if (loadParams.retryTimer != null && typeof clearTimeout === 'function') {
+            clearTimeout(loadParams.retryTimer);
+        }
+        loadParams.retryTimer = null;
+        destroyPdfLoadingTask$$module$synpdf(loadParams.loadingTask);
+        if (loadingTask !== loadParams.loadingTask) destroyPdfLoadingTask$$module$synpdf(loadingTask);
+    } else {
+        destroyPdfLoadingTask$$module$synpdf(loadingTask);
+    }
+    // Invalidate page builders that are still awaiting pages from this document.
+    pdfDoc$$module$synpdf = null;
+    rendering$$module$synpdf = 0;
+}
+
+function shouldRetryPdfLoad$$module$synpdf(loadParams, error) {
+    if (loadParams.dataType !== 'url' || typeof loadParams.pdfData !== 'string' ||
+        /^(?:blob|data):/i.test(loadParams.pdfData)) return false;
+    if (error && (error.missing || ['MissingPDFException', 'PasswordException',
+        'RenderingCancelledException', 'AbortException', 'AbortError',
+        'TypeError', 'ReferenceError', 'SyntaxError'].includes(error.name))) return false;
+    const status = Number(error && error.status);
+    return !(status >= 400 && status < 500 && status !== 408 && status !== 429);
+}
+
+function showPdfLoadFailure$$module$synpdf(loadParams, attempt, error) {
+    if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+    clearPdfStallTimer$$module$synpdf(loadParams);
+    currentPdfLoadingTask$$module$synpdf = null;
+    const loadingTask = loadParams.loadingTask;
+    loadParams.loadingTask = null;
+    pdfDoc$$module$synpdf = null;
+    destroyPdfLoadingTask$$module$synpdf(loadingTask);
+    rendering$$module$synpdf = 0;
+    if (error && ['RenderingCancelledException', 'AbortException', 'AbortError'].includes(error.name)) return;
+    console.error('[PDF] Load failed:', error);
+    const missing = error && (error.name === 'MissingPDFException' || error.missing ||
+        error.status === 404 || error.status === 410);
+    if (typeof showPlayerLoadError === 'function') {
+        showPlayerLoadError('pdf', missing ? 'This score PDF was not found.' :
+            'Could not load the PDF. Check your connection and try again.', function () {
+                retryPdfLoad$$module$synpdf(loadParams);
+            });
+    }
+    schedulePdfAutoRetry$$module$synpdf(loadParams, attempt, error);
+}
+
+function handlePdfLoadFailure$$module$synpdf(loadingTask, error, loadParams, attempt) {
+    if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt) || loadParams.loadingTask !== loadingTask) return;
+    showPdfLoadFailure$$module$synpdf(loadParams, attempt, error);
+}
+
+function schedulePdfAutoRetry$$module$synpdf(loadParams, attempt, error) {
+    const maxRetries = 2;
+    if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt) || loadParams.retryTimer != null ||
+        loadParams.autoRetries >= maxRetries || !shouldRetryPdfLoad$$module$synpdf(loadParams, error) ||
+        typeof setTimeout !== 'function') return;
+    loadParams.retryTimer = setTimeout(function () {
+        loadParams.retryTimer = null;
+        if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+        loadParams.autoRetries++;
+        readPdf$$module$synpdf(pdfCacheBustUrl$$module$synpdf(loadParams.pdfData), loadParams.dataType, true, loadParams);
+    }, 2000);
+}
+
+function handlePdfBuildFailure$$module$synpdf(error, loadParams, attempt) {
+    if (error && error.message === 'PDF not loaded') return;
+    showPdfLoadFailure$$module$synpdf(loadParams, attempt, error);
+}
+
+function showPdfLoadingProgress$$module$synpdf() {
+    if (typeof $ !== 'function' || typeof document === 'undefined') return;
+    if ($('#progress-container').length === 0) {
+        $('#notation-scroll').html(`
+            <div id="progress-container" style="width: 100%; text-align: center; margin: 20px 0;">
+                <progress id="progress-bar" max="100" style="width: 80%; height: 20px;"></progress>
+                <div id="progress-info" style="margin-top: 10px; font-size: 20px;">Loading score…</div>
+                <button id="pdf-retry-btn" class="pdf-retry-btn" onclick="retryPdfLoad$$module$synpdf()">Retry</button>
+            </div>
+        `);
+    }
+}
+
+async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
+    if (isRetry) {
+        if (!isCurrentPdfLoad$$module$synpdf(loadParams)) return;
+        abortPdfPrefetch$$module$synpdf();
+    } else {
+        cancelPdfLoad$$module$synpdf(dataType === 'url' ? pdfData : null);
+        // All attempts for one selection share a budget and cancellation state.
+        loadParams = { pdfData, dataType, autoRetries: 0, attempt: 0,
+            retryTimer: null, stallTimer: null, loadingTask: null, cancelled: false };
+        lastPdfLoadParams$$module$synpdf = loadParams;
+    }
+    const attempt = ++loadParams.attempt;
+    clearPdfStallTimer$$module$synpdf(loadParams);
+    if (loadParams.retryTimer != null && typeof clearTimeout === 'function') clearTimeout(loadParams.retryTimer);
+    loadParams.retryTimer = null;
+    currentPdfLoadingTask$$module$synpdf = null;
+    destroyPdfLoadingTask$$module$synpdf(loadParams.loadingTask);
+    loadParams.loadingTask = null;
+    if (typeof clearPlayerLoadError === 'function') clearPlayerLoadError('pdf');
 
     initGlobals$$module$synpdf();
 
@@ -1945,130 +2604,177 @@ async function readPdf$$module$synpdf(pdfData, dataType) {
         pdfDoc$$module$synpdf.crossOrigin = "anonymous";
         pdfDoc$$module$synpdf.src = pdfCopy;
         pdfDoc$$module$synpdf.onload = function () {
+            if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
             console.debug("[PDF] Image loaded successfully");
-            readPdfdoc$$module$synpdf();
+            Promise.resolve().then(() => readPdfdoc$$module$synpdf(loadParams, attempt)).then(function () {
+                if (isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) loadParams.autoRetries = 0;
+            }).catch(function (error) {
+                handlePdfBuildFailure$$module$synpdf(error, loadParams, attempt);
+            });
         };
         pdfDoc$$module$synpdf.onerror = function (err) {
-            console.error("[PDF] Image load failed:", err);
+            showPdfLoadFailure$$module$synpdf(loadParams, attempt, err);
         };
     } else {
         // Load PDF with pdfjsLib (enhanced error handling)
         let shouldUpdate = true;
         const startTime = new Date().getTime();
+        const PDF_STALL_TIMEOUT_MS = 20000;
+        let lastLoadedBytes = 0;
+
+        const armStallTimer = function (loadingTask) {
+            clearPdfStallTimer$$module$synpdf(loadParams);
+            if (typeof setTimeout !== 'function') return;
+            loadParams.stallTimer = setTimeout(function () {
+                if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+                handlePdfLoadFailure$$module$synpdf(loadingTask, new Error('PDF load stalled'), loadParams, attempt);
+            }, PDF_STALL_TIMEOUT_MS);
+        };
+
+        // Create the complete indicator before the first progress event.
+        showPdfLoadingProgress$$module$synpdf();
 
         // Debugging: Log PDF.js config
         const pdfjsOptions = {
             url: pdfData,
             verbosity: 1, // Enable PDF.js internal logging
-            disableRange: true, // Disable range requests (troubleshoot server issues)
+            disableRange: false,
+            // Fetch only the required chunks (head + tail + visible pages) so large
+            // scores open in < 1s without downloading the whole file upfront.
+            disableStream: true,
+            disableAutoFetch: true,
+            rangeChunkSize: PDF_RANGE_CHUNK_SIZE$$module$synpdf,
             disableFontFace: true, // Bypass font issues
-            // Add other options as needed
         };
         console.debug("[PDF] PDF.js options:", pdfjsOptions);
 
         let loadingTask;
+        let isFastRangeMode = false;
         try {
-            const pdfjsLib = globalThis.pdfjsLib || await initializePDFjs();
+            const existingLib = globalThis.pdfjsLib;
+            const useFastTransport = dataType === 'url' &&
+                canUseFastRangeTransport$$module$synpdf(pdfData, existingLib);
+            const prefetchState = useFastTransport
+                ? prefetchPdfUrl$$module$synpdf(pdfData, 0)
+                : null;
+            const pdfjsLib = existingLib || await initializePDFjs();
             // A different score may have been selected while the module loaded.
-            if (lastPdfLoadParams$$module$synpdf !== loadParams) return;
-            loadingTask = pdfjsLib.getDocument(pdfjsOptions);
-        } catch (error) {
-            if (lastPdfLoadParams$$module$synpdf !== loadParams) return;
-            // Import/startup failures happen before a loading task exists.
-            console.error('[PDF] PDF.js startup failed:', error);
-            if (typeof showPlayerLoadError === 'function') {
-                showPlayerLoadError('pdf', 'Could not load the PDF. Check your connection and try again.', retryPdfLoad$$module$synpdf);
+            if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+
+            if (prefetchState && typeof pdfjsLib.PDFDataRangeTransport === 'function') {
+                const prefetched = await prefetchState.promise;
+                if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+                if (activePdfPrefetch$$module$synpdf === prefetchState) {
+                    activePdfPrefetch$$module$synpdf = null;
+                }
+                if (prefetched && prefetched.mode === 'full') {
+                    isFastRangeMode = true;
+                    loadingTask = pdfjsLib.getDocument({
+                        data: prefetched.data,
+                        verbosity: 1,
+                        disableFontFace: true
+                    });
+                } else if (prefetched && prefetched.mode === 'range') {
+                    isFastRangeMode = true;
+                    const rangeTransport = createFastPdfRangeTransport$$module$synpdf(
+                        pdfjsLib,
+                        prefetched,
+                        function (rangeError) {
+                            handlePdfLoadFailure$$module$synpdf(loadingTask, rangeError, loadParams, attempt);
+                        }
+                    );
+                    loadingTask = pdfjsLib.getDocument({
+                        range: rangeTransport,
+                        length: prefetched.length,
+                        rangeChunkSize: PDF_RANGE_CHUNK_SIZE$$module$synpdf,
+                        disableRange: false,
+                        disableStream: true,
+                        disableAutoFetch: true,
+                        disableFontFace: true,
+                        verbosity: 1
+                    });
+                } else {
+                    loadingTask = pdfjsLib.getDocument(pdfjsOptions);
+                }
+            } else {
+                loadingTask = pdfjsLib.getDocument(pdfjsOptions);
             }
+        } catch (error) {
+            if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+            if (error && error.name === 'AbortError') return;
+            // Import/startup or initial range failures happen before a loading task exists.
+            console.error('[PDF] PDF.js startup failed:', error);
+            showPdfLoadFailure$$module$synpdf(loadParams, attempt, error);
             return;
         }
         currentPdfLoadingTask$$module$synpdf = loadingTask; // Store for cancellation
+        loadParams.loadingTask = loadingTask;
+        armStallTimer(loadingTask);
 
         // Progress handler
         loadingTask.onProgress = function (progressData) {
-            if (currentPdfLoadingTask$$module$synpdf !== loadingTask) return;
-            if (shouldUpdate) {
+            if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt) ||
+                currentPdfLoadingTask$$module$synpdf !== loadingTask) return;
+            const loaded = Math.max(0, Number(progressData.loaded) || 0);
+            const total = Math.max(0, Number(progressData.total) || 0);
+            if (total > 0 && loaded >= total) {
+                // Downloading is complete; large PDFs may still take time to parse.
+                clearPdfStallTimer$$module$synpdf(loadParams);
+            } else if (loaded > lastLoadedBytes) {
+                armStallTimer(loadingTask);
+            }
+            lastLoadedBytes = Math.max(lastLoadedBytes, loaded);
+            if (shouldUpdate && !isFastRangeMode) {
                 const currentTime = new Date().getTime();
-                const elapsedTime = (currentTime - startTime) / 1000;
-                const loadedMB = (progressData.loaded / (1024 * 1024)).toFixed(2);
-                const totalMB = (progressData.total / (1024 * 1024)).toFixed(2);
+                const elapsedTime = Math.max(0.001, (currentTime - startTime) / 1000);
+                const loadedMB = (loaded / (1024 * 1024)).toFixed(2);
+                const totalMB = (total / (1024 * 1024)).toFixed(2);
                 const speedMBps = (loadedMB / elapsedTime).toFixed(2);
-                const percentComplete = (progressData.loaded / progressData.total) * 100;
-
-                // Update UI elements
-                let notationDiv = $("#notation-scroll");
-
-                if ($("#progress-container").length === 0) {
-                    notationDiv.html(`
-                        <div id="progress-container" style="width: 100%; text-align: center; margin: 20px 0;">
-                            <progress id="progress-bar" value="0" max="100" style="width: 80%; height: 20px;"></progress>
-                            <div id="progress-info" style="margin-top: 10px; font-size: 20px;"></div>
-                            <button id="pdf-retry-btn" class="pdf-retry-btn" onclick="retryPdfLoad$$module$synpdf()">Retry</button>
-                        </div>
-                    `);
-                }
-
-                const progressBar = document.getElementById('progress-bar');
-                const progressInfo = document.getElementById('progress-info');
+                showPdfLoadingProgress$$module$synpdf();
+                const progressBar = typeof document === 'undefined' ? null : document.getElementById('progress-bar');
+                const progressInfo = typeof document === 'undefined' ? null : document.getElementById('progress-info');
                 if (progressBar && progressInfo) {
-                    progressBar.value = percentComplete;
-                    progressInfo.textContent = `${loadedMB} MB / ${totalMB} MB - ${speedMBps} MBps`;
+                    if (total > 0) progressBar.value = Math.min(100, loaded / total * 100);
+                    else progressBar.removeAttribute('value');
+                    progressInfo.textContent = total > 0
+                        ? `${loadedMB} MB / ${totalMB} MB - ${speedMBps} MBps`
+                        : `${loadedMB} MB downloaded - ${speedMBps} MBps`;
                 }
 
-                $("#loadingMessage2").hide();
+                if (typeof $ === 'function') $("#loadingMessage2").hide();
             }
         };
 
         // Handle PDF load
         loadingTask.promise
-            .then(function (pdf) {
-                if (currentPdfLoadingTask$$module$synpdf !== loadingTask) return;
+            .then(async function (pdf) {
+                if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt) ||
+                    currentPdfLoadingTask$$module$synpdf !== loadingTask) return;
                 console.debug("[PDF] PDF.js loaded successfully");
                 currentPdfLoadingTask$$module$synpdf = null; // Clear on success
+                clearPdfStallTimer$$module$synpdf(loadParams);
                 pdfDoc$$module$synpdf = pdf;
-                $("#pagenum").attr("max", pdf.numPages);
+                if (typeof $ === 'function') $("#pagenum").attr("max", pdf.numPages);
                 shouldUpdate = false;
-                readPdfdoc$$module$synpdf();
+                try {
+                    await readPdfdoc$$module$synpdf(loadParams, attempt);
+                    if (isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) loadParams.autoRetries = 0;
+                } catch (error) {
+                    handlePdfBuildFailure$$module$synpdf(error, loadParams, attempt);
+                }
             })
             .catch(function (error) {
-                if (currentPdfLoadingTask$$module$synpdf !== loadingTask) return;
-                currentPdfLoadingTask$$module$synpdf = null; // Clear on failure
-                // Ignore cancellation/termination errors (expected when switching parts or retrying)
-                if (error.name === "RenderingCancelledException" ||
-                    error.message?.includes("destroy") ||
-                    error.message?.includes("terminated")) {
-                    console.debug("[PDF] Load cancelled");
-                    return;
-                }
-                console.error("[PDF] PDF.js load failed:", error);
-                if (typeof showPlayerLoadError === 'function') {
-                    showPlayerLoadError('pdf', 'Could not load the PDF. Check your connection and try again.', retryPdfLoad$$module$synpdf);
-                }
-                // Add detailed error handling
-                if (error.name === "InvalidPDFException") {
-                    console.error("[PDF] Corrupted PDF structure:", error.message);
-                } else if (error.name === "MissingPDFException") {
-                    console.error("[PDF] PDF not found:", error.message);
-                } else {
-                    console.error("[PDF] Unknown error:", error);
-                }
+                handlePdfLoadFailure$$module$synpdf(loadingTask, error, loadParams, attempt);
             });
     }
 }
 
 // Retry function for stalled/failed PDF loads (with cache-busting)
-function retryPdfLoad$$module$synpdf() {
-    if (lastPdfLoadParams$$module$synpdf) {
-        console.debug("[PDF] Retrying load with cache-bust");
-        let pdfUrl = lastPdfLoadParams$$module$synpdf.pdfData;
-        // Add cache-busting timestamp to bypass CDN cached partial downloads
-        if (typeof pdfUrl === 'string') {
-            // Strip any existing _cb param first to avoid duplicates on re-retry
-            pdfUrl = pdfUrl.replace(/[?&]_cb=\d+/g, '');
-            const separator = pdfUrl.includes('?') ? '&' : '?';
-            pdfUrl = pdfUrl + separator + '_cb=' + Date.now();
-        }
-        readPdf$$module$synpdf(pdfUrl, lastPdfLoadParams$$module$synpdf.dataType);
-    }
+function retryPdfLoad$$module$synpdf(loadParams = lastPdfLoadParams$$module$synpdf) {
+    if (!isCurrentPdfLoad$$module$synpdf(loadParams)) return;
+    // An explicit user action starts a fresh retry budget for the same score.
+    loadParams.autoRetries = 0;
+    readPdf$$module$synpdf(pdfCacheBustUrl$$module$synpdf(loadParams.pdfData), loadParams.dataType, true, loadParams);
 }
 
 
@@ -2090,6 +2796,21 @@ function isPhone() {
 let observer;
 let pageCache = {};            // { [pageNum]: PDFPageProxy }
 let pageView = {};            // { [pageNum]: { w, h, rotation } }
+
+// Layout and raster work share in-flight page requests. Capture the cache so a
+// late request from an old score cannot populate the new score's page cache.
+function getPdfPage$$module$synpdf(pdf, pageNumber, cache = pageCache) {
+    if (cache[pageNumber]) return Promise.resolve(cache[pageNumber]);
+    const pending = pdf.getPage(pageNumber).then(page => {
+        if (cache[pageNumber] === pending) cache[pageNumber] = page;
+        return page;
+    }, error => {
+        if (cache[pageNumber] === pending) delete cache[pageNumber];
+        throw error;
+    });
+    cache[pageNumber] = pending;
+    return pending;
+}
 let renderedCanvasesQueue = new Set(); // Track rendered canvases
 let MAX_RENDERED_PAGES = phoneCheck ? 6 : 12; // baseline
 
@@ -2200,7 +2921,8 @@ function handleIntersect(entries) {
         for (let side = 0; side < spreadSize; side++) {
             prioritize(spreadStart + side, 1); // include the other half of a spread
             prioritize(spreadStart + side + renderScrollDirection * spreadSize, 2);
-            prioritize(spreadStart + side - renderScrollDirection * spreadSize, 3);
+            prioritize(spreadStart + side + renderScrollDirection * spreadSize * 2, 3);
+            prioritize(spreadStart + side - renderScrollDirection * spreadSize, 4);
         }
     });
     // Reprioritize existing jobs and remove pages left behind by a jump.
@@ -2236,9 +2958,7 @@ function renderPageIfNotRendered(pageIndex) {
     renderingQueue.enqueue(() => {
         if (!Number.isFinite(priority())) { discard(); return; }
         renderingStatus[pageIndex] = 'rendering';
-        const pagePromise = cache[pageIndex]
-            ? Promise.resolve(cache[pageIndex])
-            : pdf.getPage(pageIndex).then(page => { cache[pageIndex] = page; return page; });
+        const pagePromise = getPdfPage$$module$synpdf(pdf, pageIndex, cache);
         let renderTask;
 
         return pagePromise.then(function (page) {
@@ -2538,11 +3258,13 @@ function resizePdf$$module$synpdf(scrollType) {
         doresize$$module$synpdf = 1;
         deNot$$module$synpdf.style["scroll-behavior"] = "auto";
     }
-    if (!pdfDoc$$module$synpdf) return;
+    if (!pdfDoc$$module$synpdf || !Number.isFinite(pdfDoc$$module$synpdf.numPages)) return;
+    const pdfDocument = pdfDoc$$module$synpdf;
 
     $("#wait").text("Recomputing systems ...").css({ display: "block", background: "rgb(200,200,255)" });
 
     readPdfdoc$$module$synpdf().then(function () {
+        if (pdfDoc$$module$synpdf !== pdfDocument) return;
         // Decide how to restore position
         const scroller = document.getElementById('notation-scroll');
         const inTwoUp = !!scroller && scroller.classList.contains('two-up');
@@ -2572,6 +3294,10 @@ function resizePdf$$module$synpdf(scrollType) {
         // clear restore hints
         __restoreTime = null;
         __restoreMix = null;
+    }).catch(function (err) {
+        if (pdfDoc$$module$synpdf !== pdfDocument) return;
+        if (err && err.message === 'PDF not loaded') return;
+        console.error('[PDF] Rebuild failed:', err);
     });
 }
 
