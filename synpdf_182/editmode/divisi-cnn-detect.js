@@ -502,6 +502,33 @@
         return merged.map(function (item) { return item.x; });
     }
 
+    function measureGapBarlineCoverage(gray, gw, gh, upper, lower, xCenter) {
+        var slope = estimatePairSlope(upper, lower);
+        var u = interpStaffAtX(upper, xCenter);
+        var l = interpStaffAtX(lower, xCenter);
+        var sp = Math.max(2.0, 0.5 * (u.sp + l.sp));
+        var y0 = Math.round(u.bot + 0.15 * sp);
+        var y1 = Math.round(l.top - 0.15 * sp);
+        var total = y1 - y0;
+        if (total < 4) return 0;
+        var yMid = 0.5 * (u.top + l.bot);
+        var halfWin = sp > 16 ? 2 : 1;
+        var dark = 0;
+        for (var y = y0; y < y1; y++) {
+            if (y < 0 || y >= gh) continue;
+            var cx = Math.round(xCenter - (y - yMid) * slope);
+            var xLo = Math.max(0, cx - halfWin);
+            var xHi = Math.min(gw - 1, cx + halfWin);
+            var rowOff = y * gw;
+            var hit = false;
+            for (var x = xLo; x <= xHi; x++) {
+                if (gray[rowOff + x] < 185) { hit = true; break; }
+            }
+            if (hit) dark++;
+        }
+        return dark / total;
+    }
+
     function countInteriorGapBridges(gray, gw, gh, upper, lower) {
         var spU = 0.5 * ((upper.lbot - upper.ltop) + (upper.rbot - upper.rtop)) / 4.0;
         var spL = 0.5 * ((lower.lbot - lower.ltop) + (lower.rbot - lower.rtop)) / 4.0;
@@ -728,12 +755,23 @@
             var effP = pEdge;
             var cachedBarResult = null;
 
-            // Interior Stage-2 confirmation for no-bracket divisi (e.g., pEdge < 0.50 but >= 2 gap bridges)
+            // Interior Stage-2 confirmation for no-bracket divisi:
+            // Only rescue when >= 2 detected interior barlines actually continue solidly (>=85% ink)
+            // straight across the inter-staff gap (eliminating false positives from coincidental
+            // barline alignment + unrelated note stems/dynamics in the gap).
             if (pEdge < 0.50 && bridges.length >= 2 && item.ovRatio >= 0.85 && item.spRatio >= 0.80) {
                 cachedBarResult = await detectDivisiBarlinesCnnAsync(gray, gw, gh, item.upper, item.lower, options);
-                var interiorCount = cachedBarResult ? Math.max(0, cachedBarResult.barlines.length - 2) : 0;
-                if (interiorCount >= 2 && interiorCount >= Math.min(2, bridges.length)) {
-                    effP = Math.max(pEdge, 0.85);
+                var interiorBars = cachedBarResult && Array.isArray(cachedBarResult.barlines) && cachedBarResult.barlines.length > 2
+                    ? cachedBarResult.barlines.slice(1, -1)
+                    : [];
+                var solidGapBars = 0;
+                for (var bi = 0; bi < interiorBars.length; bi++) {
+                    if (measureGapBarlineCoverage(gray, gw, gh, item.upper, item.lower, Math.abs(interiorBars[bi])) >= 0.85) {
+                        solidGapBars++;
+                    }
+                }
+                if (solidGapBars >= 2 && solidGapBars * 2 >= interiorBars.length) {
+                    effP = Math.max(pEdge, 0.72);
                 }
             }
 
@@ -804,6 +842,7 @@
         extract3BandPatch: extract3BandPatch,
         extract3BandPairCrop: extract3BandPairCrop,
         extractDivisiMmrCrop: extractDivisiMmrCrop,
+        measureGapBarlineCoverage: measureGapBarlineCoverage,
         proposeDivisiBarlineCandidates: proposeDivisiBarlineCandidates,
         countInteriorGapBridges: countInteriorGapBridges,
         solveOptimalNonOverlappingPairs: solveOptimalNonOverlappingPairs,

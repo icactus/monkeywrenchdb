@@ -125,7 +125,7 @@ test('1D DP pairing picks globally optimal non-overlapping pairs and excludes 3+
     });
     assert.equal(chosen.length, 1);
     assert.equal(chosen[0].idx, 3, '3-staff chain (0,1,2) excluded; no-bracket pair (3,4) confirmed via Stage-2 interior bars');
-    assert.ok(chosen[0].effP >= 0.85);
+    assert.ok(chosen[0].effP >= 0.70 && chosen[0].effP < 0.85, 'Rescued no-bracket pair stays below 0.85 for Exception Review check');
 });
 
 test('2-staff open-end / courtesy time signature boundary trims to printed close barline', () => {
@@ -294,4 +294,59 @@ test('below-staff MMR numeral fallback reads counts printed underneath single st
     assert.equal(sig.mmr[0].c, 8, 'Expected below-staff digit count 8');
     assert.ok(sig.mmr[0].p <= 0.92 && sig.mmr[0].p >= 0.85, 'Expected below-staff confidence capped at <=0.92 for quick review');
     assert.equal(sig.mmr[0].auto, 1, 'Expected high-confidence below-staff count auto-applied');
+});
+
+test('no-bracket divisi rescue requires solid continuous gap barlines and rejects unconnected aligned staves', async () => {
+    const gw = 1200, gh = 600, sp = 14;
+    const drawBaseStaves = (gray) => {
+        for (const topY of [100, 240]) {
+            for (let k = 0; k < 5; k++) {
+                const y = topY + k * sp;
+                for (let x = 100; x <= 1000; x++) gray[y * gw + x] = 20;
+            }
+            for (const x of [100, 400, 700, 1000]) {
+                for (let y = topY; y <= topY + 4 * sp; y++) gray[y * gw + x] = 10;
+            }
+        }
+    };
+
+    const s1 = makeStaffObj(100, 1000, 100, 100, sp);
+    const s2 = makeStaffObj(100, 1000, 240, 240, sp);
+
+    // Case 1: Unconnected single staves with aligned barlines (x=400, 700) + partial gap stems/slurs (x=250, 550 covering ~65% of gap)
+    const grayFalse = new Uint8Array(gw * gh).fill(255);
+    drawBaseStaves(grayFalse);
+    for (const x of [250, 550]) {
+        for (let y = 168; y <= 224; y++) {
+            grayFalse[y * gw + x] = 15;
+            grayFalse[y * gw + x + 1] = 15;
+        }
+    }
+    const falsePairs = await divisiCnn.selectDivisiPairsCnnAsync(
+        grayFalse, gw, gh, [s1, s2], null,
+        {
+            pairPredictFn: async (_arr, n) => new Float32Array(n).fill(0.001),
+            barlinePredictFn: async (_arr, n) => new Float32Array(n).fill(0.95)
+        }
+    );
+    assert.equal(falsePairs.length, 0, 'Unconnected staves with random gap ink must NOT be falsely paired');
+
+    // Case 2: Genuine no-bracket divisi where interior barlines x=400, 700 cross the gap solidly
+    const grayTrue = new Uint8Array(gw * gh).fill(255);
+    drawBaseStaves(grayTrue);
+    for (const x of [400, 700]) {
+        for (let y = 156; y <= 240; y++) {
+            grayTrue[y * gw + x] = 10;
+            grayTrue[y * gw + x + 1] = 10;
+        }
+    }
+    const truePairs = await divisiCnn.selectDivisiPairsCnnAsync(
+        grayTrue, gw, gh, [s1, s2], null,
+        {
+            pairPredictFn: async (_arr, n) => new Float32Array(n).fill(0.001),
+            barlinePredictFn: async (_arr, n) => new Float32Array(n).fill(0.95)
+        }
+    );
+    assert.equal(truePairs.length, 1, 'Genuine continuous-barline no-bracket divisi should still be rescued');
+    assert.ok(truePairs[0].effP < 0.85, 'Rescued no-bracket pair should have effP < 0.85 so Exception Review verifies it');
 });
