@@ -6,9 +6,10 @@ const vm = require('node:vm');
 const homepage = require('./homepage-harness.cjs');
 
 const source = fs.readFileSync(path.join(__dirname, '../stripped-synpdf.js'), 'utf8');
+const extrasSource = fs.readFileSync(path.join(__dirname, '../stripped-synpdf-extras.js'), 'utf8');
 const initializer = source.slice(source.indexOf('let pdfjsReady$$module$synpdf'), source.indexOf('// History Logic'));
 
-function startup({ home = true, loading = false, idle = true, importLibrary } = {}) {
+function startup({ home = true, initialTarget = false, loading = false, idle = true, importLibrary } = {}) {
     const frames = [], idleTasks = [], timers = [], events = {}, imports = [], errors = [];
     const library = { GlobalWorkerOptions: {} };
     const context = {
@@ -17,6 +18,7 @@ function startup({ home = true, loading = false, idle = true, importLibrary } = 
         console: { error: (...args) => errors.push(args) },
         document: {
             readyState: loading ? 'loading' : 'complete',
+            body: { classList: { contains: name => initialTarget && name === 'initial-recording-target' } },
             getElementById: () => home ? {} : null,
             addEventListener: (event, callback) => { events[event] = callback; }
         },
@@ -109,4 +111,80 @@ test('the homepage schedules preloading after visible results without waiting fo
     assert.equal(renderedTitles, undefined);
     await homepage.settled();
     assert.equal(renderedTitles.length, 5);
+});
+
+test('direct piece and recording links load PDF.js immediately even when #study-home is in the DOM', async () => {
+    const h = startup({ home: true, initialTarget: true });
+    assert.equal(h.imports.length, 1, 'initial-recording-target starts importing PDF.js right away');
+    assert.equal(h.frames.length, 0, 'direct score links do not wait for homepage idle frames');
+    await h.context.initializePDFjs();
+    assert.equal(h.context.pdfjsLib, h.library);
+});
+
+test('SEO piece landing pages open the score without waiting for window.pdfjsLib', async () => {
+    const readyStart = extrasSource.indexOf('$(document).ready(function () {');
+    const readyEnd = extrasSource.indexOf('\n});', readyStart) + 4;
+    const readyBlock = extrasSource.slice(readyStart, readyEnd);
+
+    const selected = [];
+    let pdfInitCalls = 0;
+    const recording = { recording_id: 104, piece_id: 57, metric_arr_id: 206 };
+    const noopChain = {
+        on() { return this; },
+        removeClass() { return this; },
+        addClass() { return this; },
+        hide() { return this; },
+        show() { return this; },
+        toggle() { return this; },
+        hasClass() { return false; },
+        data() { return ''; },
+        text() { return ''; }
+    };
+    const context = {
+        URLSearchParams,
+        console: { log() {}, error(err) { throw err; } },
+        document: {
+            getElementById: id => id === 'study-home' ? {} : null
+        },
+        window: {
+            location: { search: '', hash: '' },
+            seoLandingConfig: {
+                pieceId: 57,
+                metricArrId: 206,
+                instrumentId: 39,
+                instrumentName: 'Orchestra Full Score',
+                editionLabel: null,
+                recordingId: 104
+            },
+            MW: { player: {} },
+            matchMedia: () => ({ matches: false })
+        },
+        $(arg) {
+            if (arg === context.document) {
+                return { ready: fn => fn() };
+            }
+            return noopChain;
+        },
+        initializePDFjs() {
+            pdfInitCalls += 1;
+            // Deliberately keep window.pdfjsLib undefined while loading.
+            return new Promise(() => {});
+        },
+        fetchRecordings() {
+            return Promise.resolve([recording]);
+        },
+        handleRecordingSelection(rec) {
+            selected.push(rec);
+        },
+        fetchSearchByInstrument() {},
+        resizeCanvasTrigger() {},
+        sessionStorage: { setItem() {} }
+    };
+    vm.createContext(context);
+    vm.runInContext(readyBlock, context);
+    await new Promise(resolve => setImmediate(resolve));
+
+    assert.equal(pdfInitCalls, 1, 'direct landing kicks off PDF.js import immediately');
+    assert.equal(selected.length, 1, 'handleRecordingSelection runs even while PDF.js is still loading');
+    assert.equal(selected[0].recording_id, 104);
 });

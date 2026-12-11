@@ -2059,6 +2059,11 @@ $(document).ready(function () {
         : null;
 
     if (urlMetricArrId && (urlRecordingId || urlPreview || hashData)) {
+        if (typeof initializePDFjs === 'function') {
+            initializePDFjs().catch(function (error) {
+                console.error('Failed to preload PDF.js:', error);
+            });
+        }
         // Set global variables
         window.MW.player.metricArrId = urlMetricArrId;
         // If preview, we might not have a real recording ID, but we need something non-null
@@ -2123,19 +2128,12 @@ $(document).ready(function () {
                             window.urlStartTimeOverride = urlStartTime;
                         }
 
-                        const waitForPDF = () => {
-                            if (window.pdfjsLib) {
-                                handleRecordingSelection(recordingFullData);
-                                // Force UI indication
-                                const indicator = document.createElement("div");
-                                indicator.style.cssText = "position:fixed;top:10px;left:50%;transform:translateX(-50%);background:red;color:white;padding:5px 10px;z-index:10000;font-weight:bold;";
-                                indicator.innerText = "PREVIEW MODE";
-                                document.body.appendChild(indicator);
-                            } else {
-                                setTimeout(waitForPDF, 50);
-                            }
-                        };
-                        waitForPDF();
+                        handleRecordingSelection(recordingFullData);
+                        // Force UI indication
+                        const indicator = document.createElement("div");
+                        indicator.style.cssText = "position:fixed;top:10px;left:50%;transform:translateX(-50%);background:red;color:white;padding:5px 10px;z-index:10000;font-weight:bold;";
+                        indicator.innerText = "PREVIEW MODE";
+                        document.body.appendChild(indicator);
                     } else {
                         alert("No base recording found for this piece to use as template.");
                     }
@@ -2188,15 +2186,7 @@ $(document).ready(function () {
                             console.log('URL start time override set:', urlStartTime);
                         }
 
-                        // Polling function to wait for PDF.js
-                        const waitForPDF = () => {
-                            if (window.pdfjsLib) {
-                                handleRecordingSelection(recordingFullData);
-                            } else {
-                                setTimeout(waitForPDF, 50);
-                            }
-                        };
-                        waitForPDF();
+                        handleRecordingSelection(recordingFullData);
 
                     } else {
                         console.error('Recording not found with the provided ID:', urlRecordingId);

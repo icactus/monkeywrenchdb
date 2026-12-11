@@ -53,6 +53,13 @@ function schedulePDFjsWarmup() {
     });
 }
 function schedulePDFjsForPage() {
+    // Direct piece/recording links open a score immediately; start PDF.js right away.
+    if (document.body && document.body.classList && document.body.classList.contains('initial-recording-target')) {
+        initializePDFjs().catch(function (error) {
+            console.error('Failed to preload PDF.js:', error);
+        });
+        return;
+    }
     // The homepage schedules after its asynchronous catalog has rendered.
     if (!document.getElementById('study-home')) schedulePDFjsWarmup();
 }
