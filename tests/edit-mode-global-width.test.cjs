@@ -142,3 +142,61 @@ test('readPdf waits for auto-width resolution before exposing pdfDoc so auto-det
     assert.equal(ctx.pdfDoc$$module$synpdf, fakeDoc);
     assert.equal(readPdfdocWidth, 4000);
 });
+
+test('switching PDFs destroys previous PDF.js document/task and stale loads do not leak', async () => {
+    const startDispose = source.indexOf('function disposePdfDocument$$module$synpdf(');
+    const disposeFn = source.slice(startDispose, source.indexOf('\n}', startDispose) + 2);
+    const startInit = source.indexOf('function initGlobals$$module$synpdf(');
+    const initFn = source.slice(startInit, source.indexOf('\n}', startInit) + 2);
+    const startRead = source.indexOf('function readPdf$$module$synpdf(');
+    const readFn = source.slice(startRead, source.indexOf('\n}', startRead) + 2);
+
+    let destroyedTasks = 0;
+    let destroyedDocs = 0;
+    let resolveFirst;
+    const firstPromise = new Promise(r => { resolveFirst = r; });
+    const firstTask = { promise: firstPromise, destroyed: false, destroy() { this.destroyed = true; destroyedTasks++; return Promise.resolve(); } };
+    const firstDoc = { numPages: 5, destroy() { destroyedDocs++; return Promise.resolve(); } };
+    const secondDoc = { numPages: 8, destroy() { destroyedDocs++; return Promise.resolve(); } };
+    const secondTask = { promise: Promise.resolve(secondDoc), destroyed: false, destroy() { this.destroyed = true; destroyedTasks++; return Promise.resolve(); } };
+    const tasks = [firstTask, secondTask];
+    const chain = { val() { return chain; }, attr() { return chain; } };
+    const ctx = vm.createContext({
+        pdfjsLib: { getDocument: () => tasks.shift() },
+        opt$$module$synpdf: { fixwd: 2000, pagewd: 2000, pagenum: 1, lastSynced: 0 },
+        deMetriek$$module$synpdf: [2000],
+        times_arr$$module$synpdf: null,
+        pdfDoc$$module$synpdf: {},
+        pdfLoadingTask$$module$synpdf: null,
+        jpgData$$module$synpdf: null,
+        pdfData$$module$synpdf: null,
+        foregroundRenderToken$$module$synpdf: 0,
+        metricPrecomputeInProgress$$module$synpdf: 0,
+        metricPrecomputeToken$$module$synpdf: 0,
+        offset$$module$synpdf: 0,
+        gFac$$module$synpdf: 0.1,
+        deTijden$$module$synpdf: [],
+        detix$$module$synpdf: 0,
+        lastSynced$$module$synpdf: 0,
+        doReadPdf$$module$synpdf: 0,
+        repMaten$$module$synpdf: [],
+        window: { synpdfLastPageData: { width: 4000 } },
+        $: () => chain,
+        readPdfdoc$$module$synpdf() {}
+    });
+    vm.runInContext(disposeFn + '\n' + initFn + '\n' + readFn, ctx);
+
+    ctx.readPdf$$module$synpdf('/pdfs/1.pdf', 'url');
+    // Switch to a second PDF before the first finishes loading
+    ctx.readPdf$$module$synpdf('/pdfs/2.pdf', 'url');
+    assert.equal(destroyedTasks, 1);
+    assert.equal(ctx.window.synpdfLastPageData, null);
+    resolveFirst(firstDoc);
+    await new Promise(r => setImmediate(r));
+    assert.equal(ctx.pdfDoc$$module$synpdf, secondDoc);
+    assert.equal(destroyedDocs, 1);
+
+    // Switching again destroys the active second document/task too
+    ctx.initGlobals$$module$synpdf();
+    assert.equal(destroyedTasks, 2);
+});

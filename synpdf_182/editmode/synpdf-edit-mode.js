@@ -14,7 +14,7 @@ function logerr$$module$mixer(a) {
     err.innerText += a + "\n"
 }
 var msc_VERSION$$module$synpdf = 182,
-    opt$$module$synpdf, msc_credits$$module$synpdf, times_arr$$module$synpdf, offset_js$$module$synpdf, pdf_file$$module$synpdf, media_file$$module$synpdf, pdf_data$$module$synpdf, jpg_data$$module$synpdf, tix_lb$$module$synpdf, annots$$module$synpdf, lpRec$$module$synpdf, metric_arr$$module$synpdf, play_list$$module$synpdf, adv_settings$$module$synpdf, msc_tracks$$module$synpdf, media_dir$$module$synpdf, pdfDoc$$module$synpdf, pdfData$$module$synpdf, jpgData$$module$synpdf, nPage$$module$synpdf =
+    opt$$module$synpdf, msc_credits$$module$synpdf, times_arr$$module$synpdf, offset_js$$module$synpdf, pdf_file$$module$synpdf, media_file$$module$synpdf, pdf_data$$module$synpdf, jpg_data$$module$synpdf, tix_lb$$module$synpdf, annots$$module$synpdf, lpRec$$module$synpdf, metric_arr$$module$synpdf, play_list$$module$synpdf, adv_settings$$module$synpdf, msc_tracks$$module$synpdf, media_dir$$module$synpdf, pdfDoc$$module$synpdf, pdfLoadingTask$$module$synpdf = null, pdfData$$module$synpdf, jpgData$$module$synpdf, nPage$$module$synpdf =
         1,
     Cs$$module$synpdf = [],
     times$$module$synpdf, tixlb$$module$synpdf, lbtix$$module$synpdf, ybplayer$$module$synpdf, yubchk$$module$synpdf = 0,
@@ -128,11 +128,26 @@ function initPreload$$module$synpdf() {
     deMetriek$$module$synpdf = [opt$$module$synpdf.pagewd]
 }
 
+function disposePdfDocument$$module$synpdf(doc, loadingTask) {
+    try {
+        if (loadingTask && !loadingTask.destroyed && typeof loadingTask.destroy === "function") {
+            Promise.resolve(loadingTask.destroy()).catch(function () {});
+        } else if (doc && typeof doc.destroy === "function") {
+            Promise.resolve(doc.destroy()).catch(function () {});
+        }
+    } catch (_err) { /* ignore cleanup errors */ }
+}
+
 function initGlobals$$module$synpdf() {
     foregroundRenderToken$$module$synpdf += 1;
     offset$$module$synpdf = 0;
     gFac$$module$synpdf = .1;
+    if (typeof disposePdfDocument$$module$synpdf === "function") {
+        disposePdfDocument$$module$synpdf(pdfDoc$$module$synpdf, typeof pdfLoadingTask$$module$synpdf !== "undefined" ? pdfLoadingTask$$module$synpdf : null);
+    }
     pdfDoc$$module$synpdf = {};
+    if (typeof pdfLoadingTask$$module$synpdf !== "undefined") pdfLoadingTask$$module$synpdf = null;
+    if (typeof window !== "undefined") window.synpdfLastPageData = null;
     jpgData$$module$synpdf = pdfData$$module$synpdf = null;
     (deTijden$$module$synpdf = times_arr$$module$synpdf ? times_arr$$module$synpdf : []) && deTijden$$module$synpdf.length && deTijden$$module$synpdf[0].length && (deTijden$$module$synpdf = deTijden$$module$synpdf.reduce(function (a, b) {
         return a.concat(b.slice(1))
@@ -162,6 +177,15 @@ function initLoopRec$$module$synpdf() {
 function Wijzer$$module$synpdf(a, b, c, d) {
     this.width = b.width;
     this.$cvs = $(b);
+    var $oldCanvases = $("#notation canvas");
+    if ($oldCanvases && typeof $oldCanvases.each === "function") {
+        $oldCanvases.each(function () {
+            if (this !== b) {
+                this.width = 0;
+                this.height = 0;
+            }
+        });
+    }
     $("#notation").empty();
     this.atag = $('<div id="atag" style="display:none; position:absolute; color:red; margin-top:-1.5em; font-size:1.5em;"></div>');
     $("#notation").append(this.atag);
@@ -1067,14 +1091,35 @@ function readPdf$$module$synpdf(a, b) {
     }
 
     var loadToken = typeof foregroundRenderToken$$module$synpdf === "number" ? foregroundRenderToken$$module$synpdf : 0;
+    var loadingTask = null;
+    function disposeStaleDoc(doc) {
+        if (typeof disposePdfDocument$$module$synpdf === "function") {
+            disposePdfDocument$$module$synpdf(doc, loadingTask);
+            return;
+        }
+        try {
+            if (loadingTask && !loadingTask.destroyed && typeof loadingTask.destroy === "function") {
+                Promise.resolve(loadingTask.destroy()).catch(function () {});
+            } else if (doc && typeof doc.destroy === "function") {
+                Promise.resolve(doc.destroy()).catch(function () {});
+            }
+        } catch (_err) { /* ignore */ }
+    }
     function finishOpen(doc) {
-        if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) return;
+        if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) {
+            disposeStaleDoc(doc);
+            return;
+        }
         pdfDoc$$module$synpdf = doc;
         if (doc && doc.numPages) $("#pagenum").attr("max", doc.numPages);
         readPdfdoc$$module$synpdf();
     }
 
     function applyAutoWidthAndRead(doc) {
+        if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) {
+            disposeStaleDoc(doc);
+            return;
+        }
         var hasSavedMetrics = typeof deMetriek$$module$synpdf !== "undefined" &&
             Array.isArray(deMetriek$$module$synpdf) &&
             deMetriek$$module$synpdf.length > 1 &&
@@ -1098,7 +1143,10 @@ function readPdf$$module$synpdf(a, b) {
         }
         if (typeof rendering$$module$synpdf !== "undefined") rendering$$module$synpdf = 1;
         resolvePdfAutoWidth$$module$synpdf(doc, 4000).then(function (autoWidth) {
-            if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) return;
+            if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) {
+                disposeStaleDoc(doc);
+                return;
+            }
             if (!opt$$module$synpdf.manualPageWidth && Number.isFinite(autoWidth) && autoWidth >= 500) {
                 opt$$module$synpdf.fixwd = Math.min(4000, Math.round(autoWidth));
                 $("#fixwd").val(opt$$module$synpdf.fixwd);
@@ -1117,8 +1165,15 @@ function readPdf$$module$synpdf(a, b) {
             applyAutoWidthAndRead(imgDoc);
         };
     } else {
-        pdfjsLib.getDocument(a).promise.then(function (loadedDoc) {
+        loadingTask = pdfjsLib.getDocument(a);
+        if (typeof pdfLoadingTask$$module$synpdf !== "undefined") {
+            pdfLoadingTask$$module$synpdf = loadingTask;
+        }
+        loadingTask.promise.then(function (loadedDoc) {
             applyAutoWidthAndRead(loadedDoc);
+        }, function (err) {
+            if (typeof foregroundRenderToken$$module$synpdf === "number" && foregroundRenderToken$$module$synpdf !== loadToken) return;
+            console.error("Failed to load PDF document:", err);
         });
     }
 }
@@ -1127,15 +1182,15 @@ async function goPage$$module$synpdf(pageNumber, pageOffset, renderToken) {
     var sourceDoc = pdfDoc$$module$synpdf;
     if (renderToken === undefined) renderToken = foregroundRenderToken$$module$synpdf;
     if (opt$$module$synpdf.advncd) pageNumber = Number(opt$$module$synpdf.pagenum);
-    var handoff = false, succeeded = false;
+    var handoff = false, succeeded = false, page = null, canvas = null, attachedCanvas = false;
     function isCurrent() {
         return sourceDoc === pdfDoc$$module$synpdf && renderToken === foregroundRenderToken$$module$synpdf;
     }
     try {
-        var page = await sourceDoc.getPage(pageNumber);
+        page = await sourceDoc.getPage(pageNumber);
         if (!isCurrent()) return;
         $("#render").html("rendering page: " + pageNumber + "/" + sourceDoc.numPages);
-        var canvas = document.createElement("canvas");
+        canvas = document.createElement("canvas");
         // Batch detection navigates through this same renderer. Reuse the
         // annotation-aware analysis path so plain score pages render in hidden tabs.
         await renderMetricPage$$module$synpdf(page, canvas, deMetriek$$module$synpdf[0]);
@@ -1147,6 +1202,7 @@ async function goPage$$module$synpdf(pageNumber, pageOffset, renderToken) {
         }
         var queuedResize = doresize$$module$synpdf;
         canvas = compPage$$module$synpdf(canvas, pageNumber, pageOffset);
+        attachedCanvas = true;
         // startIntf clears this flag; retain an O/resize requested during rendering.
         doresize$$module$synpdf = doresize$$module$synpdf || queuedResize;
         if (opt$$module$synpdf.advncd || (!doresize$$module$synpdf && pageNumber === sourceDoc.numPages)) {
@@ -1164,6 +1220,13 @@ async function goPage$$module$synpdf(pageNumber, pageOffset, renderToken) {
             $("#wait").text(message).css("display", "block");
         }
     } finally {
+        if (page && typeof page.cleanup === "function") {
+            try { page.cleanup(); } catch (_cleanupErr) { /* ignore */ }
+        }
+        if (canvas && !attachedCanvas) {
+            canvas.width = 0;
+            canvas.height = 0;
+        }
         // Failed scans/composition must release the same lock as successful pages.
         // An old document's completion must never unlock its replacement's render.
         if (isCurrent() && !handoff) {
