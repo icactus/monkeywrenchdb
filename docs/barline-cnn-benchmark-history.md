@@ -35,3 +35,16 @@ Longitudinal benchmark log for `synpdf_182/models/barline-patch-cnn-3x6.onnx`. A
 - **Verification:**
   - ONNX SHA-256: `1c3a2a40158f298760905113a9e40dc8bfca3844a6ba4798f2772b906df49ac8` (`synpdf_182/models/barline-patch-cnn-3x6.onnx`, `210,636` bytes)
   - Parity: Keras vs ONNX `1.19e-07`, JS vs ONNX `1.19e-07`
+
+---
+
+## 2-Staff Divisi Barline CNN (`divisi-barline-cnn.onnx`)
+
+| Release | Corpus Size | Threshold | `val_orch` (6,892) | `val_kb` (8,739) | `test_orch` (3,596) | `test_live_new` (6,409 / 4 unseen live pieces) | Summary Snapshot |
+|---|---|---:|---|---|---|---|---|
+| **2026-12-10** | 131,163 train (165 legacy sources) | `0.577` | `24` errs, `98.97%` F1, `0.99781` AUC, `0.0224` BCE | `17` errs, `98.61%` F1, `0.0121` BCE | `16` errs (`310/310` `75-5`), `98.82%` F1 | `4` errs (`2` FP / `2` FN), `99.80%` F1, `0.0052` BCE | [divisi-barline-cnn-20261210-summary.json](../synpdf_182/models/history/divisi-barline-cnn-20261210-summary.json) |
+| **2026-12-11** | **153,896 train** (+10 new live orchestral pieces, **77 `6×`-weighted `divisi: 1` hard cases**; prior-calibrated) | `0.577` | `26` errs (`4` FP), **`0.99832` AUC**, **`0.0222` BCE** | **`12` errs**, **`99.02%` F1**, **`0.0055` BCE** | **`15` errs** (`310/310` `75-5`), **`98.89%` F1** | **`2` errs (`0` FP / `2` FN)**, **`99.97%` acc**, **`99.90%` F1**, **`1.00000` AUC**, **`0.00095` BCE** | [divisi-barline-cnn-20261211-summary.json](../synpdf_182/models/history/divisi-barline-cnn-20261211-summary.json) |
+
+- **2026-12-11 Notes:**
+  - `divisi-pair-cnn.onnx` kept at `2026-12-10` (already **0/415 errors on `test_orch`** and **0/526 errors on `test_live_new`**, `100.00%` F1 — the 22 false divisi pairs on pieces `177`/`212` were 100% caused by the JS no-bracket rescue rule fixed in commit `127edf9`).
+  - `divisi-barline-cnn.onnx` ONNX SHA-256: `8b7361dae10a0672f6e780ddc7aeeb21499e2341f820638cb5bb1df10d50a78b` (`334,232` bytes; Keras↔ONNX parity `8.03e-08`; prior-shift bias `delta_b = -1.1404` from combined `val_orch+val_kb` plateau midpoint `0.810 → 0.577`).

@@ -101,14 +101,15 @@ def main():
         y = d["y"].astype(np.uint8)
         kb = d["is_kb"].astype(np.uint8)
         src = d["source_id"]
-        return x, f, y, kb, src
+        hn = d["is_hn"].astype(np.uint8) if "is_hn" in d.files else np.zeros(len(y), dtype=np.uint8)
+        return x, f, y, kb, src, hn
 
-    x_tr, f_tr, y_tr, kb_tr, _ = load_npz("train")
-    x_vo, f_vo, y_vo, _, _ = load_npz("val_orch")
-    x_to, f_to, y_to, _, src_to = load_npz("test_orch")
+    x_tr, f_tr, y_tr, kb_tr, _, hn_tr = load_npz("train")
+    x_vo, f_vo, y_vo, _, _, _ = load_npz("val_orch")
+    x_to, f_to, y_to, _, src_to, _ = load_npz("test_orch")
 
     print(
-        f"Loaded pair datasets: train={len(y_tr)} (pos={int(y_tr.sum())}, orch={int((kb_tr==0).sum())}), "
+        f"Loaded pair datasets: train={len(y_tr)} (pos={int(y_tr.sum())}, orch={int((kb_tr==0).sum())}, hard_neg={int(hn_tr.sum())}), "
         f"val_orch={len(y_vo)} (pos={int(y_vo.sum())}), test_orch={len(y_to)} (pos={int(y_to.sum())})",
         flush=True,
     )
@@ -117,6 +118,7 @@ def main():
     neg = float(len(y_tr) - pos)
     sw = np.where(y_tr == 1, len(y_tr) / (2.0 * max(1.0, pos)), len(y_tr) / (2.0 * max(1.0, neg))).astype(np.float32)
     sw *= np.where(kb_tr == 0, 2.5, 1.0).astype(np.float32)
+    sw *= np.where(hn_tr == 1, 8.0, 1.0).astype(np.float32)
     sw /= float(sw.mean())
 
     model = build_divisi_pair_model((PAIR_H, PAIR_W, 1), use_bn=True)

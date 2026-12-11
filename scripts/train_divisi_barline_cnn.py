@@ -134,26 +134,28 @@ def main():
         y = d["y"].astype(np.uint8)
         kb = d["is_kb"].astype(np.uint8)
         src = d["source_id"]
-        return x, y, kb, src
+        hc = d["is_hc"].astype(np.uint8) if "is_hc" in d.files else np.zeros(len(y), dtype=np.uint8)
+        return x, y, kb, src, hc
 
-    x_tr, y_tr, kb_tr, _ = load_npz("train")
-    x_vo, y_vo, _, _ = load_npz("val_orch")
-    x_vk, y_vk, _, _ = load_npz("val_kb")
-    x_to, y_to, _, src_to = load_npz("test_orch")
+    x_tr, y_tr, kb_tr, _, hc_tr = load_npz("train")
+    x_vo, y_vo, _, _, _ = load_npz("val_orch")
+    x_vk, y_vk, _, _, _ = load_npz("val_kb")
+    x_to, y_to, _, src_to, _ = load_npz("test_orch")
 
     print(
-        f"Loaded barline datasets: train={len(y_tr)} (pos={int(y_tr.sum())}, orch={int((kb_tr==0).sum())}), "
+        f"Loaded barline datasets: train={len(y_tr)} (pos={int(y_tr.sum())}, orch={int((kb_tr==0).sum())}, explicit_hc={int(hc_tr.sum())}), "
         f"val_orch={len(y_vo)} (pos={int(y_vo.sum())}), val_kb={len(y_vk)}, test_orch={len(y_to)} (pos={int(y_to.sum())})",
         flush=True,
     )
 
-    # Balanced class weights + 2.0x orchestral emphasis
+    # Balanced class weights + 2.0x orchestral emphasis + 6.0x explicit divisi:1 hard-case weight
     pos = float(y_tr.sum())
     neg = float(len(y_tr) - pos)
     w_pos = len(y_tr) / (2.0 * max(1.0, pos))
     w_neg = len(y_tr) / (2.0 * max(1.0, neg))
     base_sw = np.where(y_tr == 1, w_pos, w_neg).astype(np.float32)
     base_sw *= np.where(kb_tr == 0, 2.0, 1.0).astype(np.float32)
+    base_sw *= np.where(hc_tr == 1, 6.0, 1.0).astype(np.float32)
     base_sw /= float(base_sw.mean())
 
     model = build_divisi_barline_model((BARLINE_H, BARLINE_W, 1), use_bn=True)
