@@ -56,6 +56,18 @@ def printed_spans(bars, rest_splits):
         left, count = right, 1
 
 
+def is_manual_tacet(staff, left, right):
+    """Only explicit editor marks identify TACET. A model guess is not a label."""
+    return any(left < x < right for x in staff.get('tacetXs') or [])
+
+
+def count_training_spans(staff, bars):
+    """A TACET's playback duration cannot supply a printed count label."""
+    for left, right, count in printed_spans(bars, staff.get('restSplitXs', [])):
+        if not is_manual_tacet(staff, left, right):
+            yield left, right, count
+
+
 def staff_edges(staff):
     lines = staff['cs']
     if staff.get('autoDivisi') or staff.get('trainingDivisi') or len(lines) not in (2, 5):
@@ -104,7 +116,7 @@ def read_examples(pdf, metrics_file, pages=None):
                 edges = staff_edges(staff)
                 if edges is None:
                     continue
-                for left, right, count in printed_spans(bars, staff.get('restSplitXs', [])):
+                for left, right, count in count_training_spans(staff, bars):
                     if right - left < 2:
                         continue
                     yield (crop_span(gray, RENDER_WIDTH / metric_width, staff, edges, left, right),

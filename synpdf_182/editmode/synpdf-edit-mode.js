@@ -2672,7 +2672,7 @@ function maatStrepen$$module$synpdf() {
 }
 
 function drawStaffLines$$module$synpdf() {
-    $(".staff-debug-line").remove();
+    $(".staff-debug-line, .tacet-label").remove();
     if (opt$$module$synpdf.advncd) {
         // Keep the overlay geometry in the same pixels as the canvas.
         var canvas = $("canvas")[0];
@@ -2683,6 +2683,18 @@ function drawStaffLines$$module$synpdf() {
 
         // Draw detected staff lines in red
         Cs$$module$synpdf.forEach(function (staff) {
+            if (Array.isArray(staff.tacetXs)) {
+                staff.tacetXs.forEach(function (x) {
+                    const bottom = typeof getSystemTopBottomAtX === 'function'
+                        ? getSystemTopBottomAtX(staff, x).bottom : Math.max(...staff.cs);
+                    $("#notation").append($('<span class="tacet-label">TACET</span>').css({
+                        position: 'absolute', left: x, top: bottom, pointerEvents: 'none',
+                        transform: 'translateX(-50%) scale(' + (1 / getPdfViewScale$$module$synpdf()) + ')',
+                        transformOrigin: 'top center', zIndex: 5, background: '#11645e', color: '#fff',
+                        font: 'bold 11px/16px sans-serif', padding: '0 5px', borderRadius: '3px'
+                    }));
+                });
+            }
             staff.cs.forEach(function (yPos) {
                 // Scale Y position to match displayed canvas
                 var scaledYPos = yPos * scaleFactor;
@@ -3625,7 +3637,7 @@ function schaalMetriek$$module$synpdf() {
     deMetriek$$module$synpdf[0] = a;
     1 != b && deMetriek$$module$synpdf.forEach(function (a, d) {
         0 != d && a && (a.cxs.forEach(function (a) {
-            ['cs', 'csl', 'csr', 'restSplitXs'].forEach(function (key) {
+            ['cs', 'csl', 'csr', 'restSplitXs', 'tacetXs'].forEach(function (key) {
                 if (Array.isArray(a[key])) a[key] = a[key].map(function (value) { return value * b; });
             });
             a.xs.x1 *= b;

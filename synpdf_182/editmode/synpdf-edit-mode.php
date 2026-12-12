@@ -92,13 +92,13 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=7"></script>
-    <script src="synpdf-edit-mode.js?v=119"></script>
+    <script src="synpdf-edit-mode.js?v=120"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="multimeasure-rest-detect.js?v=5"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=3" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
-    <script src="exception-review.js?v=13" defer></script>
+    <script src="exception-review.js?v=14" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>
@@ -1160,6 +1160,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <button type="button" data-edit-mode="x" aria-pressed="false" data-tooltip="Click inside a detected staff to remove it · X">Remove staff</button>
                 <button type="button" data-edit-mode="y" aria-pressed="false" title="Y: click automatic divisi to restore single staves; drag to merge systems using the starting system’s barlines; Ctrl-click a system to merge the whole page" data-tooltip="Y: click divisi to split · drag to merge · Ctrl-click: merge whole page">Refit / merge</button>
                 <button type="button" data-edit-mode="s" aria-pressed="false" title="Split a multimeasure rest (S)" data-tooltip="Split rest · S, or Shift-click in barline mode">Split rest</button>
+                <button type="button" data-edit-mode="t" aria-pressed="false" data-tooltip="Mark TACET and clear its rest splits · t, then click. Repeat to remove the label.">Tacet</button>
                 <button type="button" data-edit-mode="divisi" aria-pressed="false" data-tooltip="Click each ungrouped divisi staff to toggle its CNN training exclusion">Mark divisi</button>
                 <output id="training-divisi-status" aria-live="polite" hidden></output>
                 <span class="toolbar-divider" aria-hidden="true"></span>
@@ -1221,6 +1222,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <tr><th scope="row">V</th><td>Open Exception Review to step through only uncertain barlines and structural anomalies.</td></tr>
                 <tr><th scope="row">Alt-click in Q mode</th><td>Link a measure across two lines. Alt-click the barline at the end of the first line. Alt-click it again to undo.</td></tr>
                 <tr><th scope="row">Shift-click in Q mode / S</th><td>Split a multimeasure rest.</td></tr>
+                <tr><th scope="row">t, then click</th><td>Mark a printed TACET for training and clear its virtual splits. Use s to enter the count. Repeat t and click to remove the label and keep the count.</td></tr>
                 <tr><th scope="row">W</th><td>Draw a missing staff by clicking its top-left and bottom-right corners.</td></tr>
                 <tr><th scope="row">$</th><td>Click anywhere within the five printed lines to add a missed staff or refit a detected staff.</td></tr>
                 <tr><th scope="row">X</th><td>Click inside a detected staff to remove it and its barlines.</td></tr>

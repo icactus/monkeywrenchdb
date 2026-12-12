@@ -3997,6 +3997,9 @@ function schaalMetriek$$module$synpdf() {
             if (Array.isArray(staffSystem.restSplitXs)) {
                 staffSystem.restSplitXs = staffSystem.restSplitXs.map(x => x * scaleFactor);
             }
+            if (Array.isArray(staffSystem.tacetXs)) {
+                staffSystem.tacetXs = staffSystem.tacetXs.map(x => x * scaleFactor);
+            }
             staffSystem.xs.x1 *= scaleFactor;
             staffSystem.xs.x2 *= scaleFactor
         }), pageMetrics.bxs.forEach(function (barlines) {

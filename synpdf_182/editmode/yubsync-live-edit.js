@@ -38,6 +38,7 @@
         const system = { cs: csl.map((y, i) => (y + csr[i]) / 2), csl, csr, xs, trainingDivisi: true };
         const source = page.cxs[sourceIndex];
         if (source.restSplitXs) system.restSplitXs = source.restSplitXs.slice();
+        if (source.tacetXs) system.tacetXs = source.tacetXs.slice();
         const lineage = [...new Set(selection.flatMap(i => owners[i]))];
         selection.slice().sort((a, b) => b - a).forEach(i => { page.cxs.splice(i, 1); page.bxs.splice(i, 1); owners.splice(i, 1); });
         page.cxs.push(system); page.bxs.push(bars); owners.push(lineage);

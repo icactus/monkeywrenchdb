@@ -59,7 +59,7 @@ if ($yubsyncTutorial) {
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
     <script src="/js/part-jumps.js?v=7"></script>
-    <script src="synpdf-full-yubsync2.js?v=83"></script>
+    <script src="synpdf-full-yubsync2.js?v=84"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>
     <style>
@@ -1243,8 +1243,8 @@ if ($yubsyncTutorial) {
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
     <script src="yubsync-tools.js?v=97"></script>
     <?php if (!$yubsyncTutorial): ?>
-    <script src="yubsync-live-edit.js?v=14"></script>
-    <script src="yubsync-progress.js?v=4"></script>
+    <script src="yubsync-live-edit.js?v=15"></script>
+    <script src="yubsync-progress.js?v=5"></script>
     <?php endif; ?>
     <?php endif; ?>
     <?php $siteInformationIncludeHelp = false; require $yubsyncSiteRoot . '/site-information.php'; ?>

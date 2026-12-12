@@ -5,6 +5,7 @@ var SplitclickY = 0;
 var QisActive = false;
 var NisActive = false;
 var SisActive = false;
+var tacetModeActive = false;
 var YisActive = false;
 var GeometryModeActive = false;
 var DeleteStaffModeActive = false;
@@ -29,6 +30,7 @@ function getActiveModeTooltipLabel() {
     if (NisActive) return 'E';
     if (WisActive) return 'W';
     if (SisActive) return 'S';
+    if (tacetModeActive) return 'T';
     if (YisActive) return 'Y';
     if (GeometryModeActive) return '$';
     if (DeleteStaffModeActive) return 'X';
@@ -62,6 +64,7 @@ function clearExclusiveModeState() {
     QisActive = false;
     NisActive = false;
     SisActive = false;
+    tacetModeActive = false;
     YisActive = false;
     GeometryModeActive = false;
     DeleteStaffModeActive = false;
@@ -218,6 +221,9 @@ function activateExclusiveMode(mode) {
         case 'e':
             NisActive = true;
             break;
+        case 't':
+            tacetModeActive = true;
+            break;
         case 's':
             SisActive = true;
             break;
@@ -265,6 +271,9 @@ function toggleExclusiveMode(mode) {
             break;
         case 'e':
             isActive = NisActive;
+            break;
+        case 't':
+            isActive = tacetModeActive;
             break;
         case 's':
             isActive = SisActive;
@@ -392,6 +401,10 @@ document.addEventListener("DOMContentLoaded", function () {
 
         notation.addEventListener('click', function handleClick(event) {
             if (divisiSplitInProgress) return;
+            if (tacetModeActive) {
+                if (toggleTacetAtPoint(event)) clearExclusiveModeState();
+                return;
+            }
             if (MarkDivisiModeActive) {
                 markStaffDivisiForTraining(event);
                 return;
@@ -559,6 +572,56 @@ document.addEventListener("DOMContentLoaded", function () {
     }
 });
 
+
+// A TACET belongs to the printed span, independent of its playback count.
+// Its midpoint uses the same coordinate space as restSplitXs, even if a
+// virtual split happens to land exactly there.
+function toggleTacetAtPoint(event) {
+    const metrics = MetricStore.getMetricData();
+    const pageNumber = Number(document.getElementById('pagenum').value);
+    const page = metrics?.[pageNumber];
+    if (!page?.cxs || !page.bxs) return false;
+    const { x, y } = getNotationPoint(event);
+    const index = findStaffAtPoint(page.cxs, x, y);
+    const staff = page.cxs[index];
+    const bars = page.bxs[index];
+    if (!staff || !Array.isArray(bars)) return false;
+
+    const virtual = new Set((staff.restSplitXs || []).map(Math.abs));
+    const printed = bars.filter((bar, i) => !i || i === bars.length - 1 || bar < 0 || !virtual.has(bar));
+    const end = printed.findIndex(bar => Math.abs(bar) > x);
+    if (end <= 0) return false;
+    const left = Math.abs(printed[end - 1]), right = Math.abs(printed[end]);
+    if (x <= left) return false;
+    const inside = px => px > left && px < right;
+    const labels = staff.tacetXs || [];
+    if (labels.some(inside)) {
+        staff.tacetXs = labels.filter(px => !inside(px));
+        if (!staff.tacetXs.length) delete staff.tacetXs;
+    } else {
+        staff.tacetXs = labels.concat((left + right) / 2);
+        // Clear the old prediction only on first marking. Unmarking preserves timing.
+        page.bxs[index] = bars.filter(bar => !(inside(bar) && virtual.has(bar)));
+        if (staff.restSplitXs) {
+            staff.restSplitXs = staff.restSplitXs.filter(px => !inside(Math.abs(px)));
+            if (!staff.restSplitXs.length) delete staff.restSplitXs;
+        }
+        const before = bars.length !== page.bxs[index].length && metrics[1]?.partJumps &&
+            typeof SynpdfPartJumps !== 'undefined' ? MetricStore.getMetricData() : null;
+        if (before && (!SynpdfPartJumps.hasValidJumps || SynpdfPartJumps.hasValidJumps(before))) {
+            try {
+                SynpdfPartJumps.rebase(before, metrics);
+            } catch (error) {
+                alert(error.message);
+                return false;
+            }
+        }
+    }
+    MetricStore.setMetricData(metrics, { clone: false });
+    document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+    requestRefresh({ preferLiveData: true });
+    return true;
+}
 
 function handleSplit(event) {
     if (SisActive || (QisActive && event.shiftKey)) {
@@ -2076,6 +2139,9 @@ document.addEventListener('keydown', function (event) {
             break;
         case 'e':
             toggleNActivity();
+            break;
+        case 't':
+            if (!event.repeat) toggleExclusiveMode('t');
             break;
         case 's':
             toggleSActivity();
@@ -5453,6 +5519,7 @@ function buildYMergeFromSelection(selected, startX, startY) {
         trainingDivisi: true
     };
     if (source.system.restSplitXs) system.restSplitXs = source.system.restSplitXs.slice();
+    if (source.system.tacetXs) system.tacetXs = source.system.tacetXs.slice();
     return { system: system, bxs: source.bxs.slice() };
 }
 
@@ -5924,6 +5991,7 @@ function handleDeleteStaffClick(event) {
     if (members.length === 1) {
         applyExistingBoundaryXs(members[0], bars);
         if (system.restSplitXs) members[0].restSplitXs = system.restSplitXs.slice();
+        if (system.tacetXs) members[0].tacetXs = system.tacetXs.slice();
         saveStaffEdit(metrics, pageNumber, index, 1, members[0], bars);
         return;
     }

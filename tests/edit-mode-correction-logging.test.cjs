@@ -9,7 +9,7 @@ const logger = fs.readFileSync(path.join(folder, 'correction-log-tools.js'), 'ut
 const store = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/metric-store.js'), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
 function definition(name) {
-    const start = tools.indexOf('function ' + name + '(');
+    const start = tools.indexOf('\nfunction ' + name + '(');
     assert(start >= 0, name);
     return tools.slice(start, tools.indexOf('\n}', start) + 2);
 }
@@ -22,7 +22,7 @@ function harness(stored = new Map()) {
         console, Blob, scoreFnm$$module$synpdf: '298-4',
         deMetriek$$module$synpdf: stored.has('jsonString') ? undefined : [1000, clone(page)],
         QisActive: true, NisActive: false, SisActive: false, divisiSplitInProgress: false, DeleteStaffModeActive: false, MarkDivisiModeActive: false,
-        suppressNextSplitClick: false, cancelPendingSplitInput() {},
+        tacetModeActive: false, suppressNextSplitClick: false, cancelPendingSplitInput() {},
         SplitgenerateCoordinates() { splits++; },
         handleSplitMark() { splits++; },
         handleWCxs: () => false, handleYCxs: () => false, handleSCxs: () => false,
@@ -54,6 +54,61 @@ test('Q saves barline edits and staff geometry across reopening without creating
     reopened.c.click({clientX: 500, clientY: 116});
     assert.deepEqual(clone(reopened.c.MetricStore.getMetricData()[1]), {cxs: h.page.cxs, bxs: [[50, 500, 950]]});
     assert.equal(reopened.c.MetricStore.getCorrectionLog().length, 0);
+});
+
+test('t marks the printed span across virtual boundaries, then s sets timing independently', () => {
+    const h = harness();
+    const { c } = h;
+    const review = require('../synpdf_182/editmode/exception-review.js');
+    let keyDown;
+    Object.assign(c, {
+        indicatorElement: null, splitInputState: null, hideSplitSelectionBox() {}, hideYSelectionBox() {},
+        isEditorKeyboardInput: e => !!e.inField, CustomEvent: class {}
+    });
+    Object.assign(c.document, {
+        body: { style: {} }, querySelector: () => null, dispatchEvent() {},
+        addEventListener: (_, fn) => { keyDown = fn; }
+    });
+    for (const name of ['toggleTacetAtPoint', 'getActiveModeTooltipLabel', 'refreshModeTooltip',
+        'clearExclusiveModeState', 'activateExclusiveMode', 'toggleExclusiveMode', 'toggleSActivity']) {
+        vm.runInContext(definition(name), c);
+    }
+    const start = tools.indexOf("document.addEventListener('keydown', function (event) {");
+    vm.runInContext(tools.slice(start, tools.indexOf('\n});', start) + 4), c);
+    const page = c.deMetriek$$module$synpdf[1];
+    page.bxs[0] = [50, 175, 300, 462.5, 625, 787.5, 950];
+    page.cxs[0].restSplitXs = [175, 462.5, 625, 787.5];
+    page.reviewSignals = [{mmr: [{ x0: 300, x1: 950, auto: true, c: 4, p: .7 }]}];
+    const cards = () => review.buildExceptionQueue(c.MetricStore.getMetricData()).filter(item => item.kind.startsWith('mmr'));
+    assert.equal(cards().length, 1);
+    keyDown({ key: 't', inField: true });
+    assert.equal(c.tacetModeActive, false);
+    keyDown({ key: 't' });
+    assert.equal(c.getActiveModeTooltipLabel(), 'T');
+    c.click({ clientX: 300, clientY: 116 }); // printed boundary
+    c.click({ clientX: 510, clientY: 90 }); // outside staff
+    assert.equal(c.tacetModeActive, true);
+    c.click({ clientX: 462.5, clientY: 116 });
+    assert.equal(c.tacetModeActive, false);
+    const marked = clone(c.MetricStore.getMetricData()[1]);
+    assert.deepEqual(marked.bxs[0], [50, 175, 300, 950]);
+    assert.deepEqual(marked.cxs[0].restSplitXs, [175]);
+    assert.deepEqual(marked.cxs[0].tacetXs, [625]);
+    assert.equal(cards().length, 0);
+    keyDown({ key: 's' });
+    assert.equal(c.SisActive, true);
+    c.applySplitCount({pageNumber: 1, systemIndex: 0, startPoint: 300, endPoint: 950}, 54);
+    const saved = clone(harness(h.stored).c.MetricStore.getMetricData()[1]);
+    assert.equal(saved.bxs[0].length, 57);
+    assert.deepEqual(saved.cxs[0].tacetXs, [625]);
+    assert.equal(cards().length, 0);
+    keyDown({ key: 't' });
+    c.click({ clientX: 930, clientY: 116 });
+    const unmarked = clone(c.MetricStore.getMetricData()[1]);
+    assert.equal(unmarked.cxs[0].tacetXs, undefined);
+    assert.deepEqual(unmarked.bxs, saved.bxs);
+    assert.deepEqual(unmarked.cxs[0].restSplitXs, saved.cxs[0].restSplitXs);
+    assert.equal(c.MetricStore.getCorrectionLog().length, 0);
 });
 
 test('rest divisions persist with the staff, and removing one creates no CNN correction', () => {

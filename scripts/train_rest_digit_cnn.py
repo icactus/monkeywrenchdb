@@ -16,7 +16,6 @@ import cv2
 import fitz
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
-import tensorflow as tf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -131,7 +130,7 @@ def mine_real_catalog_digits(catalog_path, exclude_pieces, dataset_dir=None):
                 edges = mmr.staff_edges(staff)
                 if edges is None:
                     continue
-                for left, right, count in mmr.printed_spans(bars, staff.get('restSplitXs', [])):
+                for left, right, count in mmr.count_training_spans(staff, bars):
                     if count < 2 or count > 299:
                         continue
                     if pno not in grays:
@@ -197,6 +196,8 @@ def mine_real_catalog_digits(catalog_path, exclude_pieces, dataset_dir=None):
 
 
 def main():
+    import tensorflow as tf
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--out', type=Path, default=ROOT / 'synpdf_182/models/rest-digit-cnn.onnx')
     parser.add_argument('--keras-out', type=Path, default=ROOT / 'synpdf_182/models/rest-digit-cnn.keras')

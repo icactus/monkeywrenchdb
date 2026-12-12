@@ -7,6 +7,7 @@ Stage 1 of the two-stage multimeasure-rest pipeline:
 """
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -19,11 +20,11 @@ os.environ.setdefault('TF_CPP_MIN_LOG_LEVEL', '2')
 import cv2
 import fitz
 import numpy as np
-import tensorflow as tf
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 import detect_multimeasure_rests as dmr
+import multimeasure_rest_cnn as mmr
 
 CROP_H = 64
 CROP_W = 96
@@ -73,13 +74,21 @@ def printed_spans(bars, rest_splits):
 
 
 def build_or_load_dataset(dataset_dir, cache_path):
+    # A reviewer can mark a TACET without changing the PDF or its bar count.
+    manifest_bytes = (dataset_dir / 'manifest.json').read_bytes()
+    manifest = json.loads(manifest_bytes)['manifest']
+    digest = hashlib.sha256(manifest_bytes)
+    for rec in manifest:
+        path = dataset_dir / 'data/metrics' / f'{rec["metric_id"]}.json'
+        if path.is_file():
+            digest.update(path.read_bytes())
     if cache_path.is_file():
-        data = np.load(cache_path)
-        print(f'Loaded cached presence dataset: {len(data["y"])} crops ({int(data["y"].sum())} pos)')
-        return data['X'], data['y'], data['piece_ids'], data['metric_ids'], data['counts']
+        with np.load(cache_path) as data:
+            if 'manual_tacet' in data and data.get('metrics_hash') == digest.hexdigest():
+                print(f'Loaded cached presence dataset: {len(data["y"])} crops ({int(data["y"].sum())} pos)')
+                return data['X'], data['y'], data['piece_ids'], data['metric_ids'], data['counts']
 
-    manifest = json.loads((dataset_dir / 'manifest.json').read_text())['manifest']
-    xs, ys, pids, mids, counts = [], [], [], [], []
+    xs, ys, pids, mids, counts, tacets = [], [], [], [], [], []
     t0 = time.time()
 
     for idx, rec in enumerate(manifest, 1):
@@ -130,7 +139,9 @@ def build_or_load_dataset(dataset_dir, cache_path):
                     if crop is None:
                         continue
                     xs.append((crop * 255.0).round().astype(np.uint8))
-                    is_pos = 1 if bar_count > 1 else 0
+                    tacet = mmr.is_manual_tacet(staff, left, right)
+                    tacets.append(tacet)
+                    is_pos = int(tacet or bar_count > 1)
                     ys.append(is_pos)
                     pids.append(pid)
                     mids.append(mid)
@@ -148,12 +159,16 @@ def build_or_load_dataset(dataset_dir, cache_path):
     piece_ids = np.array(pids, dtype=np.int32)
     metric_ids = np.array(mids, dtype=np.int32)
     counts_arr = np.array(counts, dtype=np.int32)
-    np.savez_compressed(cache_path, X=X, y=y, piece_ids=piece_ids, metric_ids=metric_ids, counts=counts_arr)
+    # Unmarked spans are unlabeled for TACET, not verified word negatives.
+    np.savez_compressed(cache_path, X=X, y=y, piece_ids=piece_ids, metric_ids=metric_ids, counts=counts_arr,
+                        manual_tacet=np.asarray(tacets, dtype=bool), metrics_hash=digest.hexdigest())
     print(f'Saved {len(y)} crops ({int(y.sum())} pos, {int((y == 0).sum())} neg) to {cache_path}')
     return X, y, piece_ids, metric_ids, counts_arr
 
 
 def build_model():
+    import tensorflow as tf
+
     inp = tf.keras.Input(shape=(CROP_H, CROP_W, 1), name='input')
     x = tf.keras.layers.Conv2D(16, 3, strides=2, padding='same', use_bias=False)(inp)
     x = tf.keras.layers.BatchNormalization()(x)
@@ -241,6 +256,8 @@ assert diff < 1e-4
 
 
 def main():
+    import tensorflow as tf
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dataset-dir', type=Path, required=True)
     parser.add_argument('--exclude-pieces', default='309,156', help='Comma-separated piece IDs held out from training')

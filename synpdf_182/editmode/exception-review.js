@@ -338,6 +338,8 @@
                     const refDelta = Number.isFinite(options.referenceDelta) ? options.referenceDelta : null;
                     for (const entry of sig.mmr) {
                         if (!entry || !Number.isFinite(entry.x0) || !Number.isFinite(entry.x1) || entry.x1 <= entry.x0) continue;
+                        // A manual TACET supersedes any old numeral prediction for this span.
+                        if (system.tacetXs?.some(x => x > entry.x0 && x < entry.x1)) continue;
                         const currentSplits = (Array.isArray(system.restSplitXs) ? system.restSplitXs : [])
                             .filter(rx => rx > entry.x0 + 1 && rx < entry.x1 - 1).length;
                         const currentCount = currentSplits + 1;
