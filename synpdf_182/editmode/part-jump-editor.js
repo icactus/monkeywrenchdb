@@ -18,23 +18,36 @@
             if (!jumps.length) return;
             // After structural edits all old anchors need review, not renumbering.
             try { api.inspect(metrics()); api.save(metrics(), jumps.slice(0, -1)); }
-            catch (_error) { delete metrics()[1].partJumps; }
+            catch (_error) {
+                if (!window.confirm('The saved repeats no longer match the barlines. Remove all Jump / Repeat pairs from this part?')) return;
+                delete metrics()[1].partJumps;
+            }
         }
         changed();
+    }
+    function syncPending(data, info) {
+        if (!pending) return;
+        if (pending.document !== documentKey()) { pending = null; return; }
+        if (pending.shape === info.shape) return;
+        const matched = pending.anchor && api.locateAnchor ? api.locateAnchor(data, pending.anchor, true, info) : null;
+        if (matched === null) pending = null;
+        else pending = { ...pending, jmp: matched, shape: info.shape };
     }
     function refresh() {
         if (!notation || !status) return;
         if (pending && pending.document !== documentKey()) pending = null;
         const data = metrics(), pageNumber = Number(window.opt$$module$synpdf?.pagenum) || 1;
         const page = data?.[pageNumber];
-        const next = JSON.stringify([documentKey(), data?.[0], data?.[1]?.partJumps, pageNumber, page?.bxs, page?.cxs, pending]);
+        const pendingShape = pending ? (() => { try { return api.layout(data).shape; } catch (_error) { return null; } })() : null;
+        const next = JSON.stringify([documentKey(), data?.[0], data?.[1]?.partJumps, pageNumber, page?.bxs, page?.cxs, pending, pendingShape]);
         if (signature === next) return;
         signature = next;
         notation.querySelectorAll('.part-repeat-token').forEach(node => node.remove());
         let info;
         try { info = api.inspect(data); }
         catch (error) { status.textContent = error.message; undo.disabled = !api.metadata(data); return; }
-        if (pending && pending.shape !== info.shape) pending = null;
+        syncPending(data, info);
+        signature = JSON.stringify([documentKey(), data?.[0], data?.[1]?.partJumps, pageNumber, page?.bxs, page?.cxs, pending, pending ? info.shape : null]);
         const marks = info.jumps.map(jump => ({ ...jump }));
         if (pending) marks.push({ jmp: pending.jmp });
         marks.forEach((jump, index) => {
@@ -77,8 +90,13 @@
                     point.yInNotation >= bounds.top && point.yInNotation <= bounds.bottom;
             });
             if (!hit) return true;
-            if (pending && (pending.document !== documentKey() || pending.shape !== info.shape)) pending = null;
-            if (!pending) pending = { jmp: hit.printed, shape: info.shape, document: documentKey() };
+            syncPending(metrics(), info);
+            if (!pending) pending = {
+                jmp: hit.printed,
+                shape: info.shape,
+                document: documentKey(),
+                anchor: api.measureAnchor ? api.measureAnchor(metrics(), hit.printed, true, info) : null
+            };
             else {
                 api.save(metrics(), [...info.jumps, { jmp: pending.jmp, dst: hit.printed }]);
                 pending = null;

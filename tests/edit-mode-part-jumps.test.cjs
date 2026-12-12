@@ -1,0 +1,448 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+const folder = path.join(__dirname, '../synpdf_182/editmode');
+const tools = fs.readFileSync(path.join(folder, 'edit-mode-tools.js'), 'utf8');
+const store = fs.readFileSync(path.join(folder, 'metric-store.js'), 'utf8');
+const logger = fs.readFileSync(path.join(folder, 'correction-log-tools.js'), 'utf8');
+const jumpEditor = fs.readFileSync(path.join(folder, 'part-jump-editor.js'), 'utf8');
+const partJumps = require('../js/part-jumps.js');
+
+const clone = value => JSON.parse(JSON.stringify(value));
+
+function definition(name) {
+    const start = tools.indexOf('function ' + name + '(');
+    assert(start >= 0, 'Missing function ' + name);
+    return tools.slice(start, tools.indexOf('\n}', start) + 2);
+}
+
+function makeElement(tag = 'div') {
+    const listeners = new Map();
+    const el = {
+        tagName: tag.toUpperCase(),
+        id: '',
+        className: '',
+        textContent: '',
+        style: {},
+        disabled: false,
+        hidden: false,
+        children: [],
+        attributes: {},
+        setAttribute(k, v) { this.attributes[k] = String(v); },
+        addEventListener(type, fn) {
+            if (!listeners.has(type)) listeners.set(type, []);
+            listeners.get(type).push(fn);
+        },
+        dispatch(type, event = {}) {
+            for (const fn of listeners.get(type) || []) fn(event);
+        },
+        append(...nodes) { this.children.push(...nodes); },
+        appendChild(node) { this.children.push(node); return node; },
+        before() {},
+        after() {},
+        remove() {
+            const parent = el._parent;
+            if (parent) parent.children = parent.children.filter(c => c !== el);
+        },
+        querySelectorAll(selector) {
+            const cls = selector.startsWith('.') ? selector.slice(1) : '';
+            return this.children.filter(c => c.className === cls);
+        }
+    };
+    const origAppend = el.appendChild.bind(el);
+    el.appendChild = node => { node._parent = el; return origAppend(node); };
+    return el;
+}
+
+function createHarness(pages) {
+    const stored = new Map();
+    const alerts = [];
+    const docListeners = new Map();
+    const notation = makeElement('div');
+    notation.id = 'notation';
+    const pagenumInput = { value: '1', addEventListener() {} };
+    const statusEl = { textContent: '' };
+
+    const metrics = [1000, ...pages.map(p => clone(p))];
+    const c = vm.createContext({
+        console,
+        Blob,
+        SynpdfPartJumps: partJumps,
+        pdfFnm$$module$synpdf: '101-1.pdf',
+        scoreFnm$$module$synpdf: '101-1',
+        pdfDoc$$module$synpdf: { numPages: pages.length },
+        opt$$module$synpdf: { pagenum: 1, synbox: false },
+        deMetriek$$module$synpdf: metrics,
+        rendering$$module$synpdf: false,
+        metricPrecomputeInProgress$$module$synpdf: false,
+        QisActive: true,
+        NisActive: false,
+        WisActive: false,
+        SisActive: false,
+        YisActive: false,
+        GeometryModeActive: false,
+        splitDragState: null,
+        yDragState: null,
+        notation,
+        startPoint: null,
+        endPoint: null,
+        exactBoundariesMode: true,
+        getNotationPoint: event => ({ x: event.clientX, y: event.clientY }),
+        getSystemHitBounds: (_page, _sys, cs) => ({ top: Math.min(...cs), bottom: Math.max(...cs) }),
+        getSystemSortTop: system => Math.min(...system.cs),
+        getSystemTopBottomAtX: system => ({ top: Math.min(...system.cs), bottom: Math.max(...system.cs) }),
+        getSystemVerticalEnvelope: system => ({ top: Math.min(...system.cs), bottom: Math.max(...system.cs) }),
+        isEditorKeyboardInput: () => false,
+        requestRefresh() { c.SynpdfPartJumpEditor.refresh(); },
+        alert: message => alerts.push(message),
+        setTimeout: fn => { fn(); return 1; },
+        clearTimeout() {},
+        CustomEvent: function CustomEvent(type) { this.type = type; },
+        MutationObserver: function MutationObserver() { this.observe = () => {}; },
+        localStorage: {
+            getItem: key => stored.get(key) ?? null,
+            setItem: (key, value) => stored.set(key, value)
+        },
+        document: {
+            createElement: tag => makeElement(tag),
+            getElementById: id => ({
+                notation,
+                pagenum: pagenumInput,
+                'correction-log-status': statusEl
+            })[id] ?? null,
+            addEventListener(type, fn) {
+                if (!docListeners.has(type)) docListeners.set(type, []);
+                docListeners.get(type).push(fn);
+            },
+            dispatchEvent(event) {
+                for (const fn of docListeners.get(event.type) || []) fn(event);
+            }
+        }
+    });
+    c.window = c;
+
+    vm.runInContext(store, c);
+    vm.runInContext(logger, c);
+    c.SynpdfCorrectionTools.init();
+    vm.runInContext(jumpEditor, c);
+    c.document.dispatchEvent({ type: 'DOMContentLoaded' });
+
+    for (const name of [
+        'removeBarlinesInSplitDrag',
+        'toggleTacetAtPoint',
+        'applySplitCount',
+        'handleSplitMark',
+        'addRemoveBxs$$module$synpdf',
+        'editCxsGroups$$module$synpdf',
+        'buildYMergeFromSelection',
+        'mergeSystemsInYSelection'
+    ]) {
+        vm.runInContext(definition(name), c);
+    }
+
+    return {
+        c,
+        alerts,
+        notation,
+        setPage(n) {
+            c.opt$$module$synpdf.pagenum = n;
+            pagenumInput.value = String(n);
+            c.SynpdfPartJumpEditor.refresh();
+        },
+        tokens() {
+            return notation.querySelectorAll('.part-repeat-token').map(node => ({
+                text: node.textContent,
+                left: node.style.left,
+                top: node.style.top,
+                fontSize: node.style.fontSize
+            }));
+        },
+        jumps() {
+            return clone(c.deMetriek$$module$synpdf[1].partJumps?.jumps || []);
+        }
+    };
+}
+
+function makeStaff(top = 100) {
+    return {
+        cs: [top, top + 8, top + 16, top + 24, top + 32],
+        csl: [top, top + 8, top + 16, top + 24, top + 32],
+        csr: [top, top + 8, top + 16, top + 24, top + 32],
+        xs: { x1: 50, x2: 950 }
+    };
+}
+
+test('adding barlines in editmode before, inside, and after repeated measures rebases saved jumps without reclicking', () => {
+    const h = createHarness([
+        { cxs: [makeStaff(100)], bxs: [[50, 200, 350, 500, 650, 800, 950]] }
+    ]);
+
+    // Long-click Jump_1 on measure 4 ([650, 800]), then Repeat_1 on measure 2 ([350, 500]).
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 720, yInNotation: 116 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 420, yInNotation: 116 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 4, dst: 2 }]);
+    assert.equal(h.tokens().length, 2);
+
+    // Add a barline BEFORE Repeat_1 at x=120 -> both dst and jmp shift by +1.
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 120, clientY: 116 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 5, dst: 3 }]);
+    assert.equal(h.tokens().length, 2);
+    assert.doesNotThrow(() => h.c.SynpdfPartJumpEditor.validateSubmission());
+
+    // Add a barline INSIDE Repeat_1 at x=420 -> dst stays on [350, 420] (3), jmp shifts to 6.
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 420, clientY: 116 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 6, dst: 3 }]);
+
+    // Add a barline INSIDE Jump_1 at x=720 -> jmp shifts to [720, 800] (7).
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 720, clientY: 116 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 7, dst: 3 }]);
+
+    // Add a barline AFTER Jump_1 at x=880 -> indices stay [7, 3] and shape stays valid.
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 880, clientY: 116 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 7, dst: 3 }]);
+    assert.doesNotThrow(() => h.c.SynpdfPartJumpEditor.validateSubmission());
+
+    // Remove the non-boundary barline at x=120 -> indices shift back by -1.
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 120, clientY: 116 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 6, dst: 2 }]);
+    assert.equal(h.alerts.length, 0);
+});
+
+test('removing a Jump or Repeat boundary barline in editmode cancels cleanly and preserves jumps and CNN log', () => {
+    const h = createHarness([
+        { cxs: [makeStaff(100)], bxs: [[50, 200, 350, 500, 650, 800, 950]] }
+    ]);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 720, yInNotation: 116 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 420, yInNotation: 116 }), true);
+    const snapshot = clone(h.c.deMetriek$$module$synpdf);
+
+    // Click right on the Jump_1 end barline (x=800) with E logging enabled.
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 800, clientY: 116 }, { logForCnn: true }), false);
+    assert.match(h.alerts[0], /preserve your jumps/);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf), snapshot);
+    assert.equal(h.c.MetricStore.getCorrectionLog().length, 0);
+});
+
+test('adding a barline while a Jump is still pending keeps the pending Jump anchored to its measure', () => {
+    const h = createHarness([
+        { cxs: [makeStaff(100)], bxs: [[50, 250, 450, 650, 850]] },
+        { cxs: [makeStaff(100)], bxs: [[50, 350, 650, 950]] }
+    ]);
+
+    // Go to page 2 and long-click measure 5 ([350, 650]) as pending Jump_1.
+    h.setPage(2);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 500, yInNotation: 116 }), true);
+    assert.deepEqual(h.tokens().map(t => t.text), ['Jump_1']);
+
+    // Go back to page 1, add a missing barline at x=150, then long-click Repeat_1 on measure 2 ([250, 450]).
+    h.setPage(1);
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 150, clientY: 116 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 350, yInNotation: 116 }), true);
+
+    // Pending Jump_1 shifted from 5 -> 6 and paired with Repeat_1 at measure 2!
+    assert.deepEqual(h.jumps(), [{ jmp: 6, dst: 2 }]);
+    assert.doesNotThrow(() => h.c.SynpdfPartJumpEditor.validateSubmission());
+});
+
+test('splitting measures, dense multimeasure rest splits, drag removals, and wrapped marks rebase jumps', () => {
+    const h = createHarness([
+        {
+            cxs: [makeStaff(80), makeStaff(180), makeStaff(280)],
+            bxs: [[50, 250, 450, 950], [50, 350, 650, 950], [50, 350, 650, 950]]
+        }
+    ]);
+
+    // Printed measures: sys0=[0,1,2], sys1=[3,4,5], sys2=[6,7,8].
+    // Mark Jump_1 on sys2 measure 7 ([350, 650]) -> Repeat_1 on sys2 measure 6 ([50, 350]).
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 500, yInNotation: 296 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 200, yInNotation: 296 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 7, dst: 6 }]);
+
+    // Split system 0 measure 0 ([50, 250]) into 4 measures (+3 barlines).
+    assert.equal(h.c.applySplitCount({ pageNumber: 1, systemIndex: 0, startPoint: 50, endPoint: 250 }, 4), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 10, dst: 9 }]);
+
+    // Dense multimeasure rest split right inside Repeat_1 (sys2 [50, 350] into 450 measures -> step ~0.67px < 0.75px!).
+    assert.equal(h.c.applySplitCount({ pageNumber: 1, systemIndex: 2, startPoint: 50, endPoint: 350 }, 450), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 459, dst: 9 }]);
+
+    // Drag-remove interior rest split barlines on system 0 ([80..220]), keeping boundary barlines intact.
+    h.c.splitDragState = { startX: 80, startY: 75 };
+    assert.equal(h.c.removeBarlinesInSplitDrag({ clientX: 220, clientY: 120 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 456, dst: 6 }]);
+
+    // Alt+Click wrap system 0 end (950) into system 1 start (50): earlier wrapped measure shifts jumps by -1.
+    h.c.handleSplitMark({ clientX: 950, clientY: 96 });
+    assert.deepEqual(h.jumps(), [{ jmp: 455, dst: 5 }]);
+    // Alt+Click again to unwrap -> indices shift back by +1.
+    h.c.handleSplitMark({ clientX: 950, clientY: 96 });
+    assert.deepEqual(h.jumps(), [{ jmp: 456, dst: 6 }]);
+});
+
+test('marking a misread four-bar TACET then splitting it into 54 keeps both repeat boundaries', () => {
+    const h = createHarness([{
+        cxs: [{ ...makeStaff(), restSplitXs: [100, 150, 200] }],
+        bxs: [[50, 100, 150, 200, 250, 400, 600, 800, 950]]
+    }]);
+    const metrics = () => h.c.deMetriek$$module$synpdf;
+    partJumps.save(metrics(), [{ jmp: 6, dst: 5 }]);
+    h.c.findStaffAtPoint = () => 0;
+    assert.equal(h.c.toggleTacetAtPoint({clientX: 130, clientY: 116}), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 3, dst: 2 }]);
+    assert.equal(h.c.applySplitCount({pageNumber: 1, systemIndex: 0, startPoint: 50, endPoint: 250}, 54), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 56, dst: 55 }]);
+    assert.deepEqual(clone(metrics()[1].cxs[0].tacetXs), [150]);
+    assert.doesNotThrow(() => h.c.SynpdfPartJumpEditor.validateSubmission());
+});
+
+test('G asks before clearing stale pairs and still removes one valid pair without a prompt', () => {
+    const h = createHarness([{ cxs: [makeStaff()], bxs: [[50, 200, 400, 600, 800, 950]] }]);
+    const data = h.c.deMetriek$$module$synpdf;
+    const pressG = () => h.c.document.dispatchEvent({ type: 'keydown', key: 'g', preventDefault() {} });
+    const pairs = [{ jmp: 2, dst: 0 }, { jmp: 4, dst: 3 }];
+    partJumps.save(data, pairs);
+    pressG();
+    assert.deepEqual(h.jumps(), pairs.slice(0, 1));
+    partJumps.save(data, pairs);
+    data[1].bxs[0].splice(1, 0, 100);
+    h.c.confirm = message => { assert.match(message, /Remove all/); return false; };
+    pressG();
+    assert.deepEqual(h.jumps(), pairs);
+    h.c.confirm = () => true;
+    pressG();
+    assert.deepEqual(h.jumps(), []);
+});
+
+test('Y-mode system merge rebases jumps on other systems and preserves jumps on the source system', () => {
+    const h = createHarness([
+        {
+            cxs: [makeStaff(80), makeStaff(150), makeStaff(260)],
+            bxs: [[50, 500, 950], [50, 300, 600, 950], [50, 400, 700, 950]]
+        }
+    ]);
+    // Printed measures: sys0=[0,1], sys1=[2,3,4], sys2=[5,6,7]. Mark Jump_1=7, Repeat_1=6.
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 800, yInNotation: 276 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 550, yInNotation: 276 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 7, dst: 6 }]);
+
+    // Merge sys0 and sys1 starting on sys0 (keeps sys0's 2 measures instead of 2+3=5 -> shifts by -3).
+    h.c.yDragState = { startX: 200, startY: 96 };
+    assert.equal(h.c.mergeSystemsInYSelection({ clientX: 200, clientY: 170 }, false), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 4, dst: 3 }]);
+});
+
+test('Exception Review add, rest split, remove, boundary protection, and undo keep jumps synchronized', () => {
+    const reviewSrc = fs.readFileSync(path.join(folder, 'exception-review.js'), 'utf8');
+    const metrics = [
+        1000,
+        {
+            cxs: [makeStaff(100)],
+            bxs: [[50, 200, 400, 600, 800, 950]],
+            reviewSignals: [{
+                spatium: 8,
+                candidates: [
+                    { x: 120, score: 0.45, accepted: false },
+                    { x: 200, score: 0.60, accepted: true },
+                    { x: 800, score: 0.60, accepted: true }
+                ]
+            }]
+        }
+    ];
+    partJumps.save(metrics, [{ jmp: 3, dst: 2 }]); // [400,600]..[600,800]
+
+    const noticeEl = { textContent: '', hidden: true };
+    const ctx = vm.createContext({
+        console,
+        window: {},
+        SynpdfPartJumps: partJumps,
+        deMetriek$$module$synpdf: metrics,
+        pdfFnm$$module$synpdf: '101-1.pdf',
+        pdfDoc$$module$synpdf: { numPages: 1 },
+        opt$$module$synpdf: { pagenum: 1 },
+        MetricStore: {
+            setMetricData(data) { ctx.deMetriek$$module$synpdf = data; return true; }
+        },
+        document: {
+            addEventListener() {},
+            dispatchEvent() {},
+            getElementById: () => null,
+            createElement: () => makeElement('div')
+        },
+        CustomEvent: function CustomEvent(type) { this.type = type; },
+        setTimeout: () => 1,
+        clearTimeout() {},
+        requestRefresh() {}
+    });
+    ctx.window = ctx;
+
+    // Run exception-review.js in a browser-like VM and expose internal actions for testing.
+    const instrumented = reviewSrc.replace(
+        '    window.SynpdfExceptionReview = {',
+        `    window.__erTest = { state, actAddCandidate, actRemoveBarline, actSetRestCount, actUndo,
+            setNotice: el => { noticeEl = el; },
+            clickStrip(x) {
+                stripCanvas = { width: 1000, getBoundingClientRect: () => ({left: 0, width: 1000}) };
+                state.lastCropInfo = { sx: 0, destScale: 1, item: {page: 1, systemIndex: 0, spatium: 8} };
+                handleStripClick({clientX: x});
+            }
+        };
+        window.SynpdfExceptionReview = {`
+    );
+    vm.runInContext(instrumented, ctx);
+    ctx.__erTest.setNotice(noticeEl);
+    ctx.__erTest.state.documentKey = '101-1.pdf:1';
+
+    // 1. Add barline before Repeat_1 (x=120) -> jumps shift [3,2] -> [4,3].
+    ctx.__erTest.state.pinnedItem = { id: 'add-1', kind: 'borderline_reject', page: 1, systemIndex: 0, x: 120, spatium: 8 };
+    ctx.__erTest.actAddCandidate();
+    assert.deepEqual(clone(metrics[1].partJumps.jumps), [{ jmp: 4, dst: 3 }]);
+
+    // 2. Undo add -> jumps restore to [3,2].
+    ctx.__erTest.actUndo();
+    assert.deepEqual(clone(metrics[1].partJumps.jumps), [{ jmp: 3, dst: 2 }]);
+
+    // 3. Set multimeasure rest count on measure 0 ([50, 200]) to 3 measures (+2 barlines) -> [5,4].
+    ctx.__erTest.state.pinnedItem = { id: 'mmr-1', kind: 'mmr_verify', page: 1, systemIndex: 0, x0: 50, x1: 200, spatium: 8 };
+    ctx.__erTest.actSetRestCount(3);
+    assert.deepEqual(clone(metrics[1].partJumps.jumps), [{ jmp: 5, dst: 4 }]);
+
+    // 4. Undo rest split -> jumps restore to [3,2].
+    ctx.__erTest.actUndo();
+    assert.deepEqual(clone(metrics[1].partJumps.jumps), [{ jmp: 3, dst: 2 }]);
+
+    // 5. Try to remove Jump_1 boundary barline (x=800) -> rolled back with notice, jumps untouched!
+    const beforeBlocked = clone(metrics);
+    ctx.__erTest.state.pinnedItem = { id: 'rm-boundary', kind: 'low_accept', page: 1, systemIndex: 0, x: 800, spatium: 8 };
+    ctx.__erTest.actRemoveBarline();
+    assert.equal(noticeEl.hidden, false);
+    assert.match(noticeEl.textContent, /preserve your jumps/);
+    assert.deepEqual(clone(metrics), beforeBlocked);
+
+    // 6. Remove non-boundary barline (x=200) -> jumps shift [3,2] -> [2,1].
+    ctx.__erTest.state.pinnedItem = { id: 'rm-ok', kind: 'low_accept', page: 1, systemIndex: 0, x: 200, spatium: 8 };
+    ctx.__erTest.actRemoveBarline();
+    assert.deepEqual(clone(metrics[1].partJumps.jumps), [{ jmp: 2, dst: 1 }]);
+
+    const beforeStrip = clone(metrics);
+    ctx.__erTest.clickStrip(120);
+    assert.deepEqual(clone(partJumps.inspect(metrics).jumps), [{ jmp: 3, dst: 2 }]);
+    ctx.__erTest.clickStrip(120);
+    assert.deepEqual(clone(partJumps.inspect(metrics).jumps), [{ jmp: 2, dst: 1 }]);
+    ctx.__erTest.actUndo();
+    ctx.__erTest.actUndo();
+    assert.deepEqual(clone(metrics), beforeStrip);
+    ctx.__erTest.clickStrip(800);
+    assert.deepEqual(clone(metrics), beforeStrip);
+
+    // A new repeat placed after this edit depends on the added barline.
+    ctx.__erTest.clickStrip(120);
+    partJumps.save(metrics, [{ jmp: 3, dst: 1 }]);
+    const withNewRepeat = clone(metrics);
+    const undoDepth = ctx.__erTest.state.undoStack.length;
+    ctx.__erTest.actUndo();
+    assert.deepEqual(clone(metrics), withNewRepeat);
+    assert.equal(ctx.__erTest.state.undoStack.length, undoDepth);
+});

@@ -1080,13 +1080,55 @@
         updateTriggerButton();
     }
 
+    function snapshotMetricsForJumpRebase(metrics) {
+        const api = window.SynpdfPartJumps;
+        if (!api || !metrics?.[1]?.partJumps) return null;
+        if (api.hasValidJumps ? !api.hasValidJumps(metrics) : false) return null;
+        return JSON.parse(JSON.stringify(metrics));
+    }
+
+    function restoreSystemBars(metrics, pageNumber, systemIndex, before, beforeRestSplits) {
+        const page = metrics?.[pageNumber];
+        if (!page?.bxs?.[systemIndex]) return;
+        page.bxs[systemIndex] = before.slice();
+        if (beforeRestSplits !== undefined && page.cxs?.[systemIndex]) {
+            if (beforeRestSplits === null) delete page.cxs[systemIndex].restSplitXs;
+            else page.cxs[systemIndex].restSplitXs = beforeRestSplits.slice();
+        }
+    }
+
+    function rebaseJumpsOrRollback(beforeMetrics, metrics, rollbackFn) {
+        if (!beforeMetrics) return true;
+        try {
+            window.SynpdfPartJumps.rebase(beforeMetrics, metrics);
+            return true;
+        } catch (error) {
+            rollbackFn();
+            metrics[1].partJumps = beforeMetrics[1].partJumps;
+            if (noticeEl) {
+                noticeEl.textContent = error.message;
+                noticeEl.hidden = false;
+            }
+            return false;
+        }
+    }
+
+    function preserveReviewJumps(before, metrics, edit) {
+        if (!edit || !before) return true;
+        return rebaseJumpsOrRollback(before, metrics, () => {
+            restoreSystemBars(metrics, edit.pageNumber, edit.systemIndex, edit.before, edit.beforeRestSplits);
+        });
+    }
+
     function actAddCandidate() {
         const item = getActiveItem();
         if (!item) return;
-        state.pinnedItem = null;
         const targetX = item.kind === 'nms_conflict' ? item.altX : item.x;
         const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const res = addBarlineToMetrics(metrics, item.page, item.systemIndex, targetX);
+        if (!preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        state.pinnedItem = null;
         let hardCase = null;
         if (res && item.kind === 'borderline_reject') {
             hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, res.addedX, 1);
@@ -1121,14 +1163,17 @@
     function actRemoveBarline() {
         const item = getActiveItem();
         if (!item) return;
-        state.pinnedItem = null;
         const targetX = item.kind === 'narrow_measure' ? item.removableX : item.x;
         if (!Number.isFinite(targetX)) {
+            state.pinnedItem = null;
             actOpenOnPage();
             return;
         }
         const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const res = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, targetX, Math.max(6, item.spatium * 0.7));
+        if (!preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        state.pinnedItem = null;
         let hardCase = null;
         if (res && item.kind === 'low_accept') {
             hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, res.removedX, 0);
@@ -1165,9 +1210,11 @@
         if (!item || !MMR_KINDS.has(item.kind)) return;
         const parsed = parseInt(String(newCount), 10);
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 299) return;
-        state.pinnedItem = null;
         const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const res = setRestSplitCountInMetrics(metrics, item.page, item.systemIndex, item.x0, item.x1, parsed);
+        if (!preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        state.pinnedItem = null;
         state.dismissed.add(item.id);
         if (res) {
             state.stats.confirmed++;
@@ -1183,9 +1230,11 @@
     function actSwapBarline() {
         const item = getActiveItem();
         if (!item || item.kind !== 'nms_conflict') return;
-        state.pinnedItem = null;
         const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const res = swapBarlineInMetrics(metrics, item.page, item.systemIndex, item.x, item.altX, Math.max(6, item.spatium * 0.7));
+        if (!preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        state.pinnedItem = null;
         state.dismissed.add(item.id);
         if (res) {
             state.stats.swapped++;
@@ -1264,8 +1313,13 @@
                 }
             }
 
-            state.pinnedItem = null;
+            const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
             const res = splitWrongDivisiInMetrics(metrics, item.page, item.systemIndex, staves, bars, signals);
+            if (res && !rebaseJumpsOrRollback(beforeMetrics, metrics, () => {
+                metrics[item.page] = res.beforePage;
+                restoreHardCasesInMetrics(metrics, res.beforeHardCases);
+            })) return;
+            state.pinnedItem = null;
             if (res) {
                 state.stats.confirmed++;
                 recordUndo({ type: 'split_divisi', id: item.id, stat: 'confirmed', ...res, hasHardCase: true });
@@ -1298,8 +1352,7 @@
         const entry = state.undoStack.pop();
         if (!entry) return;
         const metrics = getMetrics();
-        if (entry.id) state.dismissed.delete(entry.id);
-        if (entry.stat && state.stats[entry.stat] > 0) state.stats[entry.stat]--;
+        const beforeUndo = snapshotMetricsForJumpRebase(metrics);
         let mutated = false;
         if (entry.hasHardCase) {
             restoreHardCasesInMetrics(metrics, entry.beforeHardCases);
@@ -1313,14 +1366,21 @@
         } else if (entry.type === 'edit') {
             const page = metrics?.[entry.pageNumber];
             if (page?.bxs?.[entry.systemIndex]) {
-                page.bxs[entry.systemIndex] = entry.before.slice();
-                if (entry.beforeRestSplits !== undefined && page.cxs?.[entry.systemIndex]) {
-                    if (entry.beforeRestSplits === null) delete page.cxs[entry.systemIndex].restSplitXs;
-                    else page.cxs[entry.systemIndex].restSplitXs = entry.beforeRestSplits.slice();
-                }
+                restoreSystemBars(metrics, entry.pageNumber, entry.systemIndex, entry.before, entry.beforeRestSplits);
                 mutated = true;
             }
         }
+        // Repeats may have been edited since the review dialog was closed.
+        // Keep the current pairs and cancel undo if it would remove a boundary.
+        if (mutated && !rebaseJumpsOrRollback(beforeUndo, metrics, () => {
+            metrics[1] = beforeUndo[1];
+            if (entry.pageNumber) metrics[entry.pageNumber] = beforeUndo[entry.pageNumber];
+        })) {
+            state.undoStack.push(entry);
+            return;
+        }
+        if (entry.id) state.dismissed.delete(entry.id);
+        if (entry.stat && state.stats[entry.stat] > 0) state.stats[entry.stat]--;
         if (mutated) {
             persistMetricsAfterEdit(entry.pageNumber || 1, null);
         }
@@ -1378,8 +1438,10 @@
         const tol = Math.max(6, item.spatium * 0.65);
 
         const isCloseness = CLOSENESS_KINDS.has(item.kind);
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const removed = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, metricX, tol);
         if (removed) {
+            if (!preserveReviewJumps(beforeMetrics, metrics, removed)) return;
             const skipHardCase = isCloseness || removed.wasRestSplit;
             const hardCase = skipHardCase ? null : recordHardCaseInMetrics(metrics, item.page, item.systemIndex, removed.removedX, 0);
             state.stats.removed++;
@@ -1401,7 +1463,7 @@
             });
         } else {
             const added = addBarlineToMetrics(metrics, item.page, item.systemIndex, metricX);
-            if (!added) return;
+            if (!added || !preserveReviewJumps(beforeMetrics, metrics, added)) return;
             const hardCase = isCloseness ? null : recordHardCaseInMetrics(metrics, item.page, item.systemIndex, added.addedX, 1);
             state.stats.added++;
             recordUndo({

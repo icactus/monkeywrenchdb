@@ -89,6 +89,37 @@
             return inspect(metrics);
         }
     }
+    function hasValidJumps(metrics) {
+        if (!metadata(metrics)) return false;
+        try { inspect(metrics); return true; }
+        catch (_error) { return false; }
+    }
+    function segmentAnchor(metrics, segment, atEnd) {
+        const page = metrics[segment.page], system = page.cxs[segment.system];
+        const bars = page.bxs[segment.system], factor = 1000 / metrics[0];
+        return { page: segment.page, x: Math.abs(bars[segment.bar + (atEnd ? 1 : 0)]) * factor,
+            top: Math.min(...system.cs) * factor, bottom: Math.max(...system.cs) * factor };
+    }
+    function measureAnchor(metrics, printed, atEnd, data) {
+        const info = data || layout(metrics);
+        const segments = info.segments.filter(segment => segment.printed === printed);
+        if (!segments.length) return null;
+        return segmentAnchor(metrics, atEnd ? segments.at(-1) : segments[0], atEnd);
+    }
+    function locateAnchor(metrics, old, atEnd, data) {
+        if (!old) return null;
+        const next = data || layout(metrics);
+        const candidates = next.segments.map(segment => {
+            const candidate = segmentAnchor(metrics, segment, atEnd);
+            const distance = Math.abs(candidate.x - old.x);
+            return candidate.page === old.page && distance < .75 &&
+                candidate.top <= old.bottom && candidate.bottom >= old.top
+                ? { printed: segment.printed, distance } : null;
+        }).filter(Boolean);
+        const best = candidates.reduce((min, item) => Math.min(min, item.distance), Infinity);
+        const matches = new Set(candidates.filter(item => item.distance <= best + 1e-6).map(item => item.printed));
+        return matches.size === 1 ? [...matches][0] : null;
+    }
     function rebase(before, after, { verifyBoundaries = false } = {}) {
         if (!metadata(before)) return after;
         const previous = inspect(before), next = layout(after);
@@ -96,22 +127,10 @@
             save(after, previous.jumps);
             return after;
         }
-        function anchor(metrics, segment, atEnd) {
-            const page = metrics[segment.page], system = page.cxs[segment.system];
-            const bars = page.bxs[segment.system], factor = 1000 / metrics[0];
-            return { page: segment.page, x: Math.abs(bars[segment.bar + (atEnd ? 1 : 0)]) * factor,
-                top: Math.min(...system.cs) * factor, bottom: Math.max(...system.cs) * factor };
-        }
         function locate(printed, atEnd) {
-            const segments = previous.segments.filter(segment => segment.printed === printed);
-            const old = anchor(before, atEnd ? segments.at(-1) : segments[0], atEnd);
-            const matches = new Set(next.segments.filter(segment => {
-                const candidate = anchor(after, segment, atEnd);
-                return candidate.page === old.page && Math.abs(candidate.x - old.x) < .75 &&
-                    candidate.top <= old.bottom && candidate.bottom >= old.top;
-            }).map(segment => segment.printed));
-            if (matches.size !== 1) throw Error('This edit removes or changes a Jump / Repeat boundary. The edit was cancelled to preserve your jumps.');
-            return [...matches][0];
+            const matched = locateAnchor(after, measureAnchor(before, printed, atEnd, previous), atEnd, next);
+            if (matched === null) throw Error('This edit removes or changes a Jump / Repeat boundary. The edit was cancelled to preserve your jumps.');
+            return matched;
         }
         save(after, previous.jumps.map(jump => ({ jmp: locate(jump.jmp, true), dst: locate(jump.dst, false) })));
         return after;
@@ -166,5 +185,5 @@
         return null;
     }
 
-    return { applyDetectedPages, layout, metadata, inspect, save, expandBoxes, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink };
+    return { applyDetectedPages, layout, metadata, inspect, save, expandBoxes, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink, hasValidJumps, measureAnchor, locateAnchor };
 });

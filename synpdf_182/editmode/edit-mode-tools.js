@@ -830,6 +830,9 @@ function removeBarlinesInSplitDrag(event) {
     if (!cxsBxsData || pagenum < 1 || pagenum >= cxsBxsData.length) {
         return false;
     }
+    const beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && cxsBxsData[1]?.partJumps &&
+        (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(cxsBxsData) : true)
+        ? MetricStore.getMetricData() : null;
 
     const point = getNotationPoint(event);
     const endX = Math.round(point.x);
@@ -868,7 +871,18 @@ function removeBarlinesInSplitDrag(event) {
     }
 
     if (removedAny) {
+        if (beforePartJumps) {
+            try {
+                SynpdfPartJumps.rebase(beforePartJumps, cxsBxsData);
+            } catch (error) {
+                alert(error.message);
+                return false;
+            }
+        }
         MetricStore.setMetricData(cxsBxsData, { clone: false });
+        if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+        }
         requestRefresh();
     }
 
@@ -925,6 +939,9 @@ function applySplitCount(splitState, measureCount) {
         alert('Metric data is not available for this split.');
         return false;
     }
+    const beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && cxsBxsData[1]?.partJumps &&
+        (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(cxsBxsData) : true)
+        ? MetricStore.getMetricData() : null;
 
     const page = cxsBxsData[splitState.pageNumber];
     let bxs_group = page.bxs[splitState.systemIndex];
@@ -944,7 +961,18 @@ function applySplitCount(splitState, measureCount) {
     }
 
     bxs_group.sort((a, b) => Math.abs(a) - Math.abs(b));
+    if (beforePartJumps) {
+        try {
+            SynpdfPartJumps.rebase(beforePartJumps, cxsBxsData);
+        } catch (error) {
+            alert(error.message);
+            return false;
+        }
+    }
     MetricStore.setMetricData(cxsBxsData, { clone: false });
+    if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+    }
     requestRefresh();
     return true;
 }
@@ -1027,6 +1055,9 @@ function handleSplitMark(event) {
         console.error('Invalid page number for split mark');
         return;
     }
+    const beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && cxsBxsData?.[1]?.partJumps &&
+        (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(cxsBxsData) : true)
+        ? MetricStore.getMetricData() : null;
 
     var point = getNotationPoint(event);
     var x = point.x;
@@ -1099,7 +1130,18 @@ function handleSplitMark(event) {
                     // Re-sort current staff by ABSOLUTE value to maintain position
                     cxsBxsData[pagenum].bxs[j].sort((a, b) => Math.abs(a) - Math.abs(b));
 
+                    if (beforePartJumps) {
+                        try {
+                            SynpdfPartJumps.rebase(beforePartJumps, cxsBxsData);
+                        } catch (error) {
+                            alert(error.message);
+                            return;
+                        }
+                    }
                     MetricStore.setMetricData(cxsBxsData, { clone: false });
+                    if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                        document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+                    }
                     requestRefresh();
                     return;
                 }
@@ -2290,6 +2332,9 @@ function addRemoveBxs$$module$synpdf(event, options) {
         alert('Invalid page number');
         return;
     }
+    const beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && cxsBxsData?.[1]?.partJumps &&
+        (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(cxsBxsData) : true)
+        ? MetricStore.getMetricData() : null;
 
     // Calculate x and y coordinates of the click event relative to the 'notation' element
     var point = getNotationPoint(event);
@@ -2323,6 +2368,16 @@ function addRemoveBxs$$module$synpdf(event, options) {
                 cxsBxsData[pagenum].bxs[j].push(x);
                 // Sort the 'bxs' group from low to high
                 cxsBxsData[pagenum].bxs[j].sort((a, b) => Math.abs(a) - Math.abs(b));
+            }
+            if (beforePartJumps) {
+                try {
+                    SynpdfPartJumps.rebase(beforePartJumps, cxsBxsData);
+                } catch (error) {
+                    alert(error.message);
+                    return false;
+                }
+            }
+            if (!isValueRemoved) {
                 if (typeof window !== 'undefined' && window.SynpdfExceptionReview &&
                     typeof window.SynpdfExceptionReview.recordHardCaseInMetrics === 'function') {
                     window.SynpdfExceptionReview.recordHardCaseInMetrics(cxsBxsData, pagenum, j, x, 1);
@@ -2356,6 +2411,9 @@ function addRemoveBxs$$module$synpdf(event, options) {
             }
 
             MetricStore.setMetricData(cxsBxsData, { clone: false });
+            if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+                document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+            }
             SynpdfCorrectionTools.updateAcceptedBarlinesForPage(pagenum, cxsBxsData[pagenum]);
             //deMetriek$$module$synpdf = JSON.parse(localStorage.getItem('jsonString'));  /*this works but scrolls page on refresh*/
             //setPagenum$$module$synpdf(opt$$module$synpdf.pagenum);
@@ -2416,6 +2474,9 @@ function editCxsGroups$$module$synpdf(event) {
             alert('Invalid page number');
             return;
         }
+        const beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && cxsBxsData?.[1]?.partJumps &&
+            (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(cxsBxsData) : true)
+            ? MetricStore.getMetricData() : null;
 
         if (!cxsBxsData[pagenum].cxs) {
             cxsBxsData[pagenum].cxs = [];
@@ -2502,7 +2563,20 @@ function editCxsGroups$$module$synpdf(event) {
         }
         cxsBxsData[pagenum].bxs = newBxsOrder;
 
+        if (beforePartJumps) {
+            try {
+                SynpdfPartJumps.rebase(beforePartJumps, cxsBxsData);
+            } catch (error) {
+                startPoint = null;
+                endPoint = null;
+                alert(error.message);
+                return;
+            }
+        }
         MetricStore.setMetricData(cxsBxsData, { clone: false });
+        if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+        }
         console.log("System saved to localStorage.");
 
         // Reset the start and end points
@@ -5447,6 +5521,9 @@ async function splitAutoDivisiSystem(pageNumber, systemIndex, image) {
         var current = MetricStore.getMetricData();
         if (getDisplayedPageNumber() !== pageNumber || getCurrentPageCanvas() !== canvas ||
             !current || JSON.stringify(current[pageNumber]) !== originalPage) throw new Error('The page changed while detecting staves. Please try again.');
+        var beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && current[1]?.partJumps &&
+            (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(current) : true)
+            ? MetricStore.clone(current) : null;
         page.cxs.splice.apply(page.cxs, [systemIndex, 1].concat(staves));
         page.bxs.splice.apply(page.bxs, [systemIndex, 1].concat(bars));
         var bounds = getSystemVerticalEnvelope(system, [system.xs.x1, system.xs.x2]);
@@ -5455,7 +5532,13 @@ async function splitAutoDivisiSystem(pageNumber, systemIndex, image) {
         }]);
         // All inference succeeded: publish this page once, preserving all other pages.
         current[pageNumber] = page;
+        if (beforePartJumps) {
+            SynpdfPartJumps.rebase(beforePartJumps, current);
+        }
         if (!MetricStore.setMetricData(current, { clone: false })) throw new Error('Could not save the single-staff correction.');
+        if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+        }
         SynpdfCorrectionTools.replaceSystemBaselinesForPage(pageNumber, page, systemIndex, diagnostics);
         requestRefresh({ preferLiveData: true });
         await updateBarlineDetectionProgress(pageNumber, staves.length, staves.length);
@@ -5554,6 +5637,9 @@ function mergeSystemsInYSelection(event, wholePage) {
         !Array.isArray(pageData[pagenum].cxs) || !Array.isArray(pageData[pagenum].bxs)) {
         return false;
     }
+    const beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && pageData[1]?.partJumps &&
+        (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(pageData) : true)
+        ? MetricStore.getMetricData() : null;
 
     const point = getNotationPoint(event);
     const endX = Math.round(point.x);
@@ -5606,7 +5692,19 @@ function mergeSystemsInYSelection(event, wholePage) {
     pageData[pagenum].cxs = pairs.map(function (item) { return item.system; });
     pageData[pagenum].bxs = pairs.map(function (item) { return item.bxs; });
 
+    if (beforePartJumps) {
+        try {
+            SynpdfPartJumps.rebase(beforePartJumps, pageData);
+        } catch (error) {
+            alert(error.message);
+            return false;
+        }
+    }
+
     MetricStore.setMetricData(pageData, { clone: false });
+    if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+    }
     requestRefresh({ preferLiveData: true });
     return true;
 }
@@ -5896,7 +5994,9 @@ function staffEditNeighborBars(metrics, pageNumber, index, direction) {
 
 function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, diagnostics = null) {
     const page = metrics[pageNumber];
-    const before = metrics[1]?.partJumps && typeof SynpdfPartJumps !== 'undefined' ? MetricStore.getMetricData() : null;
+    const before = metrics[1]?.partJumps && typeof SynpdfPartJumps !== 'undefined' &&
+        (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(metrics) : true)
+        ? MetricStore.getMetricData() : null;
     if (!system || !removeCount) {
         const removed = removeCount ? page.bxs[index] : null;
         const previous = staffEditNeighborBars(metrics, pageNumber, index - 1, -1);
@@ -5930,6 +6030,9 @@ function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, di
         }
     }
     if (!MetricStore.setMetricData(metrics, { clone: false })) return;
+    if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+    }
     window.SynpdfCorrectionTools?.replaceSystemBaselinesForPage?.(pageNumber, page, index, system ? [diagnostics] : [], removeCount);
     requestRefresh({ preferLiveData: true });
 }
