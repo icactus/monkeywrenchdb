@@ -1869,6 +1869,9 @@ function readPdfdoc$$module$synpdf(loadParams, attempt) {
             const prev = window.__TwoUpAllowScaleOnce;
             window.__TwoUpAllowScaleOnce = true;
             try { resizePageFitToHeight(); } finally { window.__TwoUpAllowScaleOnce = prev; }
+        } else if (!window.twoUpMode && !window.__didInitialOneUpFit && typeof resizePageFitToWidth === 'function') {
+            resizePageFitToWidth();
+            window.__didInitialOneUpFit = true;
         }
         // Snap immediately to any deferred seek / mid-piece part switch target
         // without waiting for the next media player tick.
@@ -2052,7 +2055,7 @@ function computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize) {
     const clampedMix = Math.max(0, Math.min(entry.mix, pageForMeasure.length - 1));
     const targetPage = pageForMeasure[clampedMix];
     if (!Number.isInteger(targetPage) || targetPage <= spreadSize) return null;
-    return { page: targetPage, scoreTime: targetScoreTime };
+    return { page: targetPage, mix: clampedMix, scoreTime: targetScoreTime };
 }
 
 function pdfCacheBustUrl$$module$synpdf(url) {
@@ -3299,7 +3302,8 @@ function compPage$$module$synpdf(canvas, pageNum, cumulativeHeight) {
     msc_wz$$module$synpdf || startIntf$$module$synpdf(canvas);
     $("#notation-scroll").append(canvas);
 
-    if (!window.twoUpMode && pageNum === 1 && !window.__didInitialOneUpFit) {
+    const deferJump = (typeof deNot$$module$synpdf !== 'undefined' && deNot$$module$synpdf && deNot$$module$synpdf.__initialPdfJumpTarget) || null;
+    if (!window.twoUpMode && pageNum === 1 && !window.__didInitialOneUpFit && !deferJump) {
         requestAnimationFrame(() => {
             resizePageFitToWidth();         // now measures scroller.clientWidth
             window.__didInitialOneUpFit = true;
@@ -3313,7 +3317,6 @@ function compPage$$module$synpdf(canvas, pageNum, cumulativeHeight) {
         canvas.style.height = (baseH * window.__cssScale) + 'px';
     }
 
-    const deferJump = (typeof deNot$$module$synpdf !== 'undefined' && deNot$$module$synpdf && deNot$$module$synpdf.__initialPdfJumpTarget) || null;
     // Start observing the canvas for visibility (deferred when jumping directly to a later page)
     if (observer && !deferJump) {
         observer.observe(canvas);
@@ -3323,12 +3326,14 @@ function compPage$$module$synpdf(canvas, pageNum, cumulativeHeight) {
             ? deferJump.scoreTime
             : ((elmed$$module$synpdf?.getCurrentTime?.() ?? elmed$$module$synpdf?.currentTime ?? 0) - offset$$module$synpdf);
         if (deferJump) {
+            demix$$module$synpdf = deferJump.mix;
             msc_wz$$module$synpdf.cursorTime = scoreTime;
         } else {
             msc_wz$$module$synpdf.time2x(scoreTime);
         }
         newInstrumentTime2xFlag = 0;
     } else if (pageNum === 1 && deferJump && msc_wz$$module$synpdf) {
+        demix$$module$synpdf = deferJump.mix;
         msc_wz$$module$synpdf.cursorTime = deferJump.scoreTime;
     }
     if (window.twoUpMode && !window.__didInitialTwoUpFit && !deferJump && pageNum === 2) {
