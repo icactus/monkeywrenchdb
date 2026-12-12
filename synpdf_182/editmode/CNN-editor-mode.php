@@ -29,10 +29,6 @@ $barlineCnnBrowserJsVer = file_exists('../models/barline-patch-cnn-3x6-browser.j
 $barlineCnnOnnxVer = file_exists('../models/barline-patch-cnn-3x6.onnx') ? filemtime('../models/barline-patch-cnn-3x6.onnx') : 0;
 $barlineCnnOnnxMetaVer = file_exists('../models/barline-patch-cnn-3x6.onnx.json') ? filemtime('../models/barline-patch-cnn-3x6.onnx.json') : 0;
 $barlineCnnOnnxEnabled = $barlineCnnOnnxVer > 0 && $barlineCnnOnnxMetaVer > 0;
-$pianoBarlineCnnBrowserJsVer = file_exists('../models/piano-barline-patch-cnn-browser.js') ? filemtime('../models/piano-barline-patch-cnn-browser.js') : 0;
-$pianoBarlineCnnOnnxVer = file_exists('../models/piano-barline-patch-cnn.onnx') ? filemtime('../models/piano-barline-patch-cnn.onnx') : 0;
-$pianoBarlineCnnOnnxMetaVer = file_exists('../models/piano-barline-patch-cnn.onnx.json') ? filemtime('../models/piano-barline-patch-cnn.onnx.json') : 0;
-$pianoBarlineCnnOnnxEnabled = $pianoBarlineCnnOnnxVer > 0 && $pianoBarlineCnnOnnxMetaVer > 0;
 $onnxWasmRoot = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/synpdf_182/editmode/CNN-editor-mode.php'), '/\\') . '/vendor/onnxruntime/';
 $ortWasmScriptUrl = $onnxWasmRoot . 'ort.wasm.min.js?v=' . $ortJsVer;
 $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
@@ -51,20 +47,12 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
     <script src="metric-store.js?v=2"></script>
-    <script src="correction-log-tools.js?v=25"></script>
+    <script src="correction-log-tools.js?v=26"></script>
     <script>
         window.BarlinePatchCnnOnnxConfig = {
             enabled: <?php echo $barlineCnnOnnxEnabled ? 'true' : 'false'; ?>,
             modelUrl: <?php echo json_encode('../models/barline-patch-cnn-3x6.onnx?v=' . ($barlineCnnOnnxVer ?: time())); ?>,
             metadataUrl: <?php echo json_encode('../models/barline-patch-cnn-3x6.onnx.json?v=' . ($barlineCnnOnnxMetaVer ?: time())); ?>,
-            wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
-            ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
-            ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
-        };
-        window.PianoBarlinePatchCnnOnnxConfig = {
-            enabled: <?php echo $pianoBarlineCnnOnnxEnabled ? 'true' : 'false'; ?>,
-            modelUrl: <?php echo json_encode('../models/piano-barline-patch-cnn.onnx?v=' . ($pianoBarlineCnnOnnxVer ?: time())); ?>,
-            metadataUrl: <?php echo json_encode('../models/piano-barline-patch-cnn.onnx.json?v=' . ($pianoBarlineCnnOnnxMetaVer ?: time())); ?>,
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
             ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
             ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
@@ -86,11 +74,7 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=3" defer></script>
-    <script src="../models/ml-barline-model.js?v=26"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
-    <?php if ($pianoBarlineCnnBrowserJsVer > 0) { ?>
-        <script src="../models/piano-barline-patch-cnn-browser.js?v=<?php echo $pianoBarlineCnnBrowserJsVer; ?>"></script>
-    <?php } ?>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>
         html {
@@ -966,10 +950,8 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
             </div>
             <div id="standalone-tools">
                 <div class="standalone-tool-card">
-                    <button id="run-cnn-all-btn" type="button"
+                    <button id="run-cnn-all-btn" type="button" data-idle-label="CNN Single Staves"
                         style="background:#ff8a00; color:#000;">CNN Single Staves</button>
-                    <button id="run-piano-cnn-all-btn" type="button"
-                        style="background:#9d7dff; color:#000;">Run Piano CNN all pages</button>
                 </div>
                 <div class="standalone-shortcuts">
                     <h4>Keyboard Shortcuts</h4>
@@ -1030,22 +1012,9 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
                     }
                 }
 
-                function applyStandaloneLabels() {
-                    var cnn = document.getElementById('run-cnn-all-btn');
-                    var piano = document.getElementById('run-piano-cnn-all-btn');
-                    if (cnn && cnn.textContent.trim() === 'Run CNN-only All Pages') {
-                        cnn.textContent = 'CNN Single Staves';
-                    }
-                    if (piano && piano.textContent.trim() === 'Run Piano CNN All Pages') {
-                        piano.textContent = 'Run Piano CNN all pages';
-                    }
-                }
-
                 initializeStandaloneMenuMode();
-                applyStandaloneLabels();
                 document.addEventListener('DOMContentLoaded', function () {
                     initializeStandaloneMenuMode();
-                    applyStandaloneLabels();
                     installMenuToggle();
                     var advanced = document.getElementById('advncd');
                     if (advanced) {
@@ -1056,15 +1025,6 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
                         }, true);
                     }
                     setTimeout(initializeStandaloneMenuMode, 0);
-                });
-                ['run-cnn-all-btn', 'run-piano-cnn-all-btn'].forEach(function (id) {
-                    var button = document.getElementById(id);
-                    if (!button || typeof MutationObserver === 'undefined') return;
-                    new MutationObserver(applyStandaloneLabels).observe(button, {
-                        childList: true,
-                        characterData: true,
-                        subtree: true
-                    });
                 });
             })();
         </script>

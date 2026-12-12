@@ -1332,7 +1332,6 @@ function setBatchButtonState(isRunning, currentPage, lastPage, activeMode) {
         ['#run-cnn-all-btn', 'cnn', 'Detect barlines', 'Detecting barlines…'],
         ['#run-piano-all-btn', 'piano', 'Run Piano All Pages', 'Regrouping piano staves…'],
         ['#run-piano-geom-all-btn', 'piano_geom', 'Run Piano Geometry All Pages', 'Rebuilding piano staves…'],
-        ['#run-piano-cnn-all-btn', 'piano_cnn', 'Run Piano CNN All Pages', 'Detecting piano barlines…'],
         ['#run-fullscore-all-btn', 'fullscore', 'Run Full Score All Pages', 'Regrouping full score…']
     ];
     batchButtons.forEach(function (entry) {
@@ -3759,82 +3758,6 @@ function detectMergedSystemBarlines(pageImageData, mergedSystem, dominantSpatium
         }
     }
     return accepted.sort(function (a, b) { return a - b; });
-}
-
-async function detectMergedSystemBarlinesWithPianoCnn(pageImageData, mergedSystem, dominantSpatium, options) {
-    options = options || {};
-    if (typeof PianoBarlinePatchCNN === 'undefined' || !PianoBarlinePatchCNN ||
-        typeof PianoBarlinePatchCNN.predictBatchCandidatesAsync !== 'function') {
-        return null;
-    }
-    if (typeof PianoBarlinePatchCNN.hasModelData === 'function' &&
-        !PianoBarlinePatchCNN.hasModelData() &&
-        (!PianoBarlinePatchCNN.isOnnxConfigured || !PianoBarlinePatchCNN.isOnnxConfigured())) {
-        return null;
-    }
-
-    var candidateInfo = collectMergedSystemBarlineCandidates(pageImageData, mergedSystem, dominantSpatium);
-    var xs = candidateInfo.xs;
-    var accepted = [Math.round(xs.x1), Math.round(xs.x2)];
-    var candidates = candidateInfo.candidates;
-    if (!candidates.length) {
-        var emptyResult = {
-            accepted: accepted.sort(function (a, b) { return a - b; }),
-            candidates: [],
-            threshold: typeof options.threshold === 'number' ? options.threshold : 0.5
-        };
-        return options.returnDetails ? emptyResult : emptyResult.accepted;
-    }
-
-    var threshold = typeof options.threshold === 'number' ? options.threshold : 0.5;
-    var scores = await PianoBarlinePatchCNN.predictBatchCandidatesAsync(
-        pageImageData.pixelData,
-        pageImageData.stride,
-        pageImageData.width,
-        candidates.map(function (cand) {
-            return {
-                xCol: cand.x,
-                staffTop: cand.top,
-                staffBot: cand.bot,
-                spatium: cand.spatium
-            };
-        })
-    );
-
-    var scoredCandidates = candidates.map(function (cand, idx) {
-        return {
-            x: cand.x,
-            top: cand.top,
-            bot: cand.bot,
-            spatium: cand.spatium,
-            score: scores && typeof scores[idx] === 'number' ? scores[idx] : null,
-            heuristicScore: cand.score
-        };
-    });
-
-    var ranked = scoredCandidates.filter(function (item) {
-        return item.score !== null && item.score >= threshold;
-    }).sort(function (a, b) {
-        if (b.score !== a.score) return b.score - a.score;
-        return b.heuristicScore - a.heuristicScore;
-    });
-
-    for (var i = 0; i < ranked.length; i++) {
-        var candX = ranked[i].x;
-        var tooClose = accepted.some(function (existing) {
-            return Math.abs(existing - candX) < candidateInfo.minGap;
-        });
-        if (!tooClose) {
-            accepted.push(candX);
-        }
-    }
-
-    var result = {
-        accepted: accepted.sort(function (a, b) { return a - b; }),
-        candidates: scoredCandidates,
-        threshold: threshold
-    };
-    return options.returnDetails ? result : result.accepted;
 }
 
 function getInteriorBarlines(bxs) {
@@ -7886,133 +7809,6 @@ $(document).ready(function () {
         }
     }
 
-    async function runCurrentPagePianoCnnDetection(options) {
-        options = options || {};
-        const pageImageData = options.pageImageData || getCurrentPageImageData();
-        if (!pageImageData) {
-            alert("No page pixel data available from the current canvas. Please reload the page.");
-            return false;
-        }
-        if (typeof PianoBarlinePatchCNN === 'undefined' || !PianoBarlinePatchCNN ||
-            typeof PianoBarlinePatchCNN.predictBatchCandidatesAsync !== 'function' ||
-            ((typeof PianoBarlinePatchCNN.hasModelData === 'function' && !PianoBarlinePatchCNN.hasModelData()) &&
-                (!PianoBarlinePatchCNN.isOnnxConfigured || !PianoBarlinePatchCNN.isOnnxConfigured()))) {
-            alert('Piano CNN model is not loaded yet.');
-            return false;
-        }
-
-        let pagenumElement = document.getElementById('pagenum');
-        let pagenum = pagenumElement ? parseInt(pagenumElement.value) : opt$$module$synpdf.pagenum;
-        if (typeof deMetriek$$module$synpdf === 'undefined' || !deMetriek$$module$synpdf || pagenum < 0 || pagenum >= deMetriek$$module$synpdf.length) {
-            alert('Invalid page number or deMetriek data missing.');
-            return false;
-        }
-
-        let pageData = deMetriek$$module$synpdf[pagenum];
-        if (!pageData || !pageData.cxs || pageData.cxs.length === 0) {
-            alert("No staff systems found on this page.");
-            return false;
-        }
-
-        var detectedBxs = [];
-        var pianoSystemSnapshots = [];
-        for (var i = 0; i < pageData.cxs.length; i++) {
-            var system = pageData.cxs[i];
-            var candidateInfo = collectMergedSystemBarlineCandidates(pageImageData, system, getSystemEstimatedSpatium(system));
-            var detected = await detectMergedSystemBarlinesWithPianoCnn(pageImageData, system, getSystemEstimatedSpatium(system), {
-                threshold: 0.7,
-                returnDetails: true
-            });
-            if (!detected) {
-                alert('Piano CNN detection is unavailable.');
-                return false;
-            }
-            detectedBxs.push(detected.accepted);
-            pianoSystemSnapshots.push({
-                candidates: detected.candidates.map(function (candidate) {
-                    return {
-                        x: candidate.x,
-                        score: candidate.score,
-                        heuristicScore: candidate.heuristicScore,
-                        vetoReason: ''
-                    };
-                }),
-                renderGeometry: null
-            });
-
-            var scoreBuckets = {};
-            detected.candidates.forEach(function (candidate) {
-                if (typeof candidate.score !== 'number') return;
-                var bucket = Math.max(0, Math.min(100, Math.floor(candidate.score * 100)));
-                scoreBuckets[bucket] = (scoreBuckets[bucket] || 0) + 1;
-            });
-            console.log('[PianoCNNScoreBuckets]', {
-                page: pagenum,
-                systemIndex: i,
-                threshold: detected.threshold,
-                totalCandidates: detected.candidates.length,
-                acceptedInterior: Math.max(0, detected.accepted.length - 2),
-                buckets: scoreBuckets
-            });
-        }
-
-        if (deMetriek$$module$synpdf[1]?.partJumps) {
-            try {
-                SynpdfPartJumps.applyDetectedPages(deMetriek$$module$synpdf, [[pagenum, { ...pageData, bxs: detectedBxs }]]);
-                pageData = deMetriek$$module$synpdf[pagenum];
-            } catch (error) {
-                alert(error.message);
-                return false;
-            }
-        } else {
-            pageData.bxs = detectedBxs;
-        }
-        if (typeof SynpdfCorrectionTools !== 'undefined' && SynpdfCorrectionTools.snapshotCandidateBaselineForPage) {
-            SynpdfCorrectionTools.snapshotCandidateBaselineForPage(pagenum, pageData, pianoSystemSnapshots, 'piano_cnn');
-        }
-        if (typeof SynpdfCorrectionTools !== 'undefined' && SynpdfCorrectionTools.autoDiffPageAgainstGroundTruth) {
-            SynpdfCorrectionTools.autoDiffPageAgainstGroundTruth(pagenum);
-        }
-        if (!persistMetricData()) {
-            alert("Could not save piano CNN barlines.");
-            return false;
-        }
-        if (!options.suppressRefresh) {
-            requestRefresh({ preferLiveData: true });
-        }
-        console.log('Piano CNN detection completed on page ' + pagenum + '.');
-        return true;
-    }
-
-    async function runAllPagesPianoCnnDetection() {
-        if (batchDetectionInProgress || divisiSplitInProgress) return;
-        if (typeof deMetriek$$module$synpdf === 'undefined' || !deMetriek$$module$synpdf || deMetriek$$module$synpdf.length <= 1) {
-            alert('No metric data loaded.');
-            return;
-        }
-
-        var lastPage = deMetriek$$module$synpdf.length - 1;
-        batchDetectionInProgress = true;
-        try {
-            for (var pageNum = 1; pageNum <= lastPage; pageNum++) {
-                setBatchButtonState(true, pageNum, lastPage, 'piano_cnn');
-                await goToRenderedPage(pageNum, { forceRerender: true });
-                var ok = await runCurrentPagePianoCnnDetection({ suppressRefresh: true });
-                if (!ok) {
-                    throw new Error('Piano CNN detection failed on page ' + pageNum);
-                }
-            }
-            requestRefresh({ preferLiveData: true });
-            console.log('Piano CNN detection completed for all pages.');
-        } catch (err) {
-            console.error('All-pages piano CNN detection aborted:', err);
-            alert('All-pages piano CNN detection stopped: ' + err.message);
-        } finally {
-            batchDetectionInProgress = false;
-            setBatchButtonState(false);
-        }
-    }
-
     async function runAllPagesPianoGeometry() {
         if (batchDetectionInProgress || divisiSplitInProgress) return;
         if (typeof deMetriek$$module$synpdf === 'undefined' || !deMetriek$$module$synpdf || deMetriek$$module$synpdf.length <= 1) {
@@ -8099,10 +7895,6 @@ $(document).ready(function () {
     $('#run-piano-geom-all-btn').on('click', function () {
         runAllPagesPianoGeometry();
     });
-    $('#run-piano-cnn-all-btn').on('click', function () {
-        runAllPagesPianoCnnDetection();
-    });
-
     $('#run-fullscore-all-btn').on('click', function () {
         runAllPagesFullScoreNormalize();
     });

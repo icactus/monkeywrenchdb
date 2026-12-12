@@ -897,9 +897,4 @@
         configName: 'BarlinePatchCnnOnnxConfig',
         logPrefix: 'BarlinePatchCNN'
     });
-    global.PianoBarlinePatchCNN = createPatchCnnRuntime({
-        modelDataName: 'PianoBarlinePatchCnnModelData',
-        configName: 'PianoBarlinePatchCnnOnnxConfig',
-        logPrefix: 'PianoBarlinePatchCNN'
-    });
 })(window);

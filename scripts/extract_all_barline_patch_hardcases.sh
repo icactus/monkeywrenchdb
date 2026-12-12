@@ -17,7 +17,7 @@ for f in "${TRAIN_DIR}"/*-corrections.json "${ARCHIVE_DIR}"/*-corrections.json; 
   fi
   base="$(basename "${f}" -corrections.json)"
   if [[ "${base}" == *-50 ]]; then
-    echo "SKIP ${base}: piano corrections belong to the piano CNN pipeline"
+    echo "SKIP ${base}: piano corrections are excluded from single-staff training"
     continue
   fi
   if [[ -n "${seen_bases[${base}]:-}" ]]; then

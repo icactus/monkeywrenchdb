@@ -49,10 +49,6 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $barlineCnnOnnxVer = file_exists('../models/barline-patch-cnn-3x6.onnx') ? filemtime('../models/barline-patch-cnn-3x6.onnx') : 0;
     $barlineCnnOnnxMetaVer = file_exists('../models/barline-patch-cnn-3x6.onnx.json') ? filemtime('../models/barline-patch-cnn-3x6.onnx.json') : 0;
     $barlineCnnOnnxEnabled = $barlineCnnOnnxVer > 0 && $barlineCnnOnnxMetaVer > 0;
-    $pianoBarlineCnnBrowserJsVer = file_exists('../models/piano-barline-patch-cnn-browser.js') ? filemtime('../models/piano-barline-patch-cnn-browser.js') : 0;
-    $pianoBarlineCnnOnnxVer = file_exists('../models/piano-barline-patch-cnn.onnx') ? filemtime('../models/piano-barline-patch-cnn.onnx') : 0;
-    $pianoBarlineCnnOnnxMetaVer = file_exists('../models/piano-barline-patch-cnn.onnx.json') ? filemtime('../models/piano-barline-patch-cnn.onnx.json') : 0;
-    $pianoBarlineCnnOnnxEnabled = $pianoBarlineCnnOnnxVer > 0 && $pianoBarlineCnnOnnxMetaVer > 0;
     $restDigitCnnOnnxVer = file_exists('../models/rest-digit-cnn.onnx') ? filemtime('../models/rest-digit-cnn.onnx') : 0;
     $restDigitCnnOnnxEnabled = $restDigitCnnOnnxVer > 0;
     $mmrPresenceCnnOnnxVer = file_exists('../models/mmr-presence-cnn.onnx') ? filemtime('../models/mmr-presence-cnn.onnx') : 0;
@@ -67,20 +63,12 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
     ?>
     <script src="metric-store.js?v=2"></script>
-    <script src="correction-log-tools.js?v=25"></script>
+    <script src="correction-log-tools.js?v=26"></script>
     <script>
         window.BarlinePatchCnnOnnxConfig = {
             enabled: <?php echo $barlineCnnOnnxEnabled ? 'true' : 'false'; ?>,
             modelUrl: <?php echo json_encode('../models/barline-patch-cnn-3x6.onnx?v=' . ($barlineCnnOnnxVer ?: time())); ?>,
             metadataUrl: <?php echo json_encode('../models/barline-patch-cnn-3x6.onnx.json?v=' . ($barlineCnnOnnxMetaVer ?: time())); ?>,
-            wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
-            ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
-            ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
-        };
-        window.PianoBarlinePatchCnnOnnxConfig = {
-            enabled: <?php echo $pianoBarlineCnnOnnxEnabled ? 'true' : 'false'; ?>,
-            modelUrl: <?php echo json_encode('../models/piano-barline-patch-cnn.onnx?v=' . ($pianoBarlineCnnOnnxVer ?: time())); ?>,
-            metadataUrl: <?php echo json_encode('../models/piano-barline-patch-cnn.onnx.json?v=' . ($pianoBarlineCnnOnnxMetaVer ?: time())); ?>,
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
             ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
             ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
@@ -111,11 +99,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="part-jump-editor.js?v=3" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
     <script src="exception-review.js?v=13" defer></script>
-    <script src="../models/ml-barline-model.js?v=26"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
-    <?php if ($pianoBarlineCnnBrowserJsVer > 0) { ?>
-        <script src="../models/piano-barline-patch-cnn-browser.js?v=<?php echo $pianoBarlineCnnBrowserJsVer; ?>"></script>
-    <?php } ?>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>
         html {
@@ -1114,12 +1098,9 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                         </div>
                         <div>
                             <p><strong>Piano and full scores — specialist workflows</strong></p>
-                            <p>These are outside the volunteer instrument-part workflow. Piano CNN requires
-                                correctly paired staves. Geometry preparation also replaces barlines using heuristics.</p>
+                            <p>These tools replace existing barlines using staff geometry. Check the result before saving.</p>
                             <button id="run-piano-geom-all-btn" type="button"
-                                data-idle-label="1. Rebuild and pair piano staves (all pages)">1. Rebuild and pair piano staves (all pages)</button>
-                            <button id="run-piano-cnn-all-btn" type="button"
-                                data-idle-label="2. Detect piano barlines with CNN (all pages)">2. Detect piano barlines with CNN (all pages)</button>
+                                data-idle-label="Rebuild and pair piano staves (all pages)">Rebuild and pair piano staves (all pages)</button>
                             <button id="run-piano-all-btn" type="button"
                                 data-idle-label="Regroup existing piano staves + heuristic barlines (all pages)">Regroup existing piano staves + heuristic barlines (all pages)</button>
                             <button id="run-fullscore-all-btn" type="button"

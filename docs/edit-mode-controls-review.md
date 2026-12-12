@@ -9,7 +9,9 @@ Reviewed 2026-10-15. Initial volunteer scope: adding instrument parts, with manu
 3. Review every page. Correct missing staves, system boundaries, divisi, barlines and multimeasure rests.
 4. Open Part Details, select the piece and instrument, check the edition and optional HD PDF, then Save Part. This uses the existing database save path. Local browser storage alone does not complete the addition.
 
-The main editor now presents this sequence separately from the expert controls. Creating a composer or piece is a separate disclosure within Part Details. Training data export, candidate overlays, correction logs, the old random forest detector, piano and full-score operations remain in the expert area.
+The main editor now presents this sequence separately from the expert controls. Creating a composer or piece is a separate disclosure within Part Details. Training data export, candidate overlays, correction logs, and heuristic piano and full-score operations remain in the expert area.
+
+New instrument parts use the 3×6 single-staff CNN and the divisi models. Keep the single-staff browser weights available for the JavaScript fallback when ONNX is unavailable. The local `barline-test.html` comparison page loads the random forest from its own directory. Neither editor loads those weights. Piano and full-score PDFs skip automatic detection.
 
 ## Control inventory
 
@@ -20,9 +22,7 @@ These are conclusions from tracing the handlers in `synpdf_182/editmode/edit-mod
 | Run CNN-only (dev) | Rebuilds single staves and runs the single-staff barline CNN on the displayed page | Main workflow: Detect current page |
 | Run CNN-only All Pages | Visits each page, reapplies single-staff mode and runs the same preparation/detection path | Main workflow: Detect all pages |
 | Fit Staff Geometry Only | Refits existing systems; retains their boundary anchors | Expert repair |
-| Run V2 ML Detection | Runs the random forest classifier and geometry fitting | Older comparison tool, expert |
 | Run Piano Geometry All Pages | Rebuilds single staves, fits them, pairs piano staves and generates heuristic barlines | Specialist preparation, expert |
-| Run Piano CNN All Pages | Runs the piano CNN on existing system geometry; does not pair staves itself | Specialist detection after geometry preparation |
 | Run Piano All Pages | Regroups existing piano staves and regenerates heuristic barlines | Alternate specialist path, expert |
 | Run Full Score All Pages | Regroups score systems using left markers and detects barlines with score heuristics | Specialist path, expert; this is not a full-score CNN |
 | Export TD JSON | Exports metric geometry for the labeling/training workflow | Expert; not a volunteer task |

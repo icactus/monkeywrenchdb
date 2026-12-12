@@ -14,7 +14,7 @@ PDF_ID="$1"
 shift
 
 if [[ "$PDF_ID" == *-50 ]]; then
-  echo "Refusing normal barline CNN update for piano PDF ${PDF_ID}. Use scripts/run_piano_barline_patch_cnn_full.sh instead." >&2
+  echo "Piano PDF ${PDF_ID} is excluded from single-staff CNN training." >&2
   exit 1
 fi
 

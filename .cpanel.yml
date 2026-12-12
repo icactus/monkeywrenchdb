@@ -48,6 +48,7 @@ deployment:
     - /bin/cp pdf.min.js pdf.worker.min.js $DEPLOYPATH
     - /bin/cp -R synpdf_182/models $DEPLOYPATH
     - /bin/cp synpdf_182/models/.htaccess ${DEPLOYPATH}models/.htaccess
+    - /bin/rm -f ${DEPLOYPATH}models/ml-barline-model.js ${DEPLOYPATH}models/piano-barline-patch-cnn-browser.js ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx.json
     - /bin/mkdir -p ${DEPLOYPATH}data/metrics
     - /bin/mkdir -p ${DEPLOYPATH}data/recordings/by-piece
     - /bin/mkdir -p ${DEPLOYPATH}data/times

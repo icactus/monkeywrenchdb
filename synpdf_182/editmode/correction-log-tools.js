@@ -338,45 +338,6 @@ var SynpdfCorrectionTools = (function () {
         return (bounds.top + bounds.bottom) / 2;
     }
 
-    function estimateSystemSpatium(systemBaseline) {
-        if (!systemBaseline) return null;
-
-        if (Array.isArray(systemBaseline.cs) && systemBaseline.cs.length >= 5) {
-            var top = systemBaseline.cs[0];
-            var bottom = systemBaseline.cs[systemBaseline.cs.length - 1];
-            var steps = systemBaseline.cs.length - 1;
-            if (typeof top === 'number' && typeof bottom === 'number' && steps > 0) {
-                return Math.abs(bottom - top) / steps;
-            }
-        }
-
-        if (Array.isArray(systemBaseline.csl) && systemBaseline.csl.length >= 5) {
-            var leftTop = systemBaseline.csl[0];
-            var leftBottom = systemBaseline.csl[systemBaseline.csl.length - 1];
-            var leftSteps = systemBaseline.csl.length - 1;
-            if (typeof leftTop === 'number' && typeof leftBottom === 'number' && leftSteps > 0) {
-                return Math.abs(leftBottom - leftTop) / leftSteps;
-            }
-        }
-
-        if (Array.isArray(systemBaseline.cs) && systemBaseline.cs.length === 2) {
-            var sparseTop = Math.min(systemBaseline.cs[0], systemBaseline.cs[1]);
-            var sparseBottom = Math.max(systemBaseline.cs[0], systemBaseline.cs[1]);
-            return Math.abs(sparseBottom - sparseTop) / 13;
-        }
-
-        return null;
-    }
-
-    function getCandidateMatchToleranceForBaseline(baseline, systemBaseline) {
-        var tolerance = CANDIDATE_MATCH_TOLERANCE;
-        var estSpatium = estimateSystemSpatium(systemBaseline);
-        if (baseline && baseline.detectorMode === 'piano_cnn') {
-            tolerance = Math.max(tolerance, Math.round((estSpatium || 8) * 1.4));
-        }
-        return tolerance;
-    }
-
     function resolveBaselineSystem(pageNum, systemIndex, xJson, yJson, fallbackCs) {
         var baseline = baselinesByPage[pageNum];
         if (!baseline || !baseline.systems || !baseline.systems.length) {
@@ -847,46 +808,6 @@ var SynpdfCorrectionTools = (function () {
         snapshotV2BaselineForPage(pagenum, pageData, allDiagnostics, renderGeometry);
     }
 
-    function snapshotCandidateBaselineForPage(pagenum, pageData, systemsSnapshot, detectorMode) {
-        if (!pageData || !Array.isArray(pageData.cxs) || !Array.isArray(pageData.bxs) || !Array.isArray(systemsSnapshot)) return;
-
-        baselinesByPage[pagenum] = {
-            sourcePdf: getCurrentPdfName(),
-            pageNumber: pagenum,
-            pageIndex: pagenum - 1,
-            fixwd: getCurrentFixwdValue(),
-            detectorMode: detectorMode || 'custom',
-            generatedAt: new Date().toISOString(),
-            systems: pageData.cxs.map(function (system, index) {
-                var snapshot = systemsSnapshot[index] || {};
-                var candidates = Array.isArray(snapshot.candidates) ? snapshot.candidates : [];
-                return {
-                    systemIndex: index,
-                    candidateScanComplete: Array.isArray(snapshot.candidates),
-                    xs: system && system.xs ? { x1: system.xs.x1, x2: system.xs.x2 } : null,
-                    cs: cloneSimpleArray(system && system.cs),
-                    csl: cloneSimpleArray(system && system.csl),
-                    csr: cloneSimpleArray(system && system.csr),
-                    renderGeometry: snapshot.renderGeometry ? JSON.parse(JSON.stringify(snapshot.renderGeometry)) : null,
-                    acceptedBarlines: cloneSimpleArray(pageData.bxs[index]).map(function (value) {
-                        return Math.round(Math.abs(value));
-                    }),
-                    candidates: candidates.map(function (candidate) {
-                        return {
-                            x: Math.round(candidate.x),
-                            score: typeof candidate.score === 'number' ? candidate.score : null,
-                            vetoReason: candidate.vetoReason || '',
-                            features: candidate.features || {}
-                        };
-                    })
-                };
-            })
-        };
-
-        scheduleV2CandidateOverlayRender();
-        updateCorrectionLogUI();
-    }
-
     function snapshotFullScoreDebugForPage(pagenum, pageData, debugInfo) {
         fullScoreDebugByPage[pagenum] = {
             sourcePdf: getCurrentPdfName(),
@@ -1066,8 +987,7 @@ var SynpdfCorrectionTools = (function () {
                 }
             }
         }
-        var matchTolerance = getCandidateMatchToleranceForBaseline(baseline, systemBaseline);
-        var acceptedNearby = typeof acceptedMatchX === 'number' && acceptedMatchDistance <= matchTolerance;
+        var acceptedNearby = typeof acceptedMatchX === 'number' && acceptedMatchDistance <= CANDIDATE_MATCH_TOLERANCE;
 
         if (!Array.isArray(systemBaseline.candidates) || systemBaseline.candidates.length === 0) {
             return {
@@ -1101,7 +1021,7 @@ var SynpdfCorrectionTools = (function () {
         return {
             baselineAvailable: true,
             baselineSystemIndex: resolvedIndex,
-            hadNearbyCandidate: nearestDistance <= matchTolerance,
+            hadNearbyCandidate: nearestDistance <= CANDIDATE_MATCH_TOLERANCE,
             acceptedNearby: acceptedNearby,
             acceptedMatchX: acceptedMatchX,
             acceptedMatchDistance: isFinite(acceptedMatchDistance) ? acceptedMatchDistance : null,
@@ -1315,7 +1235,6 @@ var SynpdfCorrectionTools = (function () {
         scheduleV2CandidateOverlayRender: scheduleV2CandidateOverlayRender,
         snapshotV2BaselineForPage: snapshotV2BaselineForPage,
         replaceSystemBaselinesForPage: replaceSystemBaselinesForPage,
-        snapshotCandidateBaselineForPage: snapshotCandidateBaselineForPage,
         snapshotFullScoreDebugForPage: snapshotFullScoreDebugForPage,
         clearFullScoreDebugState: clearFullScoreDebugState,
         updateAcceptedBarlinesForPage: updateAcceptedBarlinesForPage,
