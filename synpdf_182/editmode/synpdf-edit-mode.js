@@ -2370,19 +2370,49 @@ function countVsys$$module$synpdf(a, b, c, analysis) {
             for (d = midStart; d < midEnd; d++) {
                 if (hBuf[d] > maxH - 10) whiteMidCount += 1;
             }
-            var bestSpan = null;
-            var bestSpanLen = -1;
+            var spans = [];
             for (d = 0; d < imgW;) {
                 // Invalid pixels must advance too. Otherwise both comparisons
                 // with NaN fail and the scan repeats forever at the same column.
                 if (!Number.isFinite(hBuf[d]) || hBuf[d] > maxH - 15) d += 1;
                 else {
                     for (e = d; d < imgW && hBuf[d] <= maxH - 5;) d += 1;
-                    var spanLen = (d - 1) - e;
-                    if (spanLen > bestSpanLen) {
-                        bestSpanLen = spanLen;
-                        bestSpan = [e, d - 1];
+                    spans.push([e, d - 1]);
+                }
+            }
+            // A narrow vertical white dropout (e.g. a 1-2px scan streak) must
+            // not clip a staff when substantial ink resumes right after it.
+            var maxGap = Math.max(2, Math.round(imgW * 0.002));
+            var bestSpan = null;
+            var bestSpanLen = -1;
+            for (var sIdx = 0; sIdx < spans.length; sIdx++) {
+                var runStart = spans[sIdx][0];
+                var runEnd = spans[sIdx][1];
+                var runDark = runEnd - runStart + 1;
+                while (sIdx + 1 < spans.length) {
+                    var candIdx = sIdx + 1;
+                    var candGap = spans[candIdx][0] - runEnd - 1;
+                    if (candGap > maxGap) break;
+                    var candEnd = spans[candIdx][1];
+                    var candDark = candEnd - spans[candIdx][0] + 1;
+                    while (candDark < Math.max(2, candGap * 2) && candIdx + 1 < spans.length) {
+                        var extraGap = spans[candIdx + 1][0] - candEnd - 1;
+                        if (candGap + extraGap > maxGap) break;
+                        candGap += extraGap;
+                        candIdx += 1;
+                        candEnd = spans[candIdx][1];
+                        candDark += candEnd - spans[candIdx][0] + 1;
                     }
+                    var minSupport = Math.max(2, candGap * 2);
+                    if (runDark < minSupport || candDark < minSupport) break;
+                    runEnd = candEnd;
+                    runDark += candDark;
+                    sIdx = candIdx;
+                }
+                var spanLen = runEnd - runStart;
+                if (spanLen > bestSpanLen) {
+                    bestSpanLen = spanLen;
+                    bestSpan = [runStart, runEnd];
                 }
             }
             cachedEntry = { k: maxH, whiteMidCount: whiteMidCount, span: bestSpan };

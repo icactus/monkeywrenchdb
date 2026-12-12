@@ -91,3 +91,59 @@ test('a blank render can finish without dereferencing a missing system or measur
     assert.doesNotThrow(() => context.addDummySys$$module$synpdf());
     assert.deepEqual(toggles, [{ selector: '#render, #wait', visible: false }]);
 });
+
+function setupWide(width, staff, inkRanges, optimized = false) {
+    const height = staff.at(-1) + 10;
+    const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+    const rgbSums = new Float64Array(width * height).fill(765);
+    const paintRange = (x1, x2) => {
+        for (const y of staff) {
+            for (let x = x1; x <= x2; x++) {
+                pixels.set([0, 0, 0, 255], (y * width + x) * 4);
+                rgbSums[y * width + x] = 0;
+            }
+        }
+    };
+    for (const [x1, x2] of inkRanges) paintRange(x1, x2);
+    const context = vm.createContext({
+        opt$$module$synpdf: { eerst: 1, zwgrens: .7, drmpl2: 0, onestf: 1 },
+        witArr$$module$synpdf: [],
+        pixels, analysis: optimized ? { rgbSums } : undefined,
+        $: () => ({ prop: () => false })
+    });
+    vm.runInContext(boundaryScanner, context);
+    context.candidates = [staff];
+    return plain(vm.runInContext(`countVsys$$module$synpdf(candidates, ${width * 4}, pixels, analysis)`, context, { timeout: 200 }));
+}
+
+for (const optimized of [false, true]) {
+    test(`narrow vertical white scan dropouts do not clip staff endpoints (${optimized ? 'cached' : 'RGBA'} pixels)`, () => {
+        const staff = [10, 18, 26, 34, 42];
+        // Reproduces 224-2.pdf page 11: a 1px white strip at x=3478 on a 4000px scan.
+        const rightDrop = setupWide(4000, staff, [[263, 3477], [3479, 3735]], optimized);
+        assert.deepEqual(rightDrop[0].xs, { x1: 263, x2: 3735 });
+
+        // Chained narrow dropouts (1px white, 1px ink, 1px white) still bridge into the staff.
+        const chainedDrop = setupWide(4000, staff, [[263, 3477], [3479, 3479], [3481, 3735]], optimized);
+        assert.deepEqual(chainedDrop[0].xs, { x1: 263, x2: 3735 });
+
+        // Left-side and multi-pixel narrow creases bridge cleanly too.
+        const leftAndRightDrop = setupWide(4000, staff, [[263, 410], [413, 3475], [3480, 3735]], optimized);
+        assert.deepEqual(leftAndRightDrop[0].xs, { x1: 263, x2: 3735 });
+    });
+
+    test(`margin specks and wide real gaps are not bridged into the staff span (${optimized ? 'cached' : 'RGBA'} pixels)`, () => {
+        const staff = [10, 18, 26, 34, 42];
+        // Isolated 2px marks sitting 4px outside the left and right ends must stay excluded.
+        const withSpecks = setupWide(4000, staff, [[257, 258], [263, 3735], [3740, 3741]], optimized);
+        assert.deepEqual(withSpecks[0].xs, { x1: 263, x2: 3735 });
+
+        // A real side-by-side / coda separation (100px) must not merge two staves.
+        const withCodaGap = setupWide(4000, staff, [[263, 2500], [2600, 3735]], optimized);
+        assert.deepEqual(withCodaGap[0].xs, { x1: 263, x2: 2500 });
+
+        // An instrument label separated by 40px to the left of an indented staff stays excluded.
+        const withLabel = setupWide(4000, staff, [[220, 380], [420, 3735]], optimized);
+        assert.deepEqual(withLabel[0].xs, { x1: 420, x2: 3735 });
+    });
+}
