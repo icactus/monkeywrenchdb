@@ -1043,11 +1043,18 @@ $('#instruments-dropdown').change(function () {
     cancelPdfLoad$$module$synpdf();
     const activePieceId = window.MW.player.recordingData?.piece_id || window.MW.player.pieceId;
     if (activePieceId && typeof window.prefetchPdfForPart === 'function') {
+        const curMediaTime = (typeof elmed$$module$synpdf !== 'undefined' && elmed$$module$synpdf)
+            ? ((typeof elmed$$module$synpdf.getCurrentTime === 'function')
+                ? elmed$$module$synpdf.getCurrentTime()
+                : Number(elmed$$module$synpdf.currentTime || 0))
+            : 0;
+        const curScoreTime = curMediaTime - (typeof offset$$module$synpdf === 'number' ? offset$$module$synpdf : 0);
         window.prefetchPdfForPart(
             activePieceId,
             instrumentData.instrument_id,
             instrumentData.edition_label,
-            instrumentData.pdf_bytes
+            instrumentData.pdf_bytes,
+            curScoreTime > 5 ? { skipPage1Prewarm: true } : null
         );
     }
     msc_wz$$module$synpdf = null;

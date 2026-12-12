@@ -1873,7 +1873,13 @@ function readPdfdoc$$module$synpdf(loadParams, attempt) {
         // Snap immediately to any deferred seek / mid-piece part switch target
         // without waiting for the next media player tick.
         if (msc_wz$$module$synpdf && msc_wz$$module$synpdf.cursorTime > 0) {
-            msc_wz$$module$synpdf.time2x(msc_wz$$module$synpdf.cursorTime);
+            const prevScrollFlag = typeof scrollFlag !== 'undefined' ? scrollFlag : 0;
+            if (typeof scrollFlag !== 'undefined') scrollFlag = 1;
+            try {
+                msc_wz$$module$synpdf.time2x(msc_wz$$module$synpdf.cursorTime);
+            } finally {
+                if (typeof scrollFlag !== 'undefined') scrollFlag = prevScrollFlag;
+            }
         }
     }).catch(function (error) {
         if (!isCurrent()) return;
@@ -1901,72 +1907,152 @@ async function buildAllPageShells$$module$synpdf(pdfDocument = pdfDoc$$module$sy
     const yieldForPaint = () => new Promise(resolve => {
         requestAnimationFrame(() => setTimeout(resolve, 0));
     });
-    // When switching parts mid-piece, skip eagerly rasterizing page 1 if the
-    // active playback position is clearly beyond page 1's measures.
-    let deferInitialPageRender = false;
+    const jumpTarget = computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize);
+    const targetSpreadStart = jumpTarget
+        ? (isTwoUp ? jumpTarget.page - ((jumpTarget.page - 1) % 2) : jumpTarget.page)
+        : 1;
+    const deferredObservedCanvases = [];
+    if (scroller) scroller.__initialPdfJumpTarget = jumpTarget;
+    let jumpCompleted = !jumpTarget;
+
+    const flushDeferredObservers = () => {
+        if (scroller) scroller.__initialPdfJumpTarget = null;
+        if (typeof observer !== 'undefined' && observer) {
+            for (const c of deferredObservedCanvases) observer.observe(c);
+        }
+        deferredObservedCanvases.length = 0;
+    };
+
+    try {
+        for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += spreadSize) {
+            if (!isCurrent()) return;
+            // Fetch only the initial spread before first paint when starting at page 1.
+            // When jumping directly to a later target page, keep the bounded 4-page
+            // metadata window active from page 1 so we reach the target spread immediately.
+            prefetch(pageNumber, (!jumpTarget && pageNumber === 1) ? spreadSize : 4);
+            let rowMaxH = 0;
+            const spreadTopY = cumulativeHeight;
+            for (let side = 0; side < spreadSize && pageNumber + side <= pdfDocument.numPages; side++) {
+                const number = pageNumber + side;
+                const page = await getPdfPage$$module$synpdf(pdfDocument, number, cache);
+                if (!isCurrent()) return;
+                const viewport = page.getViewport({ scale: 1 });
+                const cssW = deMetriek$$module$synpdf[0];
+                const cssH = cssW * viewport.height / viewport.width;
+                views[number] = { w: viewport.width, h: viewport.height, rotation: page.rotate || 0 };
+                let canvas = document.createElement('canvas');
+                canvas.id = `canvas${number}`;
+                canvas.width = 1; canvas.height = 1;
+                canvas.style.width = cssW + 'px';
+                canvas.style.height = cssH + 'px';
+                canvas = compPage$$module$synpdf(canvas, number, cumulativeHeight);
+                if (!jumpCompleted) {
+                    deferredObservedCanvases.push(canvas);
+                }
+                // compPage observes every new shell when not deferring for a jump;
+                // raster work stays bounded by the render queue and canvas memory budget.
+                if (!jumpTarget && pageNumber === 1) {
+                    pageRenderPriorities.set(number, 0);
+                    renderPageIfNotRendered(number);
+                }
+                rowMaxH = Math.max(rowMaxH, cssH);
+            }
+            cumulativeHeight += isTwoUp ? rowMaxH + rowGap : rowMaxH;
+
+            if (jumpTarget && !jumpCompleted && pageNumber >= targetSpreadStart) {
+                jumpCompleted = true;
+                // Scroll straight to the target spread BEFORE connecting observers so
+                // page 1 is never observed, rasterized, or flashed to the user.
+                if (scroller && typeof scroller.scrollTop === 'number') {
+                    const cssScale = (typeof window !== 'undefined' && window.__cssScale) ? window.__cssScale : 1;
+                    const prevBehavior = scroller.style ? scroller.style['scroll-behavior'] : undefined;
+                    if (scroller.style) scroller.style['scroll-behavior'] = 'auto';
+                    scroller.scrollTop = Math.max(0, Math.round(spreadTopY * cssScale));
+                    if (scroller.style && prevBehavior !== undefined) scroller.style['scroll-behavior'] = prevBehavior;
+                }
+                for (let side = 0; side < spreadSize && pageNumber + side <= pdfDocument.numPages; side++) {
+                    const number = pageNumber + side;
+                    pageRenderPriorities.set(number, 0);
+                    renderPageIfNotRendered(number);
+                }
+                flushDeferredObservers();
+                if (pageNumber + spreadSize <= pdfDocument.numPages) {
+                    await yieldForPaint();
+                }
+            } else if (pageNumber + spreadSize <= pdfDocument.numPages) {
+                if (!jumpTarget && pageNumber === 1) await yieldForPaint();
+                else if ((pageNumber - 1) % (jumpCompleted ? 16 : 32) === 0 && pageNumber > 1) {
+                    await new Promise(resolve => setTimeout(resolve, 0));
+                }
+            }
+        }
+    } finally {
+        if (!jumpCompleted && isCurrent()) {
+            flushDeferredObservers();
+        } else if (scroller && scroller.__initialPdfJumpTarget === jumpTarget) {
+            scroller.__initialPdfJumpTarget = null;
+        }
+    }
+}
+
+function computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize) {
+    if (!pdfDocument || !(pdfDocument.numPages > spreadSize)) return null;
+    if (typeof deMetriek$$module$synpdf === 'undefined' || !Array.isArray(deMetriek$$module$synpdf)) return null;
+    if (typeof deTijden$$module$synpdf === 'undefined' || !Array.isArray(deTijden$$module$synpdf) || !deTijden$$module$synpdf.length) return null;
+
+    let targetScoreTime = 0;
+    const offset = (typeof offset$$module$synpdf === 'number' && Number.isFinite(offset$$module$synpdf))
+        ? offset$$module$synpdf
+        : 0;
     if (typeof newInstrumentTime2xFlag !== 'undefined' && newInstrumentTime2xFlag === 1 &&
-        pdfDocument.numPages > spreadSize && Array.isArray(deMetriek$$module$synpdf) &&
-        typeof deTijden$$module$synpdf !== 'undefined' && Array.isArray(deTijden$$module$synpdf) &&
-        deTijden$$module$synpdf.length > 0 && typeof elmed$$module$synpdf !== 'undefined' && elmed$$module$synpdf) {
+        typeof elmed$$module$synpdf !== 'undefined' && elmed$$module$synpdf) {
         const rawTime = (typeof elmed$$module$synpdf.getCurrentTime === 'function')
             ? elmed$$module$synpdf.getCurrentTime()
             : Number(elmed$$module$synpdf.currentTime || 0);
-        const targetScoreTime = rawTime - (typeof offset$$module$synpdf === 'number' ? offset$$module$synpdf : 0);
-        if (targetScoreTime > 0) {
-            let initialMeasures = 0;
-            for (let p = 1; p <= spreadSize && p < deMetriek$$module$synpdf.length; p++) {
-                const bxs = deMetriek$$module$synpdf[p]?.bxs;
-                if (Array.isArray(bxs)) {
-                    for (const sys of bxs) {
-                        if (Array.isArray(sys) && sys.length > 1) {
-                            for (let bi = 0; bi < sys.length - 1; bi++) {
-                                if (sys[bi] >= 0) initialMeasures++;
-                            }
-                        }
-                    }
-                }
-            }
-            const firstAfterSpread = deTijden$$module$synpdf.find(entry => entry && entry.mix >= initialMeasures);
-            if (initialMeasures > 0 && firstAfterSpread && targetScoreTime >= firstAfterSpread.t) {
-                deferInitialPageRender = true;
-            }
-        }
+        targetScoreTime = rawTime - offset;
+    } else if (typeof window !== 'undefined' && Number(window.urlStartTimeOverride) > 0) {
+        targetScoreTime = Number(window.urlStartTimeOverride) - offset;
     }
+    if (!(targetScoreTime > 0)) return null;
 
-    for (let pageNumber = 1; pageNumber <= pdfDocument.numPages; pageNumber += spreadSize) {
-        if (!isCurrent()) return;
-        // Fetch only the initial spread before first paint. Later, overlap a
-        // bounded window of metadata requests while assembling shells in order.
-        prefetch(pageNumber, pageNumber === 1 ? spreadSize : 4);
-        let rowMaxH = 0;
-        for (let side = 0; side < spreadSize && pageNumber + side <= pdfDocument.numPages; side++) {
-            const number = pageNumber + side;
-            const page = await getPdfPage$$module$synpdf(pdfDocument, number, cache);
-            if (!isCurrent()) return;
-            const viewport = page.getViewport({ scale: 1 });
-            const cssW = deMetriek$$module$synpdf[0];
-            const cssH = cssW * viewport.height / viewport.width;
-            views[number] = { w: viewport.width, h: viewport.height, rotation: page.rotate || 0 };
-            let canvas = document.createElement('canvas');
-            canvas.id = `canvas${number}`;
-            canvas.width = 1; canvas.height = 1;
-            canvas.style.width = cssW + 'px';
-            canvas.style.height = cssH + 'px';
-            canvas = compPage$$module$synpdf(canvas, number, cumulativeHeight);
-            // compPage observes every new shell; raster work stays bounded by
-            // the render queue and canvas memory budget.
-            if (pageNumber === 1 && !deferInitialPageRender) {
-                pageRenderPriorities.set(number, 0);
-                renderPageIfNotRendered(number);
-            }
-            rowMaxH = Math.max(rowMaxH, cssH);
-        }
-        cumulativeHeight += isTwoUp ? rowMaxH + rowGap : rowMaxH;
-        if (pageNumber + spreadSize <= pdfDocument.numPages) {
-            if (pageNumber === 1) await yieldForPaint();
-            else if ((pageNumber - 1) % 16 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    // Binary search deTijden (same lookup as Wijzer.time2x) to find target measure index.
+    let low = 0;
+    let high = deTijden$$module$synpdf.length - 1;
+    let idx = 0;
+    while (low <= high) {
+        const mid = (low + high) >> 1;
+        if (deTijden$$module$synpdf[mid].t <= targetScoreTime) {
+            idx = mid;
+            low = mid + 1;
+        } else {
+            high = mid - 1;
         }
     }
+    const entry = deTijden$$module$synpdf[idx];
+    if (!entry || typeof entry.mix !== 'number') return null;
+
+    // Map physical measures to page numbers using the same rule as knip (skip negative split continuations).
+    let pageForMeasure = [];
+    const maxPages = Math.min(pdfDocument.numPages, deMetriek$$module$synpdf.length - 1);
+    for (let p = 1; p <= maxPages; p++) {
+        const bxs = deMetriek$$module$synpdf[p]?.bxs;
+        if (!Array.isArray(bxs)) continue;
+        for (const sys of bxs) {
+            if (!Array.isArray(sys) || sys.length < 2) continue;
+            for (let bi = 0; bi < sys.length - 1; bi++) {
+                if (sys[bi] < 0 && pageForMeasure.length > 0) continue;
+                pageForMeasure.push(p);
+            }
+        }
+    }
+    if (!pageForMeasure.length) return null;
+    if (typeof SynpdfPartJumps !== 'undefined' && deMetriek$$module$synpdf[1]?.partJumps) {
+        pageForMeasure = SynpdfPartJumps.expandBoxes(deMetriek$$module$synpdf, pageForMeasure);
+    }
+    const clampedMix = Math.max(0, Math.min(entry.mix, pageForMeasure.length - 1));
+    const targetPage = pageForMeasure[clampedMix];
+    if (!Number.isInteger(targetPage) || targetPage <= spreadSize) return null;
+    return { page: targetPage, scoreTime: targetScoreTime };
 }
 
 function pdfCacheBustUrl$$module$synpdf(url) {
@@ -2198,7 +2284,7 @@ function prewarmPrefetchedDocument$$module$synpdf(state, prefetched) {
         if (!task) return;
         state.loadingTask = task;
         task.promise.then(doc => {
-            if (state.aborted || !doc || typeof doc.getPage !== 'function') return;
+            if (state.aborted || state.skipPage1Prewarm || !doc || typeof doc.getPage !== 'function') return;
             // Pre-decode Page 1 (and its image stream) in the warm worker while the
             // user is still selecting a recording or awaiting piece metadata.
             doc.getPage(1).then(page => {
@@ -2237,7 +2323,7 @@ function startTailRangeFetch$$module$synpdf(url, tail, expectedTotal, entry, con
     return promise;
 }
 
-function prefetchPdfUrl$$module$synpdf(url, knownLength = 0) {
+function prefetchPdfUrl$$module$synpdf(url, knownLength = 0, options = null) {
     if (!canUseFastRangeTransport$$module$synpdf(url, null)) return null;
     if (typeof initializePDFjs === 'function') {
         initializePDFjs().catch(() => {});
@@ -2254,6 +2340,7 @@ function prefetchPdfUrl$$module$synpdf(url, knownLength = 0) {
         url,
         aborted: false,
         adopted: false,
+        skipPage1Prewarm: !!(options && options.skipPage1Prewarm),
         loadingTask: null,
         onRangeError: null,
         headController,
@@ -2397,13 +2484,13 @@ function prefetchPdfUrl$$module$synpdf(url, knownLength = 0) {
     return state;
 }
 
-function prefetchPdfForPart$$module$synpdf(pieceId, instrumentId, editionLabel, knownLength) {
+function prefetchPdfForPart$$module$synpdf(pieceId, instrumentId, editionLabel, knownLength, options = null) {
     if (!pieceId || !instrumentId || typeof buildPdfFilename !== 'function') return null;
     const baseDir = (typeof getPdfBaseDir === 'function') ? getPdfBaseDir() : '/pdfs/';
     const url = `${baseDir}${buildPdfFilename(pieceId, instrumentId, editionLabel)}`;
     // knownLength in library metadata tracks /pdfs/, not /hd-pdfs/.
     const expectedBytes = (baseDir === '/pdfs/') ? knownLength : 0;
-    return prefetchPdfUrl$$module$synpdf(url, expectedBytes);
+    return prefetchPdfUrl$$module$synpdf(url, expectedBytes, options);
 }
 if (typeof window !== 'undefined') {
     window.prefetchPdfUrl = prefetchPdfUrl$$module$synpdf;
@@ -3226,16 +3313,25 @@ function compPage$$module$synpdf(canvas, pageNum, cumulativeHeight) {
         canvas.style.height = (baseH * window.__cssScale) + 'px';
     }
 
-    // Start observing the canvas for visibility
-    if (observer) {
+    const deferJump = (typeof deNot$$module$synpdf !== 'undefined' && deNot$$module$synpdf && deNot$$module$synpdf.__initialPdfJumpTarget) || null;
+    // Start observing the canvas for visibility (deferred when jumping directly to a later page)
+    if (observer && !deferJump) {
         observer.observe(canvas);
     }
     if (pageNum === 1 && newInstrumentTime2xFlag === 1) {
-        const scoreTime = (elmed$$module$synpdf?.getCurrentTime?.() ?? elmed$$module$synpdf?.currentTime ?? 0) - offset$$module$synpdf;
-        msc_wz$$module$synpdf.time2x(scoreTime);
+        const scoreTime = deferJump
+            ? deferJump.scoreTime
+            : ((elmed$$module$synpdf?.getCurrentTime?.() ?? elmed$$module$synpdf?.currentTime ?? 0) - offset$$module$synpdf);
+        if (deferJump) {
+            msc_wz$$module$synpdf.cursorTime = scoreTime;
+        } else {
+            msc_wz$$module$synpdf.time2x(scoreTime);
+        }
         newInstrumentTime2xFlag = 0;
+    } else if (pageNum === 1 && deferJump && msc_wz$$module$synpdf) {
+        msc_wz$$module$synpdf.cursorTime = deferJump.scoreTime;
     }
-    if (window.twoUpMode && !window.__didInitialTwoUpFit && pageNum === 2) {
+    if (window.twoUpMode && !window.__didInitialTwoUpFit && !deferJump && pageNum === 2) {
         requestAnimationFrame(() => {
             // 2-up fit for the current viewport (height + spread width)
             const prev = window.__TwoUpAllowScaleOnce;
@@ -3256,7 +3352,9 @@ function compPage$$module$synpdf(canvas, pageNum, cumulativeHeight) {
         });
     }
     $(canvas).on("mousedown touchstart", kliklang$$module$synpdf);
-    deMaten$$module$synpdf.length >= demix$$module$synpdf && msc_wz$$module$synpdf.cursorTime && msc_wz$$module$synpdf.time2x(msc_wz$$module$synpdf.cursorTime);
+    if (!deferJump && deMaten$$module$synpdf.length >= demix$$module$synpdf && msc_wz$$module$synpdf.cursorTime) {
+        msc_wz$$module$synpdf.time2x(msc_wz$$module$synpdf.cursorTime);
+    }
     return canvas;
 }
 

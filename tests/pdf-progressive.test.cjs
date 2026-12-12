@@ -124,3 +124,63 @@ test('a seek during incremental layout preserves its time without using incomple
     cursor.time2x(120);
     assert.equal(cursor.cursorTime, 120);
 });
+
+test('mid-piece part switch calculates target page, jumps scrollTop directly, and renders target page without flashing page 1', async () => {
+    const requests = [], pending = new Map(), rendered = [], observedAtScrollTop = [], frames = [], timers = [];
+    const scroller = {
+        scrollTop: 0,
+        style: {},
+        classList: { contains: () => false }
+    };
+    const pdf = {
+        numPages: 10,
+        getPage(number) {
+            requests.push(number);
+            return new Promise((resolve, reject) => { pending.set(number, { resolve, reject }); });
+        }
+    };
+    // 10 pages, 4 measures per page (40 measures total, 2s per measure = 80s).
+    const deMetriek = [900];
+    for (let p = 1; p <= 10; p++) {
+        deMetriek[p] = { bxs: [[10, 100, 200, 300, 400]] };
+    }
+    const deTijden = Array.from({ length: 40 }, (_, i) => ({ t: i * 2, mix: i }));
+    const context = vm.createContext({
+        console, Promise,
+        pdfDoc$$module$synpdf: pdf,
+        pageCache: {}, pageView: {}, pageRenderPriorities: new Map(),
+        deNot$$module$synpdf: scroller,
+        deMetriek$$module$synpdf: deMetriek,
+        deTijden$$module$synpdf: deTijden,
+        offset$$module$synpdf: 0,
+        newInstrumentTime2xFlag: 1,
+        elmed$$module$synpdf: { getCurrentTime: () => 74 }, // measure 37 -> page 10!
+        observer: { observe: c => observedAtScrollTop.push({ id: c.id, scrollTop: scroller.scrollTop }) },
+        document: { createElement: () => ({ style: {}, classList: { remove() {} } }) },
+        getComputedStyle: () => ({ rowGap: '20px' }),
+        requestAnimationFrame: cb => frames.push(cb),
+        setTimeout: cb => timers.push(cb),
+        compPage$$module$synpdf: (canvas) => canvas,
+        renderPageIfNotRendered: number => rendered.push(number)
+    });
+    vm.runInContext(helper + '\n' + builder, context);
+
+    const done = context.buildAllPageShells$$module$synpdf(pdf, () => true);
+    for (let i = 0; i < 40; i++) {
+        frames.splice(0).forEach(fn => fn());
+        timers.splice(0).forEach(fn => fn());
+        [...pending.entries()].forEach(([num, task]) => {
+            pending.delete(num);
+            task.resolve({ rotate: 0, getViewport: () => ({ width: 600, height: 800 }) });
+        });
+        await flush();
+    }
+    await done;
+
+    // Page 10 (NOT Page 1!) was the first and only eagerly rendered page.
+    assert.deepEqual(rendered, [10], 'renders page 10 directly without rendering page 1');
+    // scroller.scrollTop jumped to page 10 (9 * 1200 = 10800) BEFORE any canvas was observed.
+    assert.equal(scroller.scrollTop, 10800);
+    assert.equal(observedAtScrollTop.length, 10);
+    assert.ok(observedAtScrollTop.every(o => o.scrollTop === 10800), 'observers only connect after scrollTop jumps to target page');
+});
