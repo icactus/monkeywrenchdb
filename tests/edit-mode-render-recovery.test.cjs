@@ -54,7 +54,7 @@ function renderHarness(failure) {
     const c = vm.createContext({
         opt$$module$synpdf: { advncd: 1, pagenum: 41 },
         foregroundRenderToken$$module$synpdf: 1,
-        rendering$$module$synpdf: 1, doresize$$module$synpdf: 0,
+        rendering$$module$synpdf: 1, doresize$$module$synpdf: 0, pageNumChanged$$module$synpdf: 0,
         deMetriek$$module$synpdf: [1000],
         pdfDoc$$module$synpdf: { numPages: 99, getPage: async () => {
             if (failure === 'load') throw new Error('load failed');
@@ -105,6 +105,41 @@ test('an O requested during rendering survives controller initialization and run
     assert.equal(events.filter(event => event[0] === 'resize').length, 1);
     assert.equal(c.doresize$$module$synpdf, 0);
     assert.equal(c.rendering$$module$synpdf, 1, 'the replacement render retains its own lock');
+});
+
+test('overlapping review redraws preserve the displayed page through the queued render', async () => {
+    const { c, page, events } = renderHarness();
+    const pending = deferred();
+    page.render = () => ({ promise: pending.promise });
+    const reviewed = { cxs: [{ cs: [100, 140] }], bxs: [[50, 250, 430, 950]], reviewSignals: [{}] };
+    const chain = {};
+    for (const name of ['append', 'on', 'html', 'css', 'toggle', 'val', 'text']) chain[name] = () => chain;
+    let rescans = 0;
+    Object.assign(c, {
+        $: () => chain, elmed$$module$synpdf: {}, schakelParms$$module$synpdf() {},
+        deMetriek$$module$synpdf: [1000, reviewed], pageStfIx$$module$synpdf: [], Cs$$module$synpdf: [],
+        deMaten$$module$synpdf: [], demix$$module$synpdf: 0, msc_wz$$module$synpdf: null,
+        scanPageMetrics$$module$synpdf() { rescans++; return { cxs: reviewed.cxs, bxs: [[50, 950]] }; },
+        knip$$module$synpdf: canvas => canvas, startIntf$$module$synpdf() { c.msc_wz$$module$synpdf = {}; c.doresize$$module$synpdf = 0; },
+        applyPdfViewZoom$$module$synpdf() {}, kliklang$$module$synpdf() {}, maatStrepen$$module$synpdf() {},
+        drawStaffLines$$module$synpdf() {}, disableScrollingCheck: 0
+    });
+    for (const name of ['compPage$$module$synpdf', 'resizePdfSyn$$module$synpdf', 'setPagenum$$module$synpdf']) {
+        vm.runInContext(definition(name), c);
+    }
+    c.opt$$module$synpdf.pagenum = 1;
+    c.pageNumChanged$$module$synpdf = 1;
+    const first = c.goPage$$module$synpdf(1, 0);
+    await Promise.resolve();
+    c.setPagenum$$module$synpdf(1);
+    pending.resolve();
+    await first;
+    assert.equal(events.filter(event => event[0] === 'resize').length, 1);
+    await c.goPage$$module$synpdf(1, 0);
+    assert.equal(events.filter(event => event[0] === 'finish').length, 2);
+    assert.equal(rescans, 0);
+    assert.equal(c.deMetriek$$module$synpdf[1], reviewed);
+    assert.equal(c.pageNumChanged$$module$synpdf, 0);
 });
 
 test('D during a pending render advances to the selected page instead of composing the previous page', async () => {

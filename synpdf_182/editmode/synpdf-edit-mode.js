@@ -1201,7 +1201,11 @@ async function goPage$$module$synpdf(pageNumber, pageOffset, renderToken) {
             return;
         }
         var queuedResize = doresize$$module$synpdf;
+        // A second review edit can request a redraw while PDF.js is rendering.
+        // compPage consumes the reuse flag, but the queued redraw needs it too.
+        var queuedReuse = queuedResize && pageNumChanged$$module$synpdf;
         canvas = compPage$$module$synpdf(canvas, pageNumber, pageOffset);
+        if (queuedReuse) pageNumChanged$$module$synpdf = 1;
         attachedCanvas = true;
         // startIntf clears this flag; retain an O/resize requested during rendering.
         doresize$$module$synpdf = doresize$$module$synpdf || queuedResize;
