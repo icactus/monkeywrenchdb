@@ -254,6 +254,25 @@ test('404 PDF error reports missing score immediately without retrying', async (
     assert.match(h.errors[0].text, /not found/i);
 });
 
+test('scrolling through a large score caps per-document JS chunk cache at 1 MiB instead of duplicating the whole file', async () => {
+    const fileSize = 6 * 1024 * 1024;
+    const fileBytes = makeFakeBytes(fileSize, 11);
+    const h = setupHarness({ '/pdfs/big-score.pdf': fileBytes });
+
+    h.context.prefetchPdfUrl$$module$synpdf('/pdfs/big-score.pdf', fileSize);
+    await h.context.readPdf$$module$synpdf('/pdfs/big-score.pdf', 'url');
+    await flush();
+
+    const transport = h.getDocumentCalls[0].opts.range;
+    // Simulate scrolling through 12 middle chunks (3 MiB of body pages)
+    for (let chunkIdx = 2; chunkIdx < 14; chunkIdx++) {
+        transport.requestDataRange(chunkIdx * 262144, (chunkIdx + 1) * 262144);
+    }
+    await flush();
+    const cachedBytes = vm.runInContext('pdfRangeCacheBytes$$module$synpdf', h.context);
+    assert.ok(cachedBytes <= 1024 * 1024, `expected <= 1 MiB cached per doc, got ${cachedBytes}`);
+});
+
 test('prefetch pre-opens PDFDocumentProxy and readPdf adopts it; abandoned prefetches destroy cleanly', async () => {
     const bytesA = makeFakeBytes(300 * 1024, 3);
     const bytesB = makeFakeBytes(300 * 1024, 7);

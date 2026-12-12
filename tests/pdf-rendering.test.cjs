@@ -166,3 +166,82 @@ test('late completion cannot mark a replacement canvas as rendered', async () =>
     assert.equal(replacement.width, 1);
     assert.equal(h.run("renderedCanvasesQueue.has('canvas1')"), false);
 });
+
+test('fast scroll cancels off-screen in-flight renders, releases canvas pixels, and calls page.cleanup()', async () => {
+    const cleaned = [];
+    const h = setup();
+    const origGetPage = h.context.pdfDoc$$module$synpdf.getPage;
+    h.context.pdfDoc$$module$synpdf.getPage = async p => {
+        const page = await origGetPage(p);
+        page.cleanup = () => { cleaned.push(p); };
+        return page;
+    };
+    h.intersect([1, 2], [], 0);
+    await flush();
+    assert.equal(h.pending.length, 2, 'pages 1 and 2 are actively rendering');
+    assert.ok(h.canvases.get('canvas1').width > 1);
+
+    // Rapidly jump to page 30 while pages 1 & 2 are still mid-render.
+    h.intersect([30], [1, 2], 39000);
+    await flush();
+    // Both off-screen renders were immediately cancelled and their canvases cleared to 1x1!
+    assert.equal(h.canvases.get('canvas1').width, 1, 'cancelled canvas1 releases GPU buffer');
+    assert.equal(h.canvases.get('canvas2').width, 1, 'cancelled canvas2 releases GPU buffer');
+    assert.ok(cleaned.includes(1) && cleaned.includes(2), 'page.cleanup() freed cancelled pages');
+
+    await h.drain();
+    assert.ok(h.canvases.get('canvas30').classList.contains('rendered'));
+    assert.ok(cleaned.includes(30), 'page.cleanup() ran after rendering page 30');
+});
+
+test('mobile viewport uses single-page concurrency, 4-page canvas cap, and 1-page-ahead prefetch', async () => {
+    const canvases = new Map();
+    const started = [];
+    const pending = [];
+    const scroller = { scrollTop: 0 };
+    for (let p = 1; p <= 20; p++) {
+        const classes = new Set();
+        canvases.set(`canvas${p}`, {
+            id: `canvas${p}`, width: 1, height: 1,
+            style: { width: '390px', height: '507px' },
+            classList: { contains: c => classes.has(c), add: c => classes.add(c), remove: c => classes.delete(c) },
+            getContext: () => ({})
+        });
+    }
+    const context = vm.createContext({
+        console, queueMicrotask,
+        window: { twoUpMode: false, innerWidth: 390, innerHeight: 844, devicePixelRatio: 3 },
+        document: { getElementById: id => id === 'notation-scroll' ? scroller : canvases.get(id) },
+        IntersectionObserver: class { observe() {} disconnect() {} },
+        $: () => ({ show() {} }),
+        deMetriek$$module$synpdf: [390], canShowDemaat: false,
+        pdfDoc$$module$synpdf: {
+            numPages: 20,
+            getPage: async p => ({
+                _pageInfo: { view: [0, 0, 1000, 1300] }, rotate: 0,
+                cleanup() {},
+                getViewport: ({ scale }) => ({ width: 1000 * scale, height: 1300 * scale }),
+                render: () => {
+                    started.push(p);
+                    let resolve, reject;
+                    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+                    pending.push({ page: p, resolve, reject });
+                    return { promise, cancel: () => reject({ name: 'RenderingCancelledException' }) };
+                }
+            })
+        }
+    });
+    vm.runInContext(renderer, context);
+    assert.equal(vm.runInContext('phoneCheck', context), true);
+    assert.equal(vm.runInContext('MAX_RENDERED_PAGES', context), 4);
+    assert.equal(vm.runInContext('renderingQueue.concurrency', context), 1);
+
+    context.handleIntersect([{ target: canvases.get('canvas10'), isIntersecting: true }]);
+    await flush();
+    assert.deepEqual(started, [10], 'mobile renders only 1 page concurrently');
+    for (let i = 0; i < 10; i++) {
+        pending.splice(0).forEach(j => j.resolve());
+        await flush();
+    }
+    assert.deepEqual(started, [10, 11, 9], 'mobile prefetches only 1 ahead and 1 behind (skipping +2)');
+});

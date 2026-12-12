@@ -1855,6 +1855,14 @@ function readPdfdoc$$module$synpdf(loadParams, attempt) {
     activeRenderTasks = {};
     renderingStatus = {};
     renderedCanvasesQueue.clear();
+    // Release any decoded page bitmaps before discarding the old page cache.
+    if (typeof pageCache !== 'undefined' && pageCache) {
+        Object.values(pageCache).forEach(entry => {
+            if (entry && typeof entry.cleanup === 'function') {
+                try { entry.cleanup(); } catch (e) {}
+            }
+        });
+    }
     pageCache = {}; pageView = {};
     if (observer) observer.disconnect();
     initIntersectionObserver();
@@ -2073,11 +2081,19 @@ function pdfCacheBustUrl$$module$synpdf(url) {
 
 const PDF_RANGE_CHUNK_SIZE$$module$synpdf = 262144; // 256 KiB aligned chunks
 const PDF_SMALL_FULL_FETCH_BYTES$$module$synpdf = 524288; // <= 512 KiB fetched in 1 RTT
+const PDF_CACHE_MAX_PER_DOC_BYTES$$module$synpdf = 1024 * 1024; // Keep head+tail per PDF; avoid duplicating scrolled body pages
 const PDF_CACHE_MAX_DOCS$$module$synpdf = 6;
 const PDF_CACHE_MAX_BYTES$$module$synpdf = 16 * 1024 * 1024;
 const pdfRangeCache$$module$synpdf = new Map();
 let pdfRangeCacheBytes$$module$synpdf = 0;
 let activePdfPrefetch$$module$synpdf = null;
+
+function isCompactPdfMemoryDevice$$module$synpdf() {
+    if (typeof window === 'undefined' || typeof window.innerWidth !== 'number' || typeof window.innerHeight !== 'number') {
+        return false;
+    }
+    return Math.min(window.innerWidth, window.innerHeight) <= 768;
+}
 
 function isCacheablePdfUrl$$module$synpdf(url) {
     return typeof url === 'string' && url.length > 0 &&
@@ -2123,9 +2139,12 @@ function createPdfHttpError$$module$synpdf(status, message) {
 }
 
 function evictPdfRangeCache$$module$synpdf(keepUrl) {
+    const compact = isCompactPdfMemoryDevice$$module$synpdf();
+    const maxDocs = compact ? 2 : PDF_CACHE_MAX_DOCS$$module$synpdf;
+    const maxBytes = compact ? (2 * 1024 * 1024) : PDF_CACHE_MAX_BYTES$$module$synpdf;
     for (const [url, entry] of pdfRangeCache$$module$synpdf) {
-        if (pdfRangeCache$$module$synpdf.size <= PDF_CACHE_MAX_DOCS$$module$synpdf &&
-            pdfRangeCacheBytes$$module$synpdf <= PDF_CACHE_MAX_BYTES$$module$synpdf) {
+        if (pdfRangeCache$$module$synpdf.size <= maxDocs &&
+            pdfRangeCacheBytes$$module$synpdf <= maxBytes) {
             break;
         }
         if (url === keepUrl) continue;
@@ -2175,8 +2194,13 @@ function storePdfCacheChunks$$module$synpdf(entry, begin, bytes) {
         const chunkBegin = begin + offset;
         const expectedLen = Math.min(chunk, entry.length - chunkBegin);
         if (bytes.byteLength - offset < expectedLen) break;
-        const slice = bytes.subarray(offset, offset + expectedLen).slice();
         const prev = entry.chunks.get(chunkBegin);
+        // Never grow the JS chunk cache past 1 MiB per document: head + tail stay
+        // cached for instant part switches while middle pages rely on PDF.js + HTTP cache.
+        if (!prev && entry.totalBytes + expectedLen > PDF_CACHE_MAX_PER_DOC_BYTES$$module$synpdf) {
+            break;
+        }
+        const slice = bytes.subarray(offset, offset + expectedLen).slice();
         if (!entry.volatile && prev) {
             pdfRangeCacheBytes$$module$synpdf = Math.max(0, pdfRangeCacheBytes$$module$synpdf - prev.byteLength);
             entry.totalBytes = Math.max(0, entry.totalBytes - prev.byteLength);
@@ -2988,14 +3012,17 @@ let renderedPages = 1;
 // Initialize an array to store rendering tasks
 var renderingTasks = [];
 
-let phoneCheck = false;
 function isPhone() {
+    if (typeof window === 'undefined' || typeof window.innerWidth !== 'number' || typeof window.innerHeight !== 'number') {
+        return false;
+    }
     const width = window.innerWidth;
     const height = window.innerHeight;
 
     // Consider it a phone if either dimension is small
     return Math.min(width, height) <= 768; // Typical phone breakpoint
 }
+let phoneCheck = isPhone();
 
 // IntersectionObserver related variables and functions
 let observer;
@@ -3017,15 +3044,17 @@ function getPdfPage$$module$synpdf(pdf, pageNumber, cache = pageCache) {
     return pending;
 }
 let renderedCanvasesQueue = new Set(); // Track rendered canvases
-let MAX_RENDERED_PAGES = phoneCheck ? 6 : 12; // baseline
+let MAX_RENDERED_PAGES = phoneCheck ? 4 : 12; // baseline
 
 function updateMaxRenderedPages() {
-    MAX_RENDERED_PAGES = window.twoUpMode
-        ? (phoneCheck ? 8 : 16)
-        : (phoneCheck ? 6 : 12);
+    MAX_RENDERED_PAGES = phoneCheck
+        ? 4
+        : (window.twoUpMode ? 16 : 12);
+    if (renderingQueue) {
+        renderingQueue.concurrency = phoneCheck ? 1 : 2;
+    }
 }
 
-updateMaxRenderedPages(); // safe now that window.twoUpMode is set
 let visiblePages = new Set();
 let pageRenderPriorities = new Map();
 let previousRenderScrollTop = 0;
@@ -3074,8 +3103,9 @@ class RenderingQueue {
     }
 }
 
-// Initialize the rendering queue with desired concurrency
-const renderingQueue = new RenderingQueue(2); // Example: 2 concurrent tasks
+// Initialize the rendering queue with desired concurrency (1 on phones to cut peak bitmap RAM in half)
+var renderingQueue = new RenderingQueue(phoneCheck ? 1 : 2);
+updateMaxRenderedPages();
 
 // Initialize IntersectionObserver
 function initIntersectionObserver() {
@@ -3114,7 +3144,7 @@ function handleIntersect(entries) {
     });
 
     pageRenderPriorities.clear();
-    const max = pdfDoc$$module$synpdf.numPages || 0;
+    const max = pdfDoc$$module$synpdf?.numPages || 0;
     const spreadSize = window.twoUpMode ? 2 : 1;
     const prioritize = (page, priority) => {
         if (page < 1 || page > max) return;
@@ -3126,8 +3156,20 @@ function handleIntersect(entries) {
         for (let side = 0; side < spreadSize; side++) {
             prioritize(spreadStart + side, 1); // include the other half of a spread
             prioritize(spreadStart + side + renderScrollDirection * spreadSize, 2);
-            prioritize(spreadStart + side + renderScrollDirection * spreadSize * 2, 3);
-            prioritize(spreadStart + side - renderScrollDirection * spreadSize, 4);
+            if (!phoneCheck) {
+                prioritize(spreadStart + side + renderScrollDirection * spreadSize * 2, 3);
+            }
+            prioritize(spreadStart + side - renderScrollDirection * spreadSize, phoneCheck ? 3 : 4);
+        }
+    });
+    // Abort in-flight renders for pages left behind by a fast scroll/jump so they
+    // release worker decode memory immediately instead of piling up behind the fling.
+    Object.keys(activeRenderTasks).forEach(pageKey => {
+        const pageNum = Number(pageKey);
+        if (!Number.isFinite(pageRenderPriorities.get(pageNum))) {
+            const task = activeRenderTasks[pageKey];
+            delete activeRenderTasks[pageKey];
+            try { task.cancel(); } catch (e) {}
         }
     });
     // Reprioritize existing jobs and remove pages left behind by a jump.
@@ -3165,15 +3207,24 @@ function renderPageIfNotRendered(pageIndex) {
         renderingStatus[pageIndex] = 'rendering';
         const pagePromise = getPdfPage$$module$synpdf(pdf, pageIndex, cache);
         let renderTask;
+        let loadedPage = null;
 
         return pagePromise.then(function (page) {
+            loadedPage = page;
             // A scroll or score switch may have happened while getPage awaited data.
             if (!Number.isFinite(priority())) return false;
             const devicePixelRatio = window.devicePixelRatio || 1;
             const pageGeometry = pageView[pageIndex] || { w: page._pageInfo.view[2], h: page._pageInfo.view[3], rotation: page.rotate || 0 };
             const baseScale = deMetriek$$module$synpdf[0] / pageGeometry.w; // logical page width / natural width
-            const enhancedScale = baseScale * Math.min(devicePixelRatio, (phoneCheck ? 1.5 : 3));
-            const viewport = page.getViewport({ scale: enhancedScale, rotation: pageGeometry.rotation || 0 });
+            let enhancedScale = baseScale * Math.min(devicePixelRatio, (phoneCheck ? 1.5 : 3));
+            let viewport = page.getViewport({ scale: enhancedScale, rotation: pageGeometry.rotation || 0 });
+            // Cap mobile canvas backing-store area (~2.4 MP = ~9.6 MB RGBA) so tall or
+            // zoomed full-score pages cannot trip iOS/Android GPU memory limits.
+            if (phoneCheck && viewport.width * viewport.height > 2400000) {
+                const clampFactor = Math.sqrt(2400000 / (viewport.width * viewport.height));
+                enhancedScale *= clampFactor;
+                viewport = page.getViewport({ scale: enhancedScale, rotation: pageGeometry.rotation || 0 });
+            }
 
             const context = canvas.getContext('2d');
             canvas.width = Math.floor(viewport.width);
@@ -3194,13 +3245,14 @@ function renderPageIfNotRendered(pageIndex) {
             return renderTask.promise.then(() => true);
         }).then(rendered => {
             if (!isCurrent()) { clearCanvas(canvas); return; }
-            if (!rendered) { discard(); return; }
+            if (!rendered) { clearCanvas(canvas); discard(); return; }
             canvas.classList.add('rendered');
             renderingStatus[pageIndex] = 'rendered';
             manageRenderedCanvases(canvasId);
         }).catch(err => {
+            if (!canvas.classList.contains('rendered')) clearCanvas(canvas);
             discard();
-            if (err.name === 'RenderingCancelledException') {
+            if (err && err.name === 'RenderingCancelledException') {
                 // Ignore cancellation errors
                 return;
             }
@@ -3208,6 +3260,11 @@ function renderPageIfNotRendered(pageIndex) {
         }).finally(() => {
             if (renderTask && activeRenderTasks[pageIndex] === renderTask) {
                 delete activeRenderTasks[pageIndex];
+            }
+            // Release PDF.js decoded 4000px image bitmaps & operator lists once pixels
+            // are painted (or aborted) so fast scrolling never accumulates worker RAM.
+            if (loadedPage && typeof loadedPage.cleanup === 'function') {
+                try { loadedPage.cleanup(); } catch (e) {}
             }
         });
     }, priority, discard);
