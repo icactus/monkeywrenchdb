@@ -55,8 +55,10 @@ def render(host="monkeywrenchdb.org", overrides=None, query=None, https=True):
     }
     encoded = json.dumps(values, ensure_ascii=True)
     code = "$values = json_decode(" + json.dumps(encoded) + ", true); extract($values); include 'index.php';"
+    code = "register_shutdown_function(function() { fwrite(STDERR, 'status=' . (http_response_code() ?: 200)); }); " + code
     result = subprocess.run(["php", "-r", code], cwd=ROOT, capture_output=True, text=True, check=True, timeout=15)
     parser = MetadataParser()
+    parser.status = int(result.stderr.rsplit("status=", 1)[1])
     parser.feed(result.stdout)
     return parser
 
@@ -73,13 +75,16 @@ class PageMetadataTests(unittest.TestCase):
         self.assertEqual(page.meta["og:title"], page.titles[0])
 
     def test_homepage_aliases_and_tracking_queries_use_one_canonical(self):
-        for host in ["monkeywrenchdb.org", "www.monkeywrenchdb.org"]:
-            for https in [True, False]:
-                with self.subTest(host=host, https=https):
-                    page = render(host=host, https=https, query={"no_track": "1"})
-                    self.assertEqual(page.canonicals, ["https://monkeywrenchdb.org/"])
-                    self.assertEqual(page.meta["og:url"], page.canonicals[0])
-                    self.assertEqual(page.structured_data[0]["url"], page.canonicals[0])
+        for https in [True, False]:
+            with self.subTest(https=https):
+                alias = render(host="www.monkeywrenchdb.org", https=https, query={"no_track": "1"})
+                self.assertEqual(alias.status, 301)
+                self.assertEqual(alias.canonicals, [])
+                page = render(https=https, query={"no_track": "1"})
+                self.assertEqual(page.status, 200)
+                self.assertEqual(page.canonicals, ["https://monkeywrenchdb.org/"])
+                self.assertEqual(page.meta["og:url"], page.canonicals[0])
+                self.assertEqual(page.structured_data[0]["url"], page.canonicals[0])
 
     def test_site_name_is_valid_structured_data_on_the_homepage(self):
         page = render()

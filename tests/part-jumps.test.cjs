@@ -227,3 +227,17 @@ test('click and Shift-click select the first and last appearance of the printed 
     assert.deepEqual(seeks,[12.01,24.01]);
     assert.equal(c.currentMeasureIndex,8);
 });
+
+test('scans validate boundaries even when the measure count stays the same', () => {
+    const metrics = [1000, page([[0, 100, 200]]), page([[0, 100, 200]])];
+    jumps.save(metrics, [{ jmp: 2, dst: 1 }]);
+    const before = JSON.stringify(metrics);
+    for (const bars of [[0, 200], [0, 130, 200]]) {
+        assert.throws(() => jumps.applyDetectedPages(metrics, [
+            [1, page([[0, 50, 100, 200]])], [2, page([bars])]
+        ]), /boundary/);
+        assert.equal(JSON.stringify(metrics), before);
+    }
+    jumps.applyDetectedPages(metrics, [[1, page([[0, 50, 100, 200]])]]);
+    assert.deepEqual(jumps.inspect(metrics).jumps, [{ jmp: 3, dst: 2 }]);
+});

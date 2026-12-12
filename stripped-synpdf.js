@@ -1868,7 +1868,7 @@ function readPdfdoc$$module$synpdf(loadParams, attempt) {
     initIntersectionObserver();
 
     // Start the first spread before preparing the remaining layout in batches.
-    return buildAllPageShells$$module$synpdf(pdfDocument, isCurrent).then(function () {
+    return buildAllPageShells$$module$synpdf(pdfDocument, isCurrent, loadParams?.startTime).then(function () {
         if (!isCurrent()) return;
         rendering$$module$synpdf = 0;
         addDummySys$$module$synpdf();
@@ -1900,7 +1900,7 @@ function readPdfdoc$$module$synpdf(loadParams, attempt) {
 }
 
 async function buildAllPageShells$$module$synpdf(pdfDocument = pdfDoc$$module$synpdf,
-    isCurrent = () => pdfDoc$$module$synpdf === pdfDocument) {
+    isCurrent = () => pdfDoc$$module$synpdf === pdfDocument, startTime = 0) {
     let cumulativeHeight = 0;
     const scroller = deNot$$module$synpdf;
     const isTwoUp = scroller?.classList.contains('two-up');
@@ -1918,7 +1918,7 @@ async function buildAllPageShells$$module$synpdf(pdfDocument = pdfDoc$$module$sy
     const yieldForPaint = () => new Promise(resolve => {
         requestAnimationFrame(() => setTimeout(resolve, 0));
     });
-    const jumpTarget = computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize);
+    const jumpTarget = computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize, startTime);
     const targetSpreadStart = jumpTarget
         ? (isTwoUp ? jumpTarget.page - ((jumpTarget.page - 1) % 2) : jumpTarget.page)
         : 1;
@@ -2006,7 +2006,7 @@ async function buildAllPageShells$$module$synpdf(pdfDocument = pdfDoc$$module$sy
     }
 }
 
-function computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize) {
+function computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize, startTime = 0) {
     if (!pdfDocument || !(pdfDocument.numPages > spreadSize)) return null;
     if (typeof deMetriek$$module$synpdf === 'undefined' || !Array.isArray(deMetriek$$module$synpdf)) return null;
     if (typeof deTijden$$module$synpdf === 'undefined' || !Array.isArray(deTijden$$module$synpdf) || !deTijden$$module$synpdf.length) return null;
@@ -2021,8 +2021,8 @@ function computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize) {
             ? elmed$$module$synpdf.getCurrentTime()
             : Number(elmed$$module$synpdf.currentTime || 0);
         targetScoreTime = rawTime - offset;
-    } else if (typeof window !== 'undefined' && Number(window.urlStartTimeOverride) > 0) {
-        targetScoreTime = Number(window.urlStartTimeOverride) - offset;
+    } else if (startTime > 0) {
+        targetScoreTime = startTime - offset;
     }
     if (!(targetScoreTime > 0)) return null;
 
@@ -2058,7 +2058,8 @@ function computeInitialPdfJumpTarget$$module$synpdf(pdfDocument, spreadSize) {
     }
     if (!pageForMeasure.length) return null;
     if (typeof SynpdfPartJumps !== 'undefined' && deMetriek$$module$synpdf[1]?.partJumps) {
-        pageForMeasure = SynpdfPartJumps.expandBoxes(deMetriek$$module$synpdf, pageForMeasure);
+        const { order } = SynpdfPartJumps.forEditing(deMetriek$$module$synpdf);
+        pageForMeasure = order.map(printed => pageForMeasure[printed]);
     }
     const clampedMix = Math.max(0, Math.min(entry.mix, pageForMeasure.length - 1));
     const targetPage = pageForMeasure[clampedMix];
@@ -2752,7 +2753,9 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
     } else {
         cancelPdfLoad$$module$synpdf(dataType === 'url' ? pdfData : null);
         // All attempts for one selection share a budget and cancellation state.
-        loadParams = { pdfData, dataType, autoRetries: 0, attempt: 0,
+        // The player consumes the URL timestamp independently of PDF startup.
+        const startTime = typeof window !== 'undefined' ? Number(window.urlStartTimeOverride) || 0 : 0;
+        loadParams = { pdfData, dataType, startTime, autoRetries: 0, attempt: 0,
             retryTimer: null, stallTimer: null, loadingTask: null, cancelled: false };
         lastPdfLoadParams$$module$synpdf = loadParams;
     }
@@ -2878,11 +2881,18 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
 
         let loadingTask;
         let isFastRangeMode = false;
+        let prefetchState;
         try {
-            const prefetchState = useFastTransport
+            // A stalled import or first byte request has no PDF.js task yet.
+            // Give both waits a single deadline, then switch to byte progress.
+            const startupDeadline = existingLib && !useFastTransport ? null : new Promise((_, reject) => {
+                if (typeof setTimeout !== 'function') return;
+                loadParams.stallTimer = setTimeout(() => reject(new Error('PDF startup stalled')), PDF_STALL_TIMEOUT_MS);
+            });
+            prefetchState = useFastTransport
                 ? prefetchPdfUrl$$module$synpdf(pdfData, 0)
                 : null;
-            const pdfjsLib = existingLib || await initializePDFjs();
+            const pdfjsLib = existingLib || await Promise.race([initializePDFjs(), startupDeadline]);
             // A different score may have been selected while the module loaded.
             if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) {
                 clearProgressDelayTimer();
@@ -2895,7 +2905,7 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
             if (sharedWorker) pdfjsOptions.worker = sharedWorker;
 
             if (prefetchState && typeof pdfjsLib.PDFDataRangeTransport === 'function') {
-                const prefetched = await prefetchState.promise;
+                const prefetched = await Promise.race([prefetchState.promise, startupDeadline]);
                 if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) {
                     clearProgressDelayTimer();
                     return;
@@ -2928,6 +2938,8 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
         } catch (error) {
             clearProgressDelayTimer();
             if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+            clearPdfStallTimer$$module$synpdf(loadParams);
+            if (prefetchState && activePdfPrefetch$$module$synpdf === prefetchState) abortPdfPrefetch$$module$synpdf();
             if (error && error.name === 'AbortError') return;
             // Import/startup or initial range failures happen before a loading task exists.
             console.error('[PDF] PDF.js startup failed:', error);
@@ -3752,6 +3764,7 @@ function setPlayer$$module$synpdf(mediaUrl, srcUrl) {
             console.log('Using URL start time override:', startTime);
             delete window.urlStartTimeOverride; // Clear after use
         }
+        newPlayerCue = startTime;
         elmed$$module$synpdf.cueVideoById({
             videoId: opt$$module$synpdf.yubvid,
             startSeconds: startTime

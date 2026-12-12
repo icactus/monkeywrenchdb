@@ -71,3 +71,6 @@ __pycache__/
 
 # Immutable generated library assets and metadata
 /data/library/
+
+# Publish the combined violin rename alongside the numbered parts migration.
+!docs/migrations/2026-12-violin-combined-part-name.sql

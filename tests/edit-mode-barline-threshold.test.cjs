@@ -95,3 +95,18 @@ test('detector errors restore the threshold and temporary scan caches without wr
     assert.deepEqual(h.writes, []);
     assert.deepEqual(h.renders, []);
 });
+
+test('raising the threshold cannot erase a saved jump boundary', () => {
+    const h = setup(), c = h.context;
+    c.SynpdfPartJumps = require('../js/part-jumps.js');
+    let message;
+    c.alert = text => { message = text; };
+    for (let i = 0; i < 6; i++) c.changeBarlineThreshold(-1);
+    c.SynpdfPartJumps.save(h.getStored(), [{ jmp: 1, dst: 0 }]);
+    const before = clone(h.getStored());
+    assert.equal(c.changeBarlineThreshold(1), false);
+    assert.match(message, /boundary/);
+    assert.deepEqual(h.getStored(), before);
+    assert.equal(c.opt$$module$synpdf.mtdrmpl, .74);
+    assert.equal(h.writes.length, 6);
+});

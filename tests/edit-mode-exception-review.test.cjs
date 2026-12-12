@@ -627,3 +627,11 @@ test('Edit Mode releases parallel page worker pool after batch detection and cap
     assert.match(src, /finally \{[\s\S]*?if \(readyByPage\) readyByPage\.clear\(\);[\s\S]*?releaseBarlinePageWorkerPool\(\);/);
     assert.match(src, /releasePageWorkerPool: releaseBarlinePageWorkerPool/);
 });
+
+test('review keeps the changing part count out of the dialog header', () => {
+    const folder = path.join(__dirname, '..', 'synpdf_182/editmode');
+    const source = fs.readFileSync(path.join(folder, 'exception-review.js'), 'utf8');
+    assert.match(source, /titleGroup\.append\(title, progressPill\)/);
+    assert.doesNotMatch(source, /er-count-banner|syncCountBanner/);
+    assert.doesNotMatch(fs.readFileSync(path.join(folder, 'exception-review.css'), 'utf8'), /er-count-banner/);
+});

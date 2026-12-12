@@ -314,9 +314,10 @@ class DeskewTests(unittest.TestCase):
         with fitz.open(job / 'deskewed.pdf') as master, fitz.open(job / 'optimized.pdf') as optimized:
             for hd, compressed in zip(master, optimized):
                 self.assertEqual(hd.rect, compressed.rect)
-                pix = hd.get_pixmap(matrix=fitz.Matrix(2000 / hd.rect.width, 2000 / hd.rect.width), colorspace=fitz.csGRAY)
+                pix = hd.get_pixmap(matrix=fitz.Matrix(hd.get_images()[0][2] / hd.rect.width, hd.get_images()[0][2] / hd.rect.width), colorspace=fitz.csGRAY)
                 expected = Image.frombytes('L', [pix.width, pix.height], pix.samples).convert('1', dither=Image.Dither.NONE)
                 actual = Image.open(io.BytesIO(optimized.extract_image(compressed.get_images()[0][0])['image'])).convert('1')
+                self.assertEqual(actual.size, expected.size)
                 self.assertIsNone(ImageChops.difference(expected, actual).getbbox())
 
     def test_queue_compresses_corrected_master_and_retries_from_the_upload(self):
@@ -343,9 +344,10 @@ class DeskewTests(unittest.TestCase):
                 for hd, compressed in zip(master, optimized):
                     self.assertEqual(hd.rect, compressed.rect)
                     self.assertAlmostEqual(DESKEW.staff_angle(hd), 0, delta=.15)
-                    pix = hd.get_pixmap(matrix=fitz.Matrix(2000 / hd.rect.width, 2000 / hd.rect.width), colorspace=fitz.csGRAY)
+                    pix = hd.get_pixmap(matrix=fitz.Matrix(hd.get_images()[0][2] / hd.rect.width, hd.get_images()[0][2] / hd.rect.width), colorspace=fitz.csGRAY)
                     expected = Image.frombytes('L', [pix.width, pix.height], pix.samples).convert('1', dither=Image.Dither.NONE)
                     actual = Image.open(io.BytesIO(optimized.extract_image(compressed.get_images()[0][0])['image'])).convert('1')
+                    self.assertEqual(actual.size, expected.size)
                     self.assertIsNone(ImageChops.difference(expected, actual).getbbox(), 'Compressed pixels must come from the corrected HD master.')
             if not attempt:
                 item['status'] = 'processing'  # Simulate interrupted work with outputs left behind.

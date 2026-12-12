@@ -214,6 +214,31 @@ test('offscreen pipelined runAllPagesBarlineDetection reuses page 1 canvas, rend
     assert.equal(persistCalls, 1, 'persist metric data once at the end of batch');
     assert.equal(refreshCalls, 1, 'refresh page 1 once at the end of batch');
     assert.equal(context.batchDetectionInProgress, false);
+
+    // One conflict in a worker batch must reject all four proposed pages.
+    const page = bars => ({ cxs: [{ cs: [10, 30] }], bxs: [bars] });
+    const metrics = context.deMetriek$$module$synpdf = [1000, ...Array.from({ length: 4 }, () => page([0, 100, 200]))];
+    context.SynpdfPartJumps = require('../js/part-jumps.js');
+    context.SynpdfPartJumps.save(metrics, [{ jmp: 6, dst: 0 }]);
+    const before = plain(metrics);
+    let conflict = true, snapshots = 0;
+    context.SynpdfCorrectionTools = { snapshotV2BaselineForPage() { snapshots++; } };
+    context.canUseBarlinePageWorkerPool = () => true;
+    context.getBarlinePageWorkerPool = async () => ({
+        workerCount: 2,
+        processPage: async ({ pNum }) => ({
+            ok: true, pageData: page(conflict && pNum === 4 ? [0, 200] : [0, 50, 100, 200])
+        })
+    });
+    assert.equal(await context.runAllPagesBarlineDetection('cnn_only', { automatic: true }), false);
+    assert.deepEqual(metrics, before);
+    assert.equal(snapshots, 0);
+    assert.equal(persistCalls, 1);
+    conflict = false;
+    assert.equal(await context.runAllPagesBarlineDetection('cnn_only', { automatic: true }), true);
+    assert.equal(snapshots, 4);
+    assert.equal(persistCalls, 2);
+    assert.deepEqual(context.SynpdfPartJumps.inspect(metrics).jumps, [{ jmp: 10, dst: 0 }]);
 });
 
 test('barline-patch-cnn-runtime exposes getBackendInfo and falls back cleanly when Worker is unavailable', async () => {

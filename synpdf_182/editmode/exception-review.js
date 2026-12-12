@@ -363,7 +363,7 @@
                             label = `Auto-filled rest (${currentCount} bars)`;
                             detail = `Auto-split as ${currentCount} bars (${(prob * 100).toFixed(1)}% confidence). Press A to keep, X to revert to 1 bar, or type a different count.`;
                             if (altMatchesRef) {
-                                detail += ` Alternate reading ${altCount} would exactly match the reference measure count!`;
+                                detail += ` Alternate reading of ${altCount} bars.`;
                             }
                         } else {
                             label = `Suggested multimeasure rest (${entry.c} bars)`;
@@ -700,7 +700,7 @@
         renderSeq: 0
     };
 
-    let dialog, triggerBtn, progressPill, countBanner, presetSelect, sortSelect,
+    let dialog, triggerBtn, progressPill, presetSelect, sortSelect,
         typeBarEl, noticeEl, bodyEl, actionsEl, stripCanvas, loadingEl, metaBadge, metaLoc,
         metaDetail, canvasHint;
 
@@ -794,19 +794,6 @@
         triggerBtn.dataset.hasItems = n > 0 ? 'true' : 'false';
     }
 
-    function syncCountBanner() {
-        if (!countBanner) return;
-        const panel = document.getElementById('part-count-check');
-        const status = document.getElementById('part-count-status');
-        if (!panel || !status) {
-            countBanner.hidden = true;
-            return;
-        }
-        countBanner.hidden = false;
-        countBanner.dataset.state = panel.dataset.state || 'idle';
-        countBanner.textContent = status.textContent || '';
-    }
-
     function persistMetricsAfterEdit(pageNumber, correction) {
         const metrics = getMetrics();
         if (typeof MetricStore !== 'undefined' && MetricStore.setMetricData) {
@@ -827,7 +814,6 @@
         if (Number(window.opt$$module$synpdf?.pagenum) === pageNumber && typeof requestRefresh === 'function') {
             requestRefresh({ preferLiveData: true });
         }
-        setTimeout(syncCountBanner, 180);
     }
 
     async function renderPdfPageOffscreen(pageNumber, targetWidth) {
@@ -1613,7 +1599,6 @@
 
     function renderDialog() {
         if (!dialog || !state.open) return;
-        syncCountBanner();
         const metrics = getMetrics();
         const hasSignals = hasReviewSignals(metrics);
         noticeEl.hidden = hasSignals;
@@ -1644,18 +1629,13 @@
         }
 
         if (!item) {
-            const countState = countBanner?.dataset.state;
             const canWiden = state.preset !== 'thorough' && hasSignals;
             bodyEl.innerHTML = '';
             const empty = document.createElement('div');
             empty.className = 'er-empty';
             empty.innerHTML = `
                 <h3>No remaining exceptions (${PRESETS[state.preset].label})</h3>
-                <p>${countState === 'match'
-                    ? 'Measure counts match the saved reference part. You are ready to submit.'
-                    : (countState === 'mismatch'
-                        ? 'Measure counts still differ from the reference part. Try Thorough sensitivity or inspect multimeasure rests / repeats on the full pages.'
-                        : 'All flagged items in this sensitivity band have been reviewed.')}</p>
+                <p>All flagged items at this sensitivity have been reviewed.</p>
                 <div class="er-summary-stats">
                     <span>Confirmed: ${state.stats.confirmed}</span>
                     <span>Added: ${state.stats.added}</span>
@@ -1666,10 +1646,10 @@
             `;
             const btnRow = document.createElement('div');
             btnRow.className = 'er-action-group';
-            if (canWiden && countState === 'mismatch') {
+            if (canWiden) {
                 const widenBtn = document.createElement('button');
                 widenBtn.type = 'button';
-                widenBtn.className = 'er-btn er-btn-primary';
+                widenBtn.className = 'er-btn';
                 widenBtn.textContent = 'Switch to Thorough sensitivity';
                 widenBtn.addEventListener('click', () => {
                     state.preset = 'thorough';
@@ -1695,7 +1675,7 @@
             }
             const doneBtn = document.createElement('button');
             doneBtn.type = 'button';
-            doneBtn.className = 'er-btn' + (canWiden && countState === 'mismatch' ? '' : ' er-btn-primary');
+            doneBtn.className = 'er-btn er-btn-primary';
             doneBtn.textContent = 'Close';
             doneBtn.addEventListener('click', closeDialog);
             btnRow.appendChild(doneBtn);
@@ -1781,9 +1761,7 @@
         title.textContent = 'Exception Review';
         progressPill = document.createElement('span');
         progressPill.className = 'er-progress-pill';
-        countBanner = document.createElement('span');
-        countBanner.className = 'er-count-banner';
-        titleGroup.append(title, progressPill, countBanner);
+        titleGroup.append(title, progressPill);
 
         const controls = document.createElement('div');
         controls.className = 'er-controls';
@@ -1985,10 +1963,7 @@
     let scheduleTimer = null;
     function scheduleButtonRefresh() {
         clearTimeout(scheduleTimer);
-        scheduleTimer = setTimeout(() => {
-            updateTriggerButton();
-            if (state.open) syncCountBanner();
-        }, 150);
+        scheduleTimer = setTimeout(updateTriggerButton, 150);
     }
 
     window.SynpdfExceptionReview = {

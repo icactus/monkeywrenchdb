@@ -301,3 +301,54 @@ test('a late resize completion cannot move the cursor of a newer score', async (
     oldBuild.resolve(); await flush();
     assert.deepEqual(cursorUpdates, []);
 });
+
+test('a stalled first range is aborted and retried before PDF.js creates a task', async () => {
+    const h = setup();
+    const calls = [];
+    Object.assign(h.context, {
+        AbortController,
+        fetch(url, { signal }) {
+            calls.push({ url, signal });
+            return new Promise(() => {});
+        }
+    });
+    h.context.pdfjsLib.PDFDataRangeTransport = class {};
+    const first = h.open('/pdfs/A.pdf');
+    await h.advance(20000);
+    await first;
+    assert.equal(h.errors.length, 1);
+    assert.equal(calls[0].signal.aborted, true);
+    await h.advance(2000);
+    assert.match(calls[1].url, /A.pdf\?_cb=/);
+    h.context.cancelPdfLoad$$module$synpdf();
+    await h.advance(25000);
+    assert.equal(h.errors.length, 1);
+});
+
+test('an import resolving after the startup deadline cannot open a late document', async () => {
+    const h = setup(), ready = deferred(), lib = h.context.pdfjsLib;
+    delete h.context.pdfjsLib;
+    h.context.initializePDFjs = () => ready.promise;
+    const first = h.open('/pdfs/A.pdf');
+    await h.advance(20000);
+    await first;
+    ready.resolve(lib);
+    await flush();
+    assert.equal(h.errors.length, 1);
+    assert.equal(h.requests.length, 0);
+    await h.advance(2000);
+    assert.equal(h.requests.length, 1);
+});
+
+test('a timestamp survives early media cueing and PDF retries but not another selection', async () => {
+    const h = setup(), c = h.context;
+    c.urlStartTimeOverride = 42;
+    const first = h.open('/pdfs/A.pdf');
+    delete c.urlStartTimeOverride;
+    await first;
+    h.requests[0].reject(new Error('temporary'));
+    await h.advance(2000);
+    assert.equal(c.lastPdfLoadParams$$module$synpdf.startTime, 42);
+    await h.open('/pdfs/B.pdf');
+    assert.equal(c.lastPdfLoadParams$$module$synpdf.startTime, 0);
+});

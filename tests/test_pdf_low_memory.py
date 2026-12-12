@@ -185,6 +185,25 @@ class CompressionTests(unittest.TestCase):
             self.assertEqual(extracted.getpixel((2000, 840)), 0)
             self.assertEqual(extracted.getpixel((50, 50)), 255)
 
+    def test_small_logo_does_not_downsample_vector_staff_lines(self):
+        source = self.root / 'logo.pdf'
+        with fitz.open() as doc:
+            page = doc.new_page(width=600, height=800)
+            for y in range(100, 130, 6):
+                page.draw_line((10, y), (590, y), width=0.4)
+            logo = fitz.Pixmap(fitz.csGRAY, fitz.IRect(0, 0, 520, 80))
+            logo.clear_with(70)
+            page.insert_image(fitz.Rect(100, 20, 152, 28), pixmap=logo)
+            doc.save(source)
+        with contextlib.redirect_stdout(io.StringIO()):
+            MODULE.compress(source, self.output)
+        with fitz.open(self.output) as doc:
+            ref = doc[0].get_images()[0]
+            self.assertEqual(ref[2], 4000)
+            pixels = Image.open(io.BytesIO(doc.extract_image(ref[0])['image'])).convert('L')
+            for y in range(100, 130, 6):
+                self.assertEqual(pixels.getpixel((2000, round(y * 4000 / 600))), 0)
+
     def test_smaller_raster_scan_is_not_upscaled(self):
         scan_pdf = self.root / 'small-scan.pdf'
         img = Image.new('1', (1600, 2000), 1)

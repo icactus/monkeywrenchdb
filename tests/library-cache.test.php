@@ -149,6 +149,17 @@ try {
     $db->query('DELETE FROM recordings WHERE recording_id = 91');
     mwLibraryRefresh($db, 1, $fixture);
     checkLibrary(libraryRequest($port, 'library-manifest.php?recordingId=91', 'POST')[0] === 404, 'Deleted recordings are removed from current lookup maps.');
+
+    $numberedParts = file_get_contents($root . '/docs/migrations/2026-12-numbered-string-parts.sql');
+    $db->query($numberedParts);
+    $rename = file_get_contents($root . '/docs/migrations/2026-12-violin-combined-part-name.sql');
+    $db->query($rename);
+    checkLibrary($db->affected_rows === 1, 'The combined violin name migrates in place.');
+    $db->query($rename);
+    checkLibrary($db->affected_rows === 0, 'The combined violin migration can be rerun.');
+    $db->query($numberedParts);
+    checkLibrary($db->affected_rows === 0, 'The earlier numbered parts migration recognizes the renamed part.');
+
     echo "Passed $checks library cache checks.\n";
 } finally {
     if (is_resource($server)) { proc_terminate($server); proc_close($server); }

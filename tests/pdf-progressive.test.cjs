@@ -184,3 +184,20 @@ test('mid-piece part switch calculates target page, jumps scrollTop directly, an
     assert.equal(observedAtScrollTop.length, 10);
     assert.ok(observedAtScrollTop.every(o => o.scrollTop === 10800), 'observers only connect after scrollTop jumps to target page');
 });
+
+test('timestamps and mid-piece switches use the expanded page order for repeated parts', () => {
+    const h = setup({ pages: 5 }), c = h.context;
+    c.SynpdfPartJumps = require('../js/part-jumps.js');
+    c.deMetriek$$module$synpdf = [900, ...Array.from({ length: 5 }, () => ({
+        cxs: [{ cs: [10, 20] }], bxs: [[0, 450, 900]]
+    }))];
+    c.deTijden$$module$synpdf = Array.from({ length: 12 }, (_, mix) => ({ mix, t: mix }));
+    c.offset$$module$synpdf = 2;
+    const target = () => c.computeInitialPdfJumpTarget$$module$synpdf(h.pdf, 1, 8);
+    assert.equal(target().page, 4);
+    c.SynpdfPartJumps.save(c.deMetriek$$module$synpdf, [{ jmp: 1, dst: 0 }]);
+    assert.equal(target().page, 3);
+    c.newInstrumentTime2xFlag = 1;
+    c.elmed$$module$synpdf = { getCurrentTime: () => 10 };
+    assert.equal(target().page, 4);
+});

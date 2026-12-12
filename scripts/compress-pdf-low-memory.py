@@ -64,16 +64,23 @@ def render_gray_pixmap(page, matrix, page_number):
 
 
 def effective_page_width(page, max_width):
-    """Return min(max_width, native_raster_width) without upscaling raster scans."""
-    max_raster = 0
-    rotated = (getattr(page, 'rotation', 0) % 180) == 90
-    for image in page.get_images(full=True):
-        native_w = image[3] if rotated else image[2]
-        if isinstance(native_w, (int, float)) and native_w > max_raster:
-            max_raster = int(round(native_w))
-    if max_raster >= 500:
-        return min(max_width, max_raster)
-    return max_width
+    """Avoid upscaling full-page scans. Logos and small illustrations do not set page DPI."""
+    import fitz
+
+    bounds = page.rect
+    native_widths = []
+    # Use displayed placements (including images inside a deskewed form), not
+    # the resource list, which can contain unused images shared between pages.
+    for image in page.get_image_info():
+        placement = fitz.Rect(image['bbox']) * page.rotation_matrix
+        visible = placement & bounds
+        if visible.width < 0.9 * bounds.width or visible.height < 0.8 * bounds.height:
+            continue
+        transform = fitz.Matrix(image['transform']) * page.rotation_matrix
+        width = image['width'] if abs(transform.a) >= abs(transform.c) else image['height']
+        if width >= 500:
+            native_widths.append(width)
+    return min(max_width, max(native_widths, default=max_width))
 
 
 def compress(source, destination, width=4000, max_pages=500, max_height=16000):

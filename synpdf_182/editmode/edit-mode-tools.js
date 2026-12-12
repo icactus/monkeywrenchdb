@@ -1200,6 +1200,7 @@ function rebuildCurrentPageMetricData(pagenum, forceSingleStaves, restoreOnestf,
             }
         }
 
+        if (scanOptions.previewOnly) return pageData;
         const savedPartJumps = deMetriek$$module$synpdf[pagenum]?.partJumps;
         deMetriek$$module$synpdf[pagenum] = pageData.cxs.length ? pageData : { cxs: [], bxs: [] };
         if (savedPartJumps) deMetriek$$module$synpdf[pagenum].partJumps = savedPartJumps;
@@ -1984,10 +1985,19 @@ function applyCurrentPageBarlineThreshold() {
         witArr$$module$synpdf = previousWhite;
         spatium$$module$synpdf = previousSpatium;
     }
-    page.bxs = barlines;
+    if (data[1]?.partJumps) {
+        try {
+            SynpdfPartJumps.applyDetectedPages(data, [[pageNum, { ...page, bxs: barlines }]]);
+        } catch (error) {
+            alert(error.message);
+            return false;
+        }
+    } else {
+        page.bxs = barlines;
+    }
     MetricStore.setMetricData(data, { clone: false });
     if (typeof SynpdfCorrectionTools !== 'undefined' && SynpdfCorrectionTools.updateAcceptedBarlinesForPage) {
-        SynpdfCorrectionTools.updateAcceptedBarlinesForPage(pageNum, page);
+        SynpdfCorrectionTools.updateAcceptedBarlinesForPage(pageNum, data[pageNum]);
     }
     // Repaint the existing staff geometry, without rescanning or undoing Y merges.
     pageNumChanged$$module$synpdf = 1;
@@ -7088,7 +7098,27 @@ $(document).ready(function () {
             pageImageData.analysis = options.pageAnalysis || createPageAnalysis$$module$synpdf(pageImageData);
         }
 
+        function acceptPage(page, diagnostics, geometry) {
+            if (options.pendingPages) {
+                options.pendingPages.set(pagenum, { page, diagnostics, geometry });
+                return true;
+            }
+            if (deMetriek$$module$synpdf[1]?.partJumps) {
+                try {
+                    SynpdfPartJumps.applyDetectedPages(deMetriek$$module$synpdf, [[pagenum, page]]);
+                } catch (error) {
+                    alert(error.message);
+                    return false;
+                }
+            } else {
+                deMetriek$$module$synpdf[pagenum] = page;
+            }
+            SynpdfCorrectionTools.snapshotV2BaselineForPage(pagenum, deMetriek$$module$synpdf[pagenum], diagnostics, geometry);
+            return true;
+        }
+
         let pageData = deMetriek$$module$synpdf[pagenum];
+        if (pageData) pageData = JSON.parse(JSON.stringify(pageData));
         if (runMode === 'cnn_only') {
             const divisiSingles = pageData && pageData.divisiSingles;
             if (!options.skipProgressYield) {
@@ -7099,13 +7129,14 @@ $(document).ready(function () {
                 pageImageData: pageImageData,
                 pageAnalysis: pageImageData.analysis,
                 skipBarlines: true,
-                skipPersist: !!options.skipPersist,
-                skipBaseline: true
+                previewOnly: true
             }) || pageData;
             if (divisiSingles) pageData.divisiSingles = JSON.parse(JSON.stringify(divisiSingles));
         }
         if (!pageData || !pageData.cxs || pageData.cxs.length === 0) {
-            if (options.allowEmptyPages && pageData && Array.isArray(pageData.cxs)) return true;
+            if (options.allowEmptyPages && pageData && Array.isArray(pageData.cxs)) {
+                return acceptPage(pageData, [], []) && (options.skipPersist || persistMetricData());
+            }
             alert("No staff systems found on this page to detect barlines for.");
             return false;
         }
@@ -7265,14 +7296,6 @@ $(document).ready(function () {
                 pageData = fitPageSystemsWithStandardGeometry(pageData, pageImageData, true);
                 removeDuplicateFittedStaves(pageData, systemsForDetection, systemDiagnostics);
             }
-            deMetriek$$module$synpdf[pagenum] = pageData;
-            SynpdfCorrectionTools.snapshotV2BaselineForPage(
-                pagenum,
-                pageData,
-                systemDiagnostics,
-                runMode === 'cnn_only' ? [] : systemRenderGeometry
-            );
-
             if (runMode === 'cnn_only' && typeof SynpdfMultimeasureRestDetect !== 'undefined' &&
                 typeof SynpdfMultimeasureRestDetect.detectPage === 'function' &&
                 SynpdfMultimeasureRestDetect.isAvailable && SynpdfMultimeasureRestDetect.isAvailable()) {
@@ -7293,6 +7316,10 @@ $(document).ready(function () {
                     console.warn('[MultimeasureRestDetect] page ' + pagenum + ' skipped:', mmrErr);
                 }
             }
+
+            if (options.isCurrent && !options.isCurrent()) return false;
+            if (!acceptPage(pageData, systemDiagnostics, runMode === 'cnn_only' ? [] : systemRenderGeometry)) return false;
+            if (options.pendingPages) return true;
 
             // Persist the updated live metric array before re-rendering.
             if (!options.skipPersist && !persistMetricData()) {
@@ -7408,6 +7435,19 @@ $(document).ready(function () {
         startBarlineDetectionProgress(lastPage);
         var error = null;
         var extraLoadingTasks = [];
+        // A jump can span multiple pages. Validate the entire proposed batch
+        // before publishing any of its pages or correction baselines.
+        var pendingPages = deMetriek$$module$synpdf[1]?.partJumps ? new Map() : null;
+        function acceptBatch() {
+            if (pendingPages) {
+                SynpdfPartJumps.applyDetectedPages(deMetriek$$module$synpdf,
+                    Array.from(pendingPages, ([num, result]) => [num, result.page]));
+                for (const [num, result] of pendingPages) {
+                    SynpdfCorrectionTools.snapshotV2BaselineForPage(num, deMetriek$$module$synpdf[num], result.diagnostics, result.geometry);
+                }
+            }
+            if (!persistMetricData()) throw new Error('Could not save updated barlines.');
+        }
         try {
             if (!isCurrent()) return false;
 
@@ -7426,6 +7466,7 @@ $(document).ready(function () {
                     // inference, exactly as the current-page CNN button does.
                     setSingleStaffMode(true);
                     var pageOptions = { suppressRefresh: true };
+                    if (pendingPages) Object.assign(pageOptions, { pendingPages, skipPersist: true });
                     if (options.automatic) Object.assign(pageOptions, { allowEmptyPages: true, isCurrent: isCurrent });
                     var ok = await runPageBarlineDetection(runMode, pageOptions);
                     if (!isCurrent()) return false;
@@ -7434,6 +7475,7 @@ $(document).ready(function () {
                     }
                     barlineDetectionProgress.completedPages++;
                 }
+                if (pendingPages) acceptBatch();
                 await goToRenderedPage(1, { forceRerender: true, isCurrent: isCurrent });
                 if (!isCurrent()) return false;
                 console.log('CNN-only dev detection completed for all pages.');
@@ -7645,7 +7687,9 @@ $(document).ready(function () {
                         pageImageData.analysis = null;
                         if (!isCurrent()) break;
                         ok = !!(workerRes && workerRes.ok);
-                        if (ok && workerRes.pageData) {
+                        if (ok && workerRes.pageData && pendingPages) {
+                            pendingPages.set(pNum, { page: workerRes.pageData, diagnostics: workerRes.systemDiagnostics || [], geometry: [] });
+                        } else if (ok && workerRes.pageData) {
                             deMetriek$$module$synpdf[pNum] = workerRes.pageData;
                             if (typeof SynpdfCorrectionTools !== 'undefined' && SynpdfCorrectionTools.snapshotV2BaselineForPage) {
                                 SynpdfCorrectionTools.snapshotV2BaselineForPage(pNum, workerRes.pageData, workerRes.systemDiagnostics || [], []);
@@ -7657,6 +7701,7 @@ $(document).ready(function () {
                             pageNum: pNum,
                             pageImageData: pageImageData,
                             skipPersist: true,
+                            pendingPages,
                             skipProgressYield: true,
                             allowEmptyPages: !!options.automatic,
                             isCurrent: isCurrent
@@ -7689,9 +7734,7 @@ $(document).ready(function () {
             }
             if (!isCurrent()) return false;
 
-            if (!persistMetricData()) {
-                throw new Error('Could not save updated barlines.');
-            }
+            acceptBatch();
             if (getDisplayedPageNumber() === 1) {
                 requestRefresh({ preferLiveData: true });
             } else {
@@ -7913,8 +7956,17 @@ $(document).ready(function () {
             });
         }
 
-        pageData.bxs = detectedBxs;
-        deMetriek$$module$synpdf[pagenum] = pageData;
+        if (deMetriek$$module$synpdf[1]?.partJumps) {
+            try {
+                SynpdfPartJumps.applyDetectedPages(deMetriek$$module$synpdf, [[pagenum, { ...pageData, bxs: detectedBxs }]]);
+                pageData = deMetriek$$module$synpdf[pagenum];
+            } catch (error) {
+                alert(error.message);
+                return false;
+            }
+        } else {
+            pageData.bxs = detectedBxs;
+        }
         if (typeof SynpdfCorrectionTools !== 'undefined' && SynpdfCorrectionTools.snapshotCandidateBaselineForPage) {
             SynpdfCorrectionTools.snapshotCandidateBaselineForPage(pagenum, pageData, pianoSystemSnapshots, 'piano_cnn');
         }

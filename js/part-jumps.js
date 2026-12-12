@@ -89,10 +89,10 @@
             return inspect(metrics);
         }
     }
-    function rebase(before, after) {
+    function rebase(before, after, { verifyBoundaries = false } = {}) {
         if (!metadata(before)) return after;
         const previous = inspect(before), next = layout(after);
-        if (previous.shape === next.shape) {
+        if (!verifyBoundaries && previous.shape === next.shape) {
             save(after, previous.jumps);
             return after;
         }
@@ -115,6 +115,18 @@
         }
         save(after, previous.jumps.map(jump => ({ jmp: locate(jump.jmp, true), dst: locate(jump.dst, false) })));
         return after;
+    }
+    // Stage the whole scan, including page one's jump metadata. A failed
+    // boundary check must leave both the live geometry and the marks intact.
+    function applyDetectedPages(metrics, replacements) {
+        const candidate = metrics.slice();
+        for (const [page, data] of replacements) candidate[page] = data;
+        if (metadata(metrics)) {
+            candidate[1] = { ...candidate[1] };
+            rebase(metrics, candidate, { verifyBoundaries: true });
+        }
+        for (const [page] of replacements) metrics[page] = candidate[page];
+        metrics[1] = candidate[1];
     }
     function samePrintedMeasure(boxes, first, second) {
         if (first === second) return true;
@@ -154,5 +166,5 @@
         return null;
     }
 
-    return { layout, metadata, inspect, save, expandBoxes, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink };
+    return { applyDetectedPages, layout, metadata, inspect, save, expandBoxes, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink };
 });

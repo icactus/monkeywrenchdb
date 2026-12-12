@@ -245,3 +245,23 @@ test('deduplication retains distinct staves, divisi, and horizontally separate m
     assert.equal(page.cxs, systems);
     assert.equal(page.bxs.length, systems.length);
 });
+
+test('a conflicting CNN scan leaves the original page, baseline and saved jumps intact', async () => {
+    const h = detectionSetup(), c = h.c;
+    c.SynpdfPartJumps = require('../js/part-jumps.js');
+    const metrics = c.deMetriek$$module$synpdf = [800, { cxs: [{ cs: lines }], bxs: [[50, 200, 750]] }];
+    c.SynpdfPartJumps.save(metrics, [{ jmp: 0, dst: 0 }]);
+    const before = clone(metrics);
+    const rebuild = c.rebuildCurrentPageMetricData;
+    c.rebuildCurrentPageMetricData = (...args) => {
+        assert.equal(args[4].previewOnly, true);
+        return rebuild();
+    };
+    let message;
+    c.alert = text => { message = text; };
+    assert.equal(await c.runPageBarlineDetection('cnn_only'), false);
+    assert.match(message, /boundary/);
+    assert.deepEqual(metrics, before);
+    assert.deepEqual(h.writes, []);
+    assert.deepEqual(h.baselines, []);
+});

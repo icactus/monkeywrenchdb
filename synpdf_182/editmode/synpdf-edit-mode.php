@@ -31,7 +31,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Edit Mode</title>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
-    <link rel="stylesheet" href="exception-review.css?v=3">
+    <link rel="stylesheet" href="exception-review.css?v=4">
     <script src="part-pdf-queue.js?v=23" defer></script>
     <script src="auto-barline-detection.js?v=9" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
@@ -103,14 +103,14 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
-    <script src="/js/part-jumps.js?v=5"></script>
+    <script src="/js/part-jumps.js?v=7"></script>
     <script src="synpdf-edit-mode.js?v=118"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="multimeasure-rest-detect.js?v=5"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=3" defer></script>
     <script src="part-count-check.js?v=7" defer></script>
-    <script src="exception-review.js?v=11" defer></script>
+    <script src="exception-review.js?v=13" defer></script>
     <script src="../models/ml-barline-model.js?v=26"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <?php if ($pianoBarlineCnnBrowserJsVer > 0) { ?>

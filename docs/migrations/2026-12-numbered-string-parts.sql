@@ -11,7 +11,8 @@ FROM (
 WHERE NOT EXISTS (
     SELECT 1
     FROM instruments AS existing
-    WHERE existing.instrument_name = part.instrument_name
+    WHERE (existing.instrument_name = part.instrument_name
+        OR (part.instrument_id = 105 AND existing.instrument_name = 'Violin'))
       AND existing.part_number = part.part_number
       AND existing.instrument_key = ''
       AND existing.instrument_group_id = 1
