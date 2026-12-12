@@ -104,6 +104,7 @@
                 .then(data => {
                     const rows = Array.isArray(data) ? data : data.recordings;
                     if (!Array.isArray(rows)) throw new Error('Could not load recordings.');
+                    if (data && Array.isArray(data.parts)) piece._snapshotParts = data.parts;
                     return rows.map(row => ({ ...row, recording_id: Number(row.recording_id), conductor_name: decode(row.conductor_name), ensemble_name: decode(row.ensemble_name), year: decode(row.year) }));
                 }).catch(error => { recordingRequests.delete(piece.piece_id); throw error; });
             recordingRequests.set(piece.piece_id, promise);
@@ -113,8 +114,11 @@
     function recordingName(recording) { return recording.conductor_name || recording.ensemble_name || 'Recording'; }
     function recordingCredit(recording) { return [recording.conductor_name ? recording.ensemble_name : '', recording.year].filter(Boolean).join(' · '); }
     function fullRecording(piece, part, recording) {
+        const snapPart = piece._snapshotParts?.find(p => Number(p.metric_arr_id) === Number(part.metric_arr_id));
         return { ...recording, piece_id: piece.piece_id, piece_name: piece.piece_name, composer_last: piece.composer_last,
-            metric_arr_id: part.metric_arr_id, instrument_id: part.instrument_id, instrument_name: part.instrument_name, edition_label: part.edition_label };
+            metric_arr_id: part.metric_arr_id, instrument_id: part.instrument_id, instrument_name: part.instrument_name,
+            edition_label: part.edition_label, pdf_bytes: part.pdf_bytes,
+            ...(snapPart?.metric_url ? { metric_url: snapPart.metric_url } : {}) };
     }
     async function start(piece, part, recording, trigger) {
         if (launching) return;
@@ -216,6 +220,9 @@
         const part = piece.parts.find(p => p.metric_arr_id === Number(item.metric_arr_id));
         const title = rowButton(piece, async event => {
             const trigger = event.currentTarget;
+            if (part && typeof window.prefetchPdfForPart === 'function') {
+                window.prefetchPdfForPart(piece.piece_id, part.instrument_id, part.edition_label, part.pdf_bytes);
+            }
             try {
                 const recordings = await recordingsFor(piece), recording = recordings.find(r => r.recording_id === Number(item.recording_id));
                 if (part && recording) await start(piece, part, recording, trigger);
@@ -247,6 +254,11 @@
     async function openPiece(piece, part) {
         closeSuggestions(); message('');
         if (!part) return;
+        // Pre-warm PDF head+tail chunks, PDFDocumentProxy, and Page 1 while the
+        // user reads the recording list (absorbs cold Cloudflare edge misses).
+        if (typeof window.prefetchPdfForPart === 'function') {
+            window.prefetchPdfForPart(piece.piece_id, part.instrument_id, part.edition_label, part.pdf_bytes);
+        }
         state.expanded = piece.piece_id; state.part = part; showView('library'); renderLibrary();
         const panel = $('chooser-' + piece.piece_id);
         if (!panel) return;
@@ -254,6 +266,10 @@
         try {
             const recordings = await recordingsFor(piece);
             if (state.expanded !== piece.piece_id || !panel.isConnected) return;
+            const snapPart = piece._snapshotParts?.find(p => Number(p.metric_arr_id) === Number(state.part.metric_arr_id));
+            if (snapPart?.metric_url && typeof window.MWLibrary?.prefetchAsset === 'function') {
+                window.MWLibrary.prefetchAsset(snapPart.metric_url);
+            }
             if (!recordings.length) { empty(holder, 'No recordings are available for this piece yet.'); return; }
             renderRecordings(piece, recordings, holder);
         } catch (error) { if (panel.isConnected) empty(holder, 'Could not load recordings.', () => openPiece(piece, state.part)); }
@@ -264,8 +280,16 @@
         const recent = historyItems.find(item => Number(item.piece_id) === piece.piece_id);
         const last = read('recording-' + piece.piece_id, recent ? Number(recent.recording_id) : null);
         const sorted = [...recordings].sort((a, b) => Number(b.recording_id === last) - Number(a.recording_id === last) || (parseInt(a.year) || 0) - (parseInt(b.year) || 0) || recordingName(a).localeCompare(recordingName(b), undefined, { numeric: true }));
+        if (sorted[0]?.times_url && typeof window.MWLibrary?.prefetchAsset === 'function') {
+            window.MWLibrary.prefetchAsset(sorted[0].times_url);
+        }
         sorted.forEach(recording => {
             const row = button('', 'study-recording', event => start(piece, state.part, recording, event.currentTarget)), info = node('span', '', ''), name = node('span', 'study-recording-name', recordingName(recording));
+            if (recording.times_url && typeof window.MWLibrary?.prefetchAsset === 'function') {
+                const warmTimes = () => window.MWLibrary.prefetchAsset(recording.times_url);
+                row.addEventListener('pointerenter', warmTimes, { once: true });
+                row.addEventListener('focus', warmTimes, { once: true });
+            }
             if (recording.recording_id === last) name.append(node('span', 'study-last', 'Last practiced'));
             info.append(name, node('span', 'study-recording-credit', recordingCredit(recording)));
             const action = node('span', 'study-recording-action', 'Play');

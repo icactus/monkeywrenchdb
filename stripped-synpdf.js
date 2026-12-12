@@ -14,13 +14,33 @@
 // The legacy build includes the polyfills needed by Safari on iPadOS 16.
 // Keep the library and worker on the same pinned legacy CDN build.
 let pdfjsReady$$module$synpdf = null;
+let sharedPdfWorker$$module$synpdf = null;
 const pdfjsBaseUrl$$module$synpdf = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@4.9.155/legacy/build/';
+function getSharedPdfWorker$$module$synpdf(pdfjsLib) {
+    if (!pdfjsLib || typeof pdfjsLib.PDFWorker !== 'function') return null;
+    if (!sharedPdfWorker$$module$synpdf || sharedPdfWorker$$module$synpdf.destroyed) {
+        try {
+            sharedPdfWorker$$module$synpdf = new pdfjsLib.PDFWorker({ name: 'mw-pdf-worker' });
+            if (sharedPdfWorker$$module$synpdf.promise && typeof sharedPdfWorker$$module$synpdf.promise.catch === 'function') {
+                sharedPdfWorker$$module$synpdf.promise.catch(function () {
+                    sharedPdfWorker$$module$synpdf = null;
+                });
+            }
+        } catch (error) {
+            sharedPdfWorker$$module$synpdf = null;
+            return null;
+        }
+    }
+    return sharedPdfWorker$$module$synpdf;
+}
 function initializePDFjs() {
     if (!pdfjsReady$$module$synpdf) {
         pdfjsReady$$module$synpdf = import(pdfjsBaseUrl$$module$synpdf + 'pdf.min.mjs')
             .then(function (pdfjsLib) {
                 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsBaseUrl$$module$synpdf + 'pdf.worker.min.mjs';
                 window.pdfjsLib = pdfjsLib;
+                // Boot the worker during warmup so first click & part switches skip 1.4 MB worker startup.
+                getSharedPdfWorker$$module$synpdf(pdfjsLib);
                 return pdfjsLib;
             })
             .catch(function (error) {
@@ -2120,6 +2140,74 @@ function abortPdfPrefetch$$module$synpdf(preserveUrl = null) {
     current.aborted = true;
     try { current.headController.abort(); } catch (e) {}
     try { current.tailController.abort(); } catch (e) {}
+    if (!current.adopted && current.loadingTask) {
+        const task = current.loadingTask;
+        current.loadingTask = null;
+        destroyPdfLoadingTask$$module$synpdf(task);
+    }
+}
+
+function openPrefetchedPdfTask$$module$synpdf(pdfjsLib, prefetched, onRangeError) {
+    if (!pdfjsLib || !prefetched) return null;
+    const worker = (typeof getSharedPdfWorker$$module$synpdf === 'function')
+        ? getSharedPdfWorker$$module$synpdf(pdfjsLib)
+        : null;
+    if (prefetched.mode === 'full') {
+        const opts = {
+            data: prefetched.data,
+            verbosity: 1,
+            disableFontFace: true
+        };
+        if (worker) opts.worker = worker;
+        return pdfjsLib.getDocument(opts);
+    }
+    if (prefetched.mode === 'range') {
+        const rangeTransport = createFastPdfRangeTransport$$module$synpdf(
+            pdfjsLib,
+            prefetched,
+            onRangeError
+        );
+        const opts = {
+            range: rangeTransport,
+            length: prefetched.length,
+            rangeChunkSize: PDF_RANGE_CHUNK_SIZE$$module$synpdf,
+            disableRange: false,
+            disableStream: true,
+            disableAutoFetch: true,
+            disableFontFace: true,
+            verbosity: 1
+        };
+        if (worker) opts.worker = worker;
+        return pdfjsLib.getDocument(opts);
+    }
+    return null;
+}
+
+function prewarmPrefetchedDocument$$module$synpdf(state, prefetched) {
+    if (!state || state.aborted || state.adopted || state.loadingTask || !prefetched) return;
+    if (prefetched.mode !== 'full' && prefetched.mode !== 'range') return;
+    const libPromise = globalThis.pdfjsLib
+        ? Promise.resolve(globalThis.pdfjsLib)
+        : (typeof initializePDFjs === 'function' ? initializePDFjs().catch(() => null) : Promise.resolve(null));
+    libPromise.then(pdfjsLib => {
+        if (!pdfjsLib || state.aborted || state.adopted || state.loadingTask) return;
+        if (typeof pdfjsLib.PDFDataRangeTransport !== 'function') return;
+        const task = openPrefetchedPdfTask$$module$synpdf(pdfjsLib, prefetched, function (err) {
+            if (typeof state.onRangeError === 'function') state.onRangeError(err);
+        });
+        if (!task) return;
+        state.loadingTask = task;
+        task.promise.then(doc => {
+            if (state.aborted || !doc || typeof doc.getPage !== 'function') return;
+            // Pre-decode Page 1 (and its image stream) in the warm worker while the
+            // user is still selecting a recording or awaiting piece metadata.
+            doc.getPage(1).then(page => {
+                if (!state.aborted && page && typeof page.getOperatorList === 'function') {
+                    page.getOperatorList().catch(() => {});
+                }
+            }).catch(() => {});
+        }).catch(() => {});
+    }).catch(() => {});
 }
 
 function startTailRangeFetch$$module$synpdf(url, tail, expectedTotal, entry, controller, pendingRanges) {
@@ -2165,6 +2253,9 @@ function prefetchPdfUrl$$module$synpdf(url, knownLength = 0) {
     const state = {
         url,
         aborted: false,
+        adopted: false,
+        loadingTask: null,
+        onRangeError: null,
         headController,
         tailController,
         promise: null
@@ -2298,8 +2389,11 @@ function prefetchPdfUrl$$module$synpdf(url, knownLength = 0) {
         };
     })();
 
-    // Prevent unhandled rejection noise if the user switches pieces before readPdf consumes it.
-    state.promise.catch(() => {});
+    // Pre-open the PDFDocumentProxy + decode Page 1 in the warm worker as soon as
+    // head bytes arrive, and suppress unhandled rejection noise if abandoned.
+    state.promise.then(prefetched => {
+        prewarmPrefetchedDocument$$module$synpdf(state, prefetched);
+    }, () => {});
     return state;
 }
 
@@ -2631,8 +2725,28 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
             }, PDF_STALL_TIMEOUT_MS);
         };
 
-        // Create the complete indicator before the first progress event.
-        showPdfLoadingProgress$$module$synpdf();
+        const existingLib = globalThis.pdfjsLib;
+        const useFastTransport = dataType === 'url' &&
+            canUseFastRangeTransport$$module$synpdf(pdfData, existingLib);
+        let progressDelayTimer = null;
+        const clearProgressDelayTimer = function () {
+            if (progressDelayTimer != null && typeof clearTimeout === 'function') {
+                clearTimeout(progressDelayTimer);
+                progressDelayTimer = null;
+            }
+        };
+        if (useFastTransport && typeof setTimeout === 'function') {
+            // Avoid flashing "Loading score…" when prefetched/cached PDFs render in < 180 ms.
+            progressDelayTimer = setTimeout(function () {
+                progressDelayTimer = null;
+                if (isCurrentPdfLoad$$module$synpdf(loadParams, attempt) && shouldUpdate) {
+                    showPdfLoadingProgress$$module$synpdf();
+                }
+            }, 180);
+        } else {
+            // Create the complete indicator before the first progress event.
+            showPdfLoadingProgress$$module$synpdf();
+        }
 
         // Debugging: Log PDF.js config
         const pdfjsOptions = {
@@ -2651,48 +2765,46 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
         let loadingTask;
         let isFastRangeMode = false;
         try {
-            const existingLib = globalThis.pdfjsLib;
-            const useFastTransport = dataType === 'url' &&
-                canUseFastRangeTransport$$module$synpdf(pdfData, existingLib);
             const prefetchState = useFastTransport
                 ? prefetchPdfUrl$$module$synpdf(pdfData, 0)
                 : null;
             const pdfjsLib = existingLib || await initializePDFjs();
             // A different score may have been selected while the module loaded.
-            if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+            if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) {
+                clearProgressDelayTimer();
+                return;
+            }
+
+            const sharedWorker = (typeof getSharedPdfWorker$$module$synpdf === 'function')
+                ? getSharedPdfWorker$$module$synpdf(pdfjsLib)
+                : null;
+            if (sharedWorker) pdfjsOptions.worker = sharedWorker;
 
             if (prefetchState && typeof pdfjsLib.PDFDataRangeTransport === 'function') {
                 const prefetched = await prefetchState.promise;
-                if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
+                if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) {
+                    clearProgressDelayTimer();
+                    return;
+                }
                 if (activePdfPrefetch$$module$synpdf === prefetchState) {
                     activePdfPrefetch$$module$synpdf = null;
                 }
-                if (prefetched && prefetched.mode === 'full') {
+                prefetchState.adopted = true;
+                if (prefetchState.loadingTask) {
                     isFastRangeMode = true;
-                    loadingTask = pdfjsLib.getDocument({
-                        data: prefetched.data,
-                        verbosity: 1,
-                        disableFontFace: true
-                    });
-                } else if (prefetched && prefetched.mode === 'range') {
+                    loadingTask = prefetchState.loadingTask;
+                    prefetchState.onRangeError = function (rangeError) {
+                        handlePdfLoadFailure$$module$synpdf(loadingTask, rangeError, loadParams, attempt);
+                    };
+                } else if (prefetched && (prefetched.mode === 'full' || prefetched.mode === 'range')) {
                     isFastRangeMode = true;
-                    const rangeTransport = createFastPdfRangeTransport$$module$synpdf(
+                    loadingTask = openPrefetchedPdfTask$$module$synpdf(
                         pdfjsLib,
                         prefetched,
                         function (rangeError) {
                             handlePdfLoadFailure$$module$synpdf(loadingTask, rangeError, loadParams, attempt);
                         }
                     );
-                    loadingTask = pdfjsLib.getDocument({
-                        range: rangeTransport,
-                        length: prefetched.length,
-                        rangeChunkSize: PDF_RANGE_CHUNK_SIZE$$module$synpdf,
-                        disableRange: false,
-                        disableStream: true,
-                        disableAutoFetch: true,
-                        disableFontFace: true,
-                        verbosity: 1
-                    });
                 } else {
                     loadingTask = pdfjsLib.getDocument(pdfjsOptions);
                 }
@@ -2700,6 +2812,7 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
                 loadingTask = pdfjsLib.getDocument(pdfjsOptions);
             }
         } catch (error) {
+            clearProgressDelayTimer();
             if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt)) return;
             if (error && error.name === 'AbortError') return;
             // Import/startup or initial range failures happen before a loading task exists.
@@ -2748,6 +2861,7 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
         // Handle PDF load
         loadingTask.promise
             .then(async function (pdf) {
+                clearProgressDelayTimer();
                 if (!isCurrentPdfLoad$$module$synpdf(loadParams, attempt) ||
                     currentPdfLoadingTask$$module$synpdf !== loadingTask) return;
                 console.debug("[PDF] PDF.js loaded successfully");
@@ -2764,6 +2878,7 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
                 }
             })
             .catch(function (error) {
+                clearProgressDelayTimer();
                 handlePdfLoadFailure$$module$synpdf(loadingTask, error, loadParams, attempt);
             });
     }

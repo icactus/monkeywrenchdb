@@ -39,7 +39,12 @@
         return { ...data, ...(data.times_arr_data ? {} : recording), piece_id: piece.piece_id,
             piece_name: piece.piece_name, composer_last: piece.composer_last };
     }
+    function prefetchAsset(url) {
+        if (!url || !/^data\/library\/(catalog|pieces|metrics|times)\/[a-f0-9]{64}\.json$/.test(url)) return;
+        asset(url).catch(() => {});
+    }
     async function recording(data) {
+        if (data && !data.times_arr_data && data.times_url) prefetchAsset(data.times_url);
         const piece = await snapshot(selector(data));
         const current = recordingData(data, piece);
         const timesData = current.times_arr_data
@@ -48,6 +53,10 @@
         return { recordingData: current, timesData, piece };
     }
     async function prepare(data) {
+        // Overlap speculative immutable asset fetches with the freshness check;
+        // if an edit published a new hash, snapshot() returns the new URL below.
+        if (data && data.metric_url) prefetchAsset(data.metric_url);
+        if (data && !data.times_arr_data && data.times_url) prefetchAsset(data.times_url);
         const piece = await snapshot(selector(data));
         const part = piece.parts.find(row => Number(row.metric_arr_id) === Number(data.metric_arr_id));
         if (!part) throw new Error('This part is no longer available.');
@@ -59,5 +68,5 @@
         ]);
         return { recordingData: current, metricData, timesData, piece };
     }
-    window.MWLibrary = { catalog: () => snapshot(), piece: snapshot, prepare, recording };
+    window.MWLibrary = { catalog: () => snapshot(), piece: snapshot, prepare, recording, prefetchAsset };
 })();

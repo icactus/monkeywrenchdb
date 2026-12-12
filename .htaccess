@@ -3,6 +3,14 @@ RewriteEngine On
 # PDF.js modules must have a JavaScript MIME type for Safari's module loader.
 AddType text/javascript .mjs
 
+# Keep score PDFs warm in Cloudflare edge PoPs and browser disk cache so byte-range
+# loads hit the edge instead of waiting for full-file origin fills on cache misses.
+<IfModule mod_headers.c>
+    <FilesMatch "\.pdf$">
+        Header set Cache-Control "public, max-age=604800, s-maxage=2592000, stale-while-revalidate=86400"
+    </FilesMatch>
+</IfModule>
+
 RewriteRule ^ph/(.*)$ posthog_proxy.php?_ph_path=$1 [L,QSA]
 
 RewriteCond %{REQUEST_FILENAME} -f [OR]

@@ -1070,9 +1070,11 @@ $('#instruments-dropdown').change(function () {
             const updatedRecordingFullData = {
                 ...recordingFullData,
                 metric_arr_id: partData.metric_arr_id,
+                metric_url: partData.metric_url,
                 instrument_id: instrumentData.instrument_id,
                 instrument_name: instrumentData.displayText,
                 edition_label: instrumentData.edition_label,
+                pdf_bytes: instrumentData.pdf_bytes,
                 pdf_file_name: `${getPdfBaseDir()}${buildPdfFilename(window.MW.player.recordingData.piece_id, instrumentData.instrument_id, instrumentData.edition_label)}`
             };
 

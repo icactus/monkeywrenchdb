@@ -254,6 +254,68 @@ test('404 PDF error reports missing score immediately without retrying', async (
     assert.match(h.errors[0].text, /not found/i);
 });
 
+test('prefetch pre-opens PDFDocumentProxy and readPdf adopts it; abandoned prefetches destroy cleanly', async () => {
+    const bytesA = makeFakeBytes(300 * 1024, 3);
+    const bytesB = makeFakeBytes(300 * 1024, 7);
+    const h = setupHarness({ '/pdfs/1-1.pdf': bytesA, '/pdfs/2-1.pdf': bytesB });
+
+    // Simulate expanding Piece 1 on homepage — document pre-opens in background.
+    h.context.prefetchPdfForPart(1, 1, null, bytesA.byteLength);
+    await flush();
+    assert.equal(h.getDocumentCalls.length, 1, 'document pre-opens during prefetch');
+    assert.equal(h.getDocumentCalls[0].destroyed, 0);
+
+    // User instead expands Piece 2 without clicking Play on Piece 1.
+    h.context.prefetchPdfForPart(2, 1, null, bytesB.byteLength);
+    await flush();
+    assert.equal(h.getDocumentCalls[0].destroyed, 1, 'abandoned pre-opened document is destroyed cleanly');
+    assert.equal(h.getDocumentCalls.length, 2, 'Piece 2 pre-opens');
+
+    // User clicks Play on Piece 2 — readPdf adopts the already-open loadingTask without calling getDocument again.
+    await h.context.readPdf$$module$synpdf('/pdfs/2-1.pdf', 'url');
+    await flush();
+    assert.equal(h.getDocumentCalls.length, 2, 'readPdf adopts pre-opened loadingTask with zero duplicate getDocument');
+    assert.equal(h.built.length, 1);
+});
+
+test('MWLibrary.prepare overlaps known metric_url and times_url fetches with library-manifest.php', async () => {
+    const { fixtureUrl, fixtureFetch } = require('./library-fixture.cjs');
+    const libSource = fs.readFileSync(path.join(__dirname, '../js/library-data.js'), 'utf8');
+    const metricUrl = fixtureUrl('metrics', 'v1');
+    const timesUrl = fixtureUrl('times', 'v1');
+    const piece = {
+        piece_id: 1, composer_last: 'Beethoven', piece_name: 'Sym 1',
+        parts: [{ metric_arr_id: 42, instrument_id: 39, metric_url: metricUrl }],
+        recordings: [{ recording_id: 91, youtube_id: 'abc', offset_js: 0, times_url: timesUrl }]
+    };
+    const base = fixtureFetch({ pieces: [piece], assets: { [metricUrl]: [1000, {}], [timesUrl]: [{ t: 0 }] } });
+    let releaseManifest;
+    const manifestGate = new Promise(r => { releaseManifest = r; });
+    const started = [];
+    const context = vm.createContext({
+        URLSearchParams, structuredClone, window: {},
+        fetch: async (url, opts) => {
+            started.push(url);
+            if (url.includes('library-manifest.php')) await manifestGate;
+            return base(url, opts);
+        }
+    });
+    vm.runInContext(libSource, context);
+
+    const prep = context.window.MWLibrary.prepare({
+        piece_id: 1, metric_arr_id: 42, recording_id: 91,
+        metric_url: metricUrl, times_url: timesUrl
+    });
+    await flush();
+    // Before library-manifest.php even resolves, both immutable JSON assets are already fetching in parallel!
+    assert.ok(started.includes(metricUrl), 'metric_url started in parallel with library-manifest.php');
+    assert.ok(started.includes(timesUrl), 'times_url started in parallel with library-manifest.php');
+    releaseManifest();
+    const res = await prep;
+    assert.deepEqual(res.metricData, [1000, {}]);
+    assert.equal(started.filter(u => u === metricUrl).length, 1, 'metric_url fetched only once');
+});
+
 test('real PDF.js loads an /ObjStm-optimized multi-page PDF via FastPdfRangeTransport in 2 range requests', async () => {
     const samplePath = path.join(__dirname, '../pdfs/1-39.pdf');
     if (!fs.existsSync(samplePath)) return;
