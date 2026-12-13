@@ -20,6 +20,8 @@ from sync_new_recording import (
     slice_bundle_features,
     slice_ref_block,
     synthesize_no_repeat_variant,
+    synthesize_no_repeat_variants,
+    synthesize_second_half_repeat,
 )
 
 
@@ -197,3 +199,70 @@ def test_compact_feature_cache_removes_wav_and_hits_cache(tmp_path):
     base, mfcc, actual_start = slice_bundle_features(bundle2, 5.0, 17.0)
     assert base.shape[1] == 13 and mfcc.shape[1] == 38
     assert abs(actual_start - 5.0) < 0.05
+
+
+def test_outer_bounds_trims_intro_and_outro_channel_bumpers():
+    """Short YouTube intro/outro channel jingles separated by >=6s applause must be trimmed."""
+    sr = 22050
+    hop = 2048
+    dur = 200.0
+    n = int(round(dur * sr / hop))
+    nm = np.zeros(n, dtype=bool)
+    f = lambda sec: int(round(sec * sr / hop))
+    # 0..4s intro jingle, 4..20s entrance applause, 20..165s symphony, 165..197s ending applause, 197..200s outro logo
+    nm[f(4.0):f(20.0)] = True
+    nm[f(165.0):f(197.0)] = True
+    s, e = detect_outer_music_bounds({"nonmusic": nm, "hop": hop, "sr": sr, "duration": dur})
+    assert 19.0 <= s <= 21.0, f"Expected sym_start ~20s after intro jingle+applause, got {s:.2f}s"
+    assert 164.0 <= e <= 166.0, f"Expected sym_end ~165s before outro applause+logo, got {e:.2f}s"
+
+
+def test_da_capo_menuetto_to_finale_movement_break():
+    """Menuetto (0..39) -> Trio (40..59) -> Da Capo (0..39) -> Finale (60..119) must split cleanly."""
+    def _make_ref(gap_sec):
+        rows = []
+        t = 0.0
+        for m in range(0, 40):
+            rows.append({"mix": m, "t": t}); t += 1.0
+        for m in range(40, 60):
+            rows.append({"mix": m, "t": t}); t += 1.0
+        for m in range(0, 40):
+            rows.append({"mix": m, "t": t}); t += 1.0
+        t += gap_sec  # break at 39 -> 60 (da capo end -> finale start)
+        for m in range(60, 120):
+            rows.append({"mix": m, "t": t}); t += 1.0
+        rows.append({"mix": 120, "t": 9999.0})
+        return {"rows": rows}
+
+    recs = [_make_ref(7.0), _make_ref(6.5)]
+    breaks = detect_reference_movement_breaks(recs)
+    assert breaks == [(39, 60)], f"Expected da capo break [(39, 60)], got {breaks}"
+    ranges = build_movement_mix_ranges(recs, breaks)
+    # M1 must cover 0..59 (Menuetto + Trio + Da Capo), M2 covers 60..120
+    assert ranges == [("M1", 0, 59), ("M2", 60, 120)], f"Unexpected ranges: {ranges}"
+
+
+def test_binary_partial_repeat_and_second_half_sonata_repeat_synthesis():
+    fr = 22050 / 1024
+    # Binary |: 0..3 :||: 4..9 :|
+    bin_mixes = [0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 4, 5, 6, 7, 8, 9]
+    bin_rows = [{"mix": m, "t": float(i)} for i, m in enumerate(bin_mixes)]
+    bin_base = np.ones((int((len(bin_mixes) + 2) * fr), 13), dtype=np.float64)
+    variants = {lbl: [r["mix"] for r in rows] for lbl, _, rows in synthesize_no_repeat_variants(bin_base, bin_rows)}
+    assert "synthesized_skip_r2" in variants
+    # Taking 1st repeat (0..3 x2) and skipping 2nd repeat (4..9 x1)
+    assert variants["synthesized_skip_r2"] == [0, 1, 2, 3, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
+    assert variants["synthesized_skip_all"] == list(range(10))
+
+    # Sonata with exposition repeat only: Expo (0..19) x2 + SecondHalf (20..39)
+    son_mixes = list(range(20)) + list(range(20)) + list(range(20, 40))
+    son_rows = [{"mix": m, "t": float(i)} for i, m in enumerate(son_mixes)]
+    son_base = np.ones((int((len(son_mixes) + 2) * fr), 13), dtype=np.float64)
+    sh = synthesize_second_half_repeat(son_base, son_rows)
+    assert sh is not None
+    lbl, _, sh_rows = sh
+    assert lbl == "synthesized_add_2nd_half"
+    assert [r["mix"] for r in sh_rows] == list(range(20)) + list(range(20)) + list(range(20, 40)) + list(range(20, 40))
+
+
+

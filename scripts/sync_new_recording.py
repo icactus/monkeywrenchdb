@@ -161,6 +161,8 @@ def detect_outer_music_bounds(analysis):
 
     Never relies on target timestamps. Merges nearby non-music clusters separated by <= 1.5s
     so a brief cough or 'bravo' inside applause stays part of the applause cluster.
+    Also trims short YouTube channel intro/outro logo bumpers (<= 15s) when separated from
+    the main performance by a long (>= 6s) applause/silence block.
     """
     nm = analysis["nonmusic"]
     hop = analysis["hop"]
@@ -173,13 +175,23 @@ def detect_outer_music_bounds(analysis):
     sym_start = 0.0
     sym_end = dur
 
-    # Leading non-music cluster (reaches within 2.5s of file start)
-    if clusters and clusters[0][0] <= 2.5 and (clusters[0][1] - clusters[0][0]) >= 0.8:
-        sym_start = clusters[0][1]
+    # Leading non-music cluster (reaches within 2.5s of file start, OR follows a <= 15s channel intro jingle)
+    for cs, ce in clusters:
+        if cs <= 2.5 and (ce - cs) >= 0.8:
+            sym_start = max(sym_start, ce)
+        elif dur >= 60.0 and cs <= 15.0 and (ce - cs) >= 6.0:
+            sym_start = max(sym_start, ce)
+        else:
+            break
 
-    # Trailing non-music cluster (reaches within 2.5s of file end, lasts >= 2.0s)
-    if clusters and (dur - clusters[-1][1]) <= 2.5 and (clusters[-1][1] - clusters[-1][0]) >= 2.0:
-        sym_end = clusters[-1][0]
+    # Trailing non-music cluster (reaches within 2.5s of file end, OR precedes a <= 15s channel outro bumper)
+    for cs, ce in reversed(clusters):
+        if (dur - ce) <= 2.5 and (ce - cs) >= 2.0:
+            sym_end = min(sym_end, cs)
+        elif dur >= 60.0 and (dur - ce) <= 15.0 and (ce - cs) >= 6.0:
+            sym_end = min(sym_end, cs)
+        else:
+            break
 
     # Sanity guard: never trim away >80% of the file
     if sym_end - sym_start < max(5.0, 0.2 * dur):
@@ -507,7 +519,20 @@ def detect_reference_movement_breaks(ref_recs, min_gap_sec=6.0, min_ratio=4.0):
         ts = np.array([float(r["t"]) for r in rows[:n_mus]], dtype=np.float64)
         dts = np.diff(ts)
         ref_map = {}
-        for i in range(10, len(dts) - 10):
+        max_mix_seen = int(rows[0]["mix"])
+        for i in range(len(dts)):
+            m_prev = int(rows[i]["mix"])
+            m_next = int(rows[i + 1]["mix"])
+            if m_prev > max_mix_seen:
+                max_mix_seen = m_prev
+            # Only brand-new forward section entries (never backward repeat jumps or re-entries).
+            # Allowing m_next > max_mix_seen catches both normal breaks (308->309) AND
+            # da capo Menuetto/Scherzo -> Finale breaks (e.g. 513->538 jumping past Trio).
+            is_new_section = m_next > max_mix_seen
+            if m_next > max_mix_seen:
+                max_mix_seen = m_next
+            if i < 10 or i >= len(dts) - 10 or not is_new_section:
+                continue
             # Local neighborhood median excluding the candidate bar itself
             lo = max(0, i - 8)
             hi = min(len(dts), i + 9)
@@ -515,10 +540,7 @@ def detect_reference_movement_breaks(ref_recs, min_gap_sec=6.0, min_ratio=4.0):
             loc_med = float(np.median(nbrs)) if len(nbrs) else 1.0
             dt = float(dts[i])
             ratio = dt / max(loc_med, 0.25)
-            key = (int(rows[i]["mix"]), int(rows[i + 1]["mix"]))
-            # Only non-repeat forward transitions (mix_next == mix_prev + 1)
-            if key[1] != key[0] + 1:
-                continue
+            key = (m_prev, m_next)
             ref_map[key] = (dt, ratio)
             if dt >= min_gap_sec and ratio >= min_ratio:
                 candidate_votes[key] = candidate_votes.get(key, 0) + 1
@@ -548,15 +570,20 @@ def detect_reference_movement_breaks(ref_recs, min_gap_sec=6.0, min_ratio=4.0):
 
 
 def build_movement_mix_ranges(ref_recs, breaks):
-    """Build list of (name, mix_start, mix_end) ranges covering all bars."""
+    """Build list of (name, mix_start, mix_end) ranges covering all bars.
+
+    Uses m_next - 1 as the upper bound of the preceding movement so da capo breaks
+    like Menuetto (470..513) -> Trio (514..537) -> Da Capo (470..513) -> Finale (538..)
+    keep the entire Menuetto+Trio+DaCapo range (470..537) inside M3 cleanly.
+    """
     all_mixes = [int(r["mix"]) for rec in ref_recs for r in rec["rows"]]
     min_mix, max_mix = min(all_mixes), max(all_mixes)
     if not breaks:
         return [("M1", min_mix, max_mix)]
     ranges = []
     cur = min_mix
-    for idx, (m_end, m_next) in enumerate(breaks, start=1):
-        ranges.append((f"M{idx}", cur, m_end))
+    for idx, (_m_end, m_next) in enumerate(breaks, start=1):
+        ranges.append((f"M{idx}", cur, m_next - 1))
         cur = m_next
     ranges.append((f"M{len(breaks) + 1}", cur, max_mix))
     return ranges
@@ -733,26 +760,12 @@ def slice_ref_block(rec, y_full, block, pad_pre=0.5, final_decay_sec=3.5):
 # 4. Repeat-variant synthesis, N-ref template building, and N-way Huber fusion
 # ---------------------------------------------------------------------------
 
-def synthesize_no_repeat_variant(base, rows, *, sr=SR, hop_length=HOP):
-    """If `rows` contains a musical repeat (backward mix jump), synthesize the
-    no-repeat feature timeline and row list by excising the first pass + 1st ending.
-    Returns (nr_base, nr_rows) or None if no backward repeat jump exists.
-    """
-    mixes = [int(r["mix"]) for r in rows]
-    jump_idx = next((i for i in range(1, len(mixes)) if mixes[i] < mixes[i - 1]), None)
-    if jump_idx is None:
-        return None
-    # Locate start of first pass (first occurrence of mixes[jump_idx]) and end of 1st pass
-    repeat_target_mix = mixes[jump_idx]
-    first_start = next((i for i in range(jump_idx) if mixes[i] == repeat_target_mix), None)
-    if first_start is None:
-        return None
-    # Keep 0 .. first_start-1, then skip straight to jump_idx .. end!
-    # (Using the 2nd pass audio which transitions naturally into the 2nd ending!)
-    keep_indices = list(range(0, first_start)) + list(range(jump_idx, len(rows)))
+def _slice_keep_indices(base, rows, keep_indices, *, sr=SR, hop_length=HOP):
     frame_rate = sr / hop_length
     dur = (len(base) - 1) / frame_rate
     times = np.array([float(r["t"]) for r in rows], dtype=np.float64)
+    med_dt = float(np.median(np.diff(times))) if len(times) >= 2 else 1.0
+    med_dt = max(0.25, min(med_dt, 6.0))
 
     chunks = []
     lead_n = max(0, int(round(times[0] * frame_rate)))
@@ -760,16 +773,186 @@ def synthesize_no_repeat_variant(base, rows, *, sr=SR, hop_length=HOP):
         chunks.append(base[:lead_n])
     cur = lead_n
     nr_rows = []
-    for pos, idx in enumerate(keep_indices):
-        nr_rows.append({"mix": mixes[idx], "t": float(cur / frame_rate)})
+    n_keep = len(keep_indices)
+    for out_pos, idx in enumerate(keep_indices):
+        nr_rows.append({"mix": int(rows[idx]["mix"]), "t": float(cur / frame_rate)})
         t0 = times[idx]
-        t1 = times[idx + 1] if idx + 1 < len(rows) else min(dur, t0 + 1.0)
+        if idx + 1 < len(rows):
+            t1 = times[idx + 1]
+        elif out_pos + 1 < n_keep:
+            # Final bar repeated before jumping back: use typical bar length instead of long decay tail
+            t1 = min(dur, t0 + med_dt)
+        else:
+            t1 = min(dur, t0 + 1.0)
         f0 = int(np.clip(round(t0 * frame_rate), 0, len(base) - 1))
         f1 = int(np.clip(round(t1 * frame_rate), f0 + 1, len(base)))
         seg = base[f0:f1]
         chunks.append(seg)
         cur += len(seg)
     return np.ascontiguousarray(np.vstack(chunks), dtype=np.float64), nr_rows
+
+
+def synthesize_second_half_repeat(base, rows, *, sr=SR, hop_length=HOP):
+    """If `rows` is a sonata movement with a single exposition repeat
+    (Expo1 -> Expo2 -> SecondHalf), synthesize the double-repeat variant
+    (Expo1 -> Expo2 -> SecondHalf -> SecondHalf) for performances that also
+    take the development+recapitulation repeat (e.g. Mozart/Haydn finales).
+    Returns (lbl, nr_base, nr_rows) or None.
+    """
+    mixes = [int(r["mix"]) for r in rows]
+    jumps = [i for i in range(1, len(mixes)) if mixes[i] < mixes[i - 1]]
+    if len(jumps) != 1:
+        return None
+    j_idx = jumps[0]
+    first_start = next((i for i in range(j_idx - 1, -1, -1) if mixes[i] == mixes[j_idx]), None)
+    if first_start is None:
+        return None
+    expo_max_mix = max(mixes[first_start:j_idx])
+    second_half_start = next((i for i in range(j_idx, len(mixes)) if mixes[i] > expo_max_mix), None)
+    if second_half_start is None or (len(rows) - second_half_start) < 16:
+        return None
+    keep = list(range(len(rows))) + list(range(second_half_start, len(rows)))
+    nr_base, nr_rows = _slice_keep_indices(base, rows, keep, sr=sr, hop_length=hop_length)
+    return "synthesized_add_2nd_half", nr_base, nr_rows
+
+
+def discover_extra_repeat_from_audio(base_ref, rows_ref, base_tgt, path_ref_to_tgt, *, sr=SR, hop_length=HOP):
+    """Fallback general repeat discovery when target audio is substantially longer than
+    the best reference AND diagonal fit is poor (meaning the target takes a repeat that
+    no reference recording took—e.g. all references skipped M1's exposition repeat).
+
+    Uses coarse (~2 Hz) self-similarity on the target's chroma to locate the longest
+    contiguous repeated musical section (>= 15s), maps its endpoints back to reference
+    bar indices via `path_ref_to_tgt`, and synthesizes duplicating that bar span.
+    Returns (lbl, nr_base, nr_rows) or None.
+    """
+    frame_rate = sr / hop_length
+    stride = max(1, int(round(0.5 * frame_rate)))  # ~2 Hz (~0.5s/step)
+    c_tgt = base_tgt[::stride, :12].astype(np.float64)
+    n_t = len(c_tgt)
+    min_run = 30  # >= 15s repeated section
+    if n_t < 2 * min_run + 4:
+        return None
+
+    norms = np.linalg.norm(c_tgt, axis=1, keepdims=True)
+    c_tgt = np.divide(c_tgt, np.maximum(norms, 1e-8))
+    sim = c_tgt @ c_tgt.T  # (n_t, n_t)
+
+    # Scan off-diagonal lags for a strong contiguous repeat where pass 2 starts near pass 1's end
+    best_score = 0.0
+    best_seg = None  # (t1_start_step, t1_end_step, lag)
+    for lag in range(min_run, n_t - min_run):
+        diag = np.diag(sim, k=lag)
+        # Smooth with 5-step (2.5s) moving average to bridge brief ornament/phrasing differences
+        kernel = np.ones(5, dtype=np.float64) / 5.0
+        sm = np.convolve(diag, kernel, mode="same")
+        above = sm >= 0.80
+        for s_i, e_i in _contiguous_runs(above):
+            run_len = e_i - s_i
+            if run_len < min_run:
+                continue
+            # A genuine repeat has pass 2 starting right after pass 1 (allowing <= 12s 1st ending)
+            gap_steps = lag - run_len
+            if gap_steps < -4 or gap_steps > 24:
+                continue
+            score = float(run_len * np.mean(diag[s_i:e_i]))
+            if score > best_score:
+                best_score = score
+                best_seg = (s_i, e_i, lag)
+
+    if best_seg is None:
+        return None
+
+    s_step, e_step, lag = best_seg
+    t_sec_a = (s_step * stride) / frame_rate
+    t_sec_b = (e_step * stride) / frame_rate
+
+    # Map target timestamps back to reference frames via path_ref_to_tgt (N_p, 2)
+    p = np.asarray(path_ref_to_tgt, dtype=np.float64)
+    tgt_f_a = t_sec_a * frame_rate
+    tgt_f_b = t_sec_b * frame_rate
+    ref_f_a = float(np.interp(tgt_f_a, p[:, 1], p[:, 0]))
+    ref_f_b = float(np.interp(tgt_f_b, p[:, 1], p[:, 0]))
+    ref_t_a = ref_f_a / frame_rate
+    ref_t_b = ref_f_b / frame_rate
+
+    ref_times = np.array([float(r["t"]) for r in rows_ref], dtype=np.float64)
+    bar_a = int(np.argmin(np.abs(ref_times - ref_t_a)))
+    bar_b = int(np.argmin(np.abs(ref_times - ref_t_b)))
+    if bar_b - bar_a < 12:
+        return None
+    # Snap bar_a to 0 if within 2 bars of movement start, bar_b to end if within 2 bars of end
+    if bar_a <= 2:
+        bar_a = 0
+    if bar_b >= len(rows_ref) - 3:
+        bar_b = len(rows_ref) - 1
+
+    keep = (
+        list(range(0, bar_b + 1))
+        + list(range(bar_a, bar_b + 1))
+        + list(range(bar_b + 1, len(rows_ref)))
+    )
+    nr_base, nr_rows = _slice_keep_indices(base_ref, rows_ref, keep, sr=sr, hop_length=hop_length)
+    return f"synthesized_audio_repeat_{bar_a}_{bar_b}", nr_base, nr_rows
+
+
+def synthesize_no_repeat_variants(base, rows, *, sr=SR, hop_length=HOP, max_variants=6):
+    """Synthesize no-repeat variants by excising individual backward repeat passes
+    (and, for binary forms with 2-3 repeats, their combined excision).
+
+    Handles both single-repeat sonata forms and binary |: A :||: B :| forms where a
+    recording may take the first repeat and skip the second (or vice versa).
+    Returns list of (label, nr_base, nr_rows).
+    """
+    mixes = [int(r["mix"]) for r in rows]
+    spans = []  # (first_start, jump_idx)
+    for j_idx in range(1, len(mixes)):
+        if mixes[j_idx] < mixes[j_idx - 1]:
+            target_mix = mixes[j_idx]
+            # Most recent earlier occurrence of target_mix (handles da capo local repeats cleanly)
+            first_start = next((i for i in range(j_idx - 1, -1, -1) if mixes[i] == target_mix), None)
+            if first_start is not None and j_idx > first_start:
+                spans.append((first_start, j_idx))
+    if not spans:
+        return []
+
+    subsets = []
+    # Single-repeat excisions (e.g. skip repeat 1 only, skip repeat 2 only, ...)
+    for k, sp in enumerate(spans):
+        subsets.append((f"synthesized_skip_r{k + 1}", [sp]))
+    # Combined excision when 2-3 repeats exist (e.g. skip both A and B repeats)
+    if 2 <= len(spans) <= 3:
+        subsets.append(("synthesized_skip_all", list(spans)))
+
+    variants = []
+    seen_sigs = {tuple(mixes)}
+    for lbl, drop_spans in subsets:
+        if len(variants) >= max_variants:
+            break
+        keep = [
+            i for i in range(len(rows))
+            if not any(s <= i < e for s, e in drop_spans)
+        ]
+        if len(keep) < 2:
+            continue
+        sig = tuple(mixes[i] for i in keep)
+        if sig in seen_sigs:
+            continue
+        seen_sigs.add(sig)
+        nr_base, nr_rows = _slice_keep_indices(base, rows, keep, sr=sr, hop_length=hop_length)
+        variants.append((lbl, nr_base, nr_rows))
+    return variants
+
+
+def synthesize_no_repeat_variant(base, rows, *, sr=SR, hop_length=HOP):
+    """If `rows` contains a musical repeat (backward mix jump), synthesize the
+    no-repeat feature timeline and row list by excising the first pass + 1st ending.
+    Returns (nr_base, nr_rows) or None if no backward repeat jump exists.
+    """
+    variants = synthesize_no_repeat_variants(base, rows, sr=sr, hop_length=hop_length, max_variants=1)
+    if not variants:
+        return None
+    return variants[0][1], variants[0][2]
 
 
 def _sample_span(base, t_start, t_end, n_out, frame_rate):
@@ -1007,6 +1190,42 @@ def filter_reference_recordings(recs_map, target_youtube_id, *, explicit_ref_ids
     return eligible, skipped_dtw
 
 
+def check_youtube_embeddable(youtube_id, *, referer="https://monkeywrenchdb.org/", timeout=10.0):
+    """Pre-flight check whether a YouTube video is playable in third-party embeds.
+
+    Returns (is_embeddable, status, reason). Fails open (True, 'UNKNOWN', err) only on
+    transient network errors so offline/local tests aren't blocked.
+    """
+    import re
+    import urllib.request
+
+    url = f"https://www.youtube.com/embed/{youtube_id}"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "Referer": referer,
+            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            html = resp.read().decode("utf-8", errors="ignore")
+    except Exception as exc:
+        return True, "UNKNOWN", str(exc)
+
+    m_status = re.search(r'previewPlayabilityStatus\\":\{\\"status\\":\\"([^\\"]+)\\"', html)
+    if not m_status:
+        m_status = re.search(r'"previewPlayabilityStatus":\{"status":"([^"]+)"', html)
+    if not m_status:
+        return True, "UNKNOWN", ""
+    status = m_status.group(1)
+    m_reason = re.search(r'previewPlayabilityStatus\\":\{[^}]*\\"reason\\":\\"([^\\"]+)\\"', html)
+    if not m_reason:
+        m_reason = re.search(r'"previewPlayabilityStatus":\{[^}]*"reason":"([^"]+)"', html)
+    reason = m_reason.group(1) if m_reason else ""
+    return (status == "OK"), status, reason
+
+
 def sync_piece(
     piece_id,
     target_youtube_id,
@@ -1019,11 +1238,21 @@ def sync_piece(
     workers=None,
     run_mfcc=None,
     write_preview=True,
+    skip_embed_check=False,
     out_dir=None,
 ):
     t_start = time.time()
     n_workers = workers or min(6, max(2, (os.cpu_count() or 4) - 1))
     dtw_stack = 9 if dtw_hop == 2048 else (17 if dtw_hop == 1024 else max(3, int(round(0.75 * SR / dtw_hop)) | 1))
+
+    if not skip_embed_check:
+        ok_embed, embed_status, embed_reason = check_youtube_embeddable(target_youtube_id)
+        if not ok_embed:
+            raise RuntimeError(
+                f"YouTube video {target_youtube_id} is NOT embeddable on third-party sites "
+                f"(status={embed_status}, reason={embed_reason or 'blocked'}). "
+                f"Aborting before download (pass --skip-embed-check to override)."
+            )
 
     if from_db:
         piece, recs_map = load_piece_from_db(piece_id, set(ref_ids) if ref_ids else None)
@@ -1113,7 +1342,8 @@ def sync_piece(
             ref_mfccs.append(m_r)
             ref_rows_list.append(rows_r)
 
-        # Collect distinct repeat structures among references (+ synthesized no-repeat if all share a repeat)
+        # Collect distinct repeat structures among references (+ synthesized skip-repeat &
+        # 2nd-half repeat variants so both partial repeats and extra repeats are always covered)
         candidates = []  # (label, base, rows, source_idx_or_None)
         seen_sigs = set()
         for idx_r, (r, b_r, rows_r) in enumerate(zip(ref_list, ref_bases, ref_rows_list)):
@@ -1121,44 +1351,103 @@ def sync_piece(
             if sig not in seen_sigs:
                 seen_sigs.add(sig)
                 candidates.append((f"ref_{r['recording_id']}", b_r, rows_r, idx_r))
-        if len(candidates) == 1:
-            nr = synthesize_no_repeat_variant(candidates[0][1], candidates[0][2], hop_length=dtw_hop)
-            if nr is not None:
-                nr_sig = tuple(int(x["mix"]) for x in nr[1])
-                if nr_sig not in seen_sigs:
-                    candidates.append(("synthesized_no_repeat", nr[0], nr[1], None))
+        longest_cand = max(candidates, key=lambda c: len(c[2]))
+        for s_lbl, s_base, s_rows in synthesize_no_repeat_variants(
+            longest_cand[1], longest_cand[2], hop_length=dtw_hop
+        ):
+            s_sig = tuple(int(x["mix"]) for x in s_rows)
+            if s_sig not in seen_sigs:
+                seen_sigs.add(s_sig)
+                candidates.append((s_lbl, s_base, s_rows, None))
+
+        tgt_blk_dur = len(base_t) * dtw_hop / SR
+        longest_ref_dur = len(longest_cand[1]) * dtw_hop / SR
+        if tgt_blk_dur > 1.15 * longest_ref_dur:
+            sh = synthesize_second_half_repeat(longest_cand[1], longest_cand[2], hop_length=dtw_hop)
+            if sh is not None:
+                sh_sig = tuple(int(x["mix"]) for x in sh[2])
+                if sh_sig not in seen_sigs:
+                    seen_sigs.add(sh_sig)
+                    candidates.append((sh[0], sh[1], sh[2], None))
 
         repeat_fit_report = {}
-        if len(candidates) == 1:
+        prebuilt_winner = None
+        need_repeat_check = (len(candidates) > 1) or (tgt_blk_dur > 1.15 * longest_ref_dur)
+        if not need_repeat_check:
             w_label, w_base, w_rows, w_idx = candidates[0]
         else:
-            win_test = int(round(90.0 * SR / dtw_hop))
-
             def _score_cand(cand):
                 lbl, b_c, rows_c, src_i = cand
-                stk_c = stack_features(b_c, dtw_stack, "centered")
+                # Score every candidate using the N-reference canonical template so all repeat
+                # structures share identical blended timbre & average tempo (no single-ref EQ bias!)
+                built = build_nref_timelines_and_template(
+                    b_c, rows_c, ref_bases, ref_rows_list,
+                    hop_length=dtw_hop, renormalize_chroma=True, tail_sec=1.5,
+                )
+                score_base = built[3] if len(ref_list) >= 2 else b_c
+                score_rows = built[4] if len(ref_list) >= 2 else rows_c
+                stk_c = stack_features(score_base, dtw_stack, "centered")
+                c_dur = len(score_base) * dtw_hop / SR
+                win_test = int(round(max(90.0, abs(tgt_blk_dur - c_dur) + 45.0) * SR / dtw_hop))
                 p, st = rust_warping_path_f32(stk_c, stk_t, window=win_test, max_workspace_bytes=1024 * 1024 * 1024)
                 avg_c = float(st["objective_squared"] / st["path_len"])
                 diffs = np.diff(p, axis=0)
                 diag_pct = float(100.0 * np.mean((diffs[:, 0] == 1) & (diffs[:, 1] == 1)))
-                return lbl, avg_c, diag_pct, len(rows_c), cand
+                return lbl, avg_c, diag_pct, len(rows_c), cand, built, p, score_base, score_rows
 
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(n_workers, len(candidates))) as ex:
                 scored = list(ex.map(_score_cand, candidates))
-            for lbl, avg_c, diag_pct, nbars, _ in scored:
+            for lbl, avg_c, diag_pct, nbars, _, _, _, _, _ in scored:
                 repeat_fit_report[lbl] = {"bars": nbars, "avg_sq_cost": avg_c, "diag_pct": diag_pct}
                 print(f"  Repeat fit [{lbl}, {nbars} bars]: avg_sq_cost={avg_c:.2f}, diag={diag_pct:.1f}%", flush=True)
-            best_scored = min(scored, key=lambda x: x[1])
+
+            # Pick best among real reference repeat structures; only let a synthesized variant
+            # override the best real reference if it wins decisively (>=4% lower cost & higher diag)
+            real_scored = [x for x in scored if not x[0].startswith("synthesized_")]
+            synth_scored = [x for x in scored if x[0].startswith("synthesized_")]
+            best_scored = min(real_scored, key=lambda x: x[1]) if real_scored else min(scored, key=lambda x: x[1])
+            if synth_scored and real_scored:
+                best_syn = min(synth_scored, key=lambda x: x[1])
+                if best_syn[1] <= 0.96 * best_scored[1] and best_syn[2] > best_scored[2]:
+                    best_scored = best_syn
+
+            # Fallback Layer 2: if target is still >15% longer than best candidate AND diagonal
+            # fit is poor (<82%), discover an unrepresented repeat directly from target audio
+            best_c_dur = len(best_scored[7]) * dtw_hop / SR
+            if best_scored[2] < 82.0 and tgt_blk_dur > 1.15 * best_c_dur:
+                extra = discover_extra_repeat_from_audio(
+                    best_scored[7], best_scored[8], base_t, best_scored[6], hop_length=dtw_hop
+                )
+                if extra is not None:
+                    e_lbl, e_base, e_rows = extra
+                    e_sig = tuple(int(x["mix"]) for x in e_rows)
+                    if e_sig not in seen_sigs:
+                        e_sc = _score_cand((e_lbl, e_base, e_rows, None))
+                        repeat_fit_report[e_sc[0]] = {
+                            "bars": e_sc[3], "avg_sq_cost": e_sc[1], "diag_pct": e_sc[2]
+                        }
+                        print(
+                            f"  Repeat fit [{e_sc[0]}, {e_sc[3]} bars]: "
+                            f"avg_sq_cost={e_sc[1]:.2f}, diag={e_sc[2]:.1f}%",
+                            flush=True,
+                        )
+                        if e_sc[1] <= 0.96 * best_scored[1] and e_sc[2] > best_scored[2]:
+                            best_scored = e_sc
+
             w_label, w_base, w_rows, w_idx = best_scored[4]
+            prebuilt_winner = best_scored[5]
             print(f"  => Selected repeat structure: {w_label} ({len(w_rows)} bars)", flush=True)
 
         # Build repeat-matched timelines for all N references + L2-normalized canonical template
-        matched_bases, matched_rows_list, has_ref, canon_base, canon_rows = (
-            build_nref_timelines_and_template(
-                w_base, w_rows, ref_bases, ref_rows_list,
-                hop_length=dtw_hop, renormalize_chroma=True, tail_sec=1.5,
+        if prebuilt_winner is not None:
+            matched_bases, matched_rows_list, has_ref, canon_base, canon_rows = prebuilt_winner
+        else:
+            matched_bases, matched_rows_list, has_ref, canon_base, canon_rows = (
+                build_nref_timelines_and_template(
+                    w_base, w_rows, ref_bases, ref_rows_list,
+                    hop_length=dtw_hop, renormalize_chroma=True, tail_sec=1.5,
+                )
             )
-        )
 
         # Run ALL forward + backward AVX2 f32 DTW passes IN PARALLEL across cores,
         # automatically widening the search band if any path presses against an active edge!
@@ -1383,6 +1672,7 @@ def main():
     ap.add_argument("--workers", type=int, default=None, help="Parallel worker threads")
     ap.add_argument("--mfcc", action="store_true", help="Force MFCC cross-feature pass (auto-enabled for 1 ref, skipped by default for 2+ refs)")
     ap.add_argument("--no-mfcc", action="store_true", help="Force-disable MFCC cross-feature pass")
+    ap.add_argument("--skip-embed-check", action="store_true", help="Skip YouTube third-party embeddability pre-flight check")
     ap.add_argument("--out-dir", help="Output directory")
     args = ap.parse_args()
 
@@ -1399,6 +1689,7 @@ def main():
         dtw_hop=args.hop,
         workers=args.workers,
         run_mfcc=run_mfcc,
+        skip_embed_check=args.skip_embed_check,
         out_dir=args.out_dir,
     )
 
