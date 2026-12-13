@@ -871,6 +871,7 @@
     // State
     window.metronomeEnabled = false;
     window.metronomeVolume = 0.5;
+    window.metronomeDelaySec = 0.05; // Delay click by +50ms so it lands on the audio beat while visual highlight keeps its read-ahead
     let metronomeAudioContext = null;
     let lastMetronomeDemix = -1;
     let metronomeInitialized = false;
@@ -989,11 +990,14 @@
             osc.frequency.value = 880;
             osc.type = 'square';
 
-            gain.gain.setValueAtTime(window.metronomeVolume * 0.5, metronomeAudioContext.currentTime);
-            gain.gain.exponentialRampToValueAtTime(0.001, metronomeAudioContext.currentTime + 0.05);
+            const delaySec = Math.max(0, Number(window.metronomeDelaySec) || 0);
+            const startTime = metronomeAudioContext.currentTime + delaySec;
 
-            osc.start(metronomeAudioContext.currentTime);
-            osc.stop(metronomeAudioContext.currentTime + 0.05);
+            gain.gain.setValueAtTime(window.metronomeVolume * 0.5, startTime);
+            gain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.05);
+
+            osc.start(startTime);
+            osc.stop(startTime + 0.05);
         } catch (e) {
             // Ignore audio errors
         }
