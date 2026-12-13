@@ -149,6 +149,60 @@ test('multi-band discovery reads pixels once per scan and refreshes them for the
     assert.equal(analyses[7].rgbSums[0], 6);
 });
 
+function scanReadings(printed, bands, slice = 0) {
+    const width = 800, height = 600;
+    const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
+    for (const staff of printed) {
+        for (let x = staff.xs.x1; x <= staff.xs.x2; x++) {
+            const tilt = Math.round((x - width / 2) / 75);
+            for (const y of staff.cs) pixelData.set([0, 0, 0, 255], ((y + tilt) * width + x) * 4);
+        }
+    }
+    const { context } = scanner(width);
+    let i = 0;
+    context.runStaffScanPass$$module$synpdf = () => {
+        const cxs = bands[i++] || [];
+        return { cxs, bxs: cxs.map(s => [s.xs.x1, s.xs.x2]) };
+    };
+    return plain(context.countPixMultiBands$$module$synpdf({ width, height, pixelData }, slice));
+}
+
+function readingAt(center, spacing = 10, left = 40) {
+    return { cs: [-2, -1, 0, 1, 2].map(i => center + spacing * i), xs: { x1: left, x2: 760 } };
+}
+
+test('multi-band scan drops unsupported rows above and below real tilted one-measure staves', () => {
+    const upper = readingAt(110), lower = readingAt(280);
+    const above = readingAt(77), below = readingAt(322, 10, 200);
+    const bands = [[above, upper, lower], [upper, lower, below]];
+    const page = scanReadings([upper, lower], bands);
+    assert.deepEqual(page.cxs, [upper, lower]);
+    assert.deepEqual(page.bxs, [[40, 760], [40, 760]]);
+    assert.deepEqual(page.quarterSources, ['last_quarter', 'last_quarter']);
+    assert.deepEqual(scanReadings([upper, lower], bands, 2).cxs, [lower]);
+});
+
+test('corroborated five-line reading replaces a distorted divisi member with matching bounds and source', () => {
+    const upper = readingAt(100), lower = readingAt(205, 10, 55), next = readingAt(360);
+    const stretched = readingAt(227, 15);
+    const primary = [upper, stretched, next];
+    const printed = [upper, lower, next];
+    const page = scanReadings(printed, [primary, [lower], [readingAt(206)]]);
+    assert.deepEqual(page.cxs, printed);
+    assert.deepEqual(page.bxs[1], [55, 760]);
+    assert.deepEqual(page.quarterSources, ['last_quarter', 'first_quarter', 'last_quarter']);
+    assert.equal(page.quarterDebug.addedAlternateCount, 1);
+    assert.deepEqual(scanReadings(printed, [primary, [lower]]).cxs, primary);
+    assert.deepEqual(scanReadings([], [primary, [lower], [lower]]).cxs, primary);
+});
+
+test('preserve close printed staves, an isolated faint staff and a short independent fragment', () => {
+    const upper = readingAt(100), lower = readingAt(145);
+    const faint = readingAt(300), fragment = readingAt(340, 10, 590);
+    const systems = [upper, lower, faint, fragment];
+    assert.deepEqual(scanReadings([upper, lower, fragment], [systems]).cxs, systems);
+});
+
 function gapFixture(missingStaffIsPrinted) {
     const width = 800, height = 535;
     const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);

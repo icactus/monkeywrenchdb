@@ -2072,7 +2072,86 @@ function medianNumber$$module$synpdf(values) {
     return sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
 }
 
-function mergeStaffScanPasses$$module$synpdf(passes, pageWidth) {
+// A scan band can reconstruct five lines from only two peaks. Check disputed
+// readings against the printed lines before fitting, pairing or finding bars.
+function resolveStaffReadings$$module$synpdf(merged, width, analysis) {
+    if (!analysis.rgbSums || !merged.length) return merged;
+    var pixels = analysis.rgbSums;
+    var pageSpacing = medianNumber$$module$synpdf(merged.map(entry => entry.spacing));
+    if (pageSpacing < 3) return merged;
+
+    function eligible(entry) {
+        return entry.system.cs.length === 5 && entry.span > 0 && entry.spacing >= 3;
+    }
+    function overlaps(a, b) {
+        var left = Math.max(a.system.xs.x1, b.system.xs.x1);
+        var right = Math.min(a.system.xs.x2, b.system.xs.x2);
+        return right - left >= 0.65 * Math.max(a.span, b.span);
+    }
+
+    // Count short horizontal ink runs, allowing a common vertical shift at
+    // each column for scan tilt and a smaller tolerance for line thickness.
+    function support(candidate) {
+        if (candidate.support !== undefined) return candidate.support;
+        var { system, spacing, span } = candidate;
+        var radius = Math.max(1, Math.round(spacing * 0.18));
+        var shift = Math.ceil(Math.min(spacing, pageSpacing));
+        var supported = 0;
+        var columns = 13;
+        var counts = new Uint8Array(2 * shift + 1);
+        for (var col = 0; col < columns; col++) {
+            var x = system.xs.x1 + span * (col + 0.5) / columns;
+            counts.fill(0);
+            for (var line of system.cs) {
+                var lastRun = -Infinity;
+                for (var dy = -shift - radius; dy <= shift + radius; dy++) {
+                    var row = Math.round(line) + dy;
+                    var ink = 0;
+                    for (var dx = -3; dx <= 3; dx++) {
+                        var sample = Math.round(x + dx * spacing / 4);
+                        if (sample >= 0 && sample < width && pixels[row * width + sample] < 648) ink++;
+                    }
+                    if (ink >= 5) lastRun = dy;
+                    // The window ending at dy covers the shift dy - radius.
+                    if (dy >= -shift + radius && dy - lastRun <= 2 * radius) counts[dy + shift - radius]++;
+                }
+            }
+            if (counts.includes(5)) supported++;
+        }
+        candidate.support = supported / columns;
+        return candidate.support;
+    }
+
+    var selected = merged.map(function (current) {
+        if (!eligible(current) || current.alternates.length < 2) return current;
+        // A distorted primary scan can hide an intact staff from other bands.
+        // Require two independent bands to agree before changing the reading.
+        var nearby = current.alternates.filter(other => eligible(other) &&
+            Math.abs(other.center - current.center) <= 2.5 * pageSpacing && overlaps(current, other));
+        var best = current;
+        for (var other of nearby) {
+            if (Math.abs(other.spacing - current.spacing) < 0.2 * pageSpacing &&
+                Math.abs(other.center - current.center) < pageSpacing) continue;
+            if (Math.abs(other.spacing - pageSpacing) > 0.2 * pageSpacing ||
+                !nearby.some(peer => peer.source !== other.source &&
+                    Math.abs(peer.center - other.center) < 0.5 * pageSpacing &&
+                    Math.abs(peer.spacing - other.spacing) < 0.15 * pageSpacing)) continue;
+            if (support(other) >= 0.6 && support(other) > support(best) &&
+                support(other) - support(current) >= 0.4) best = other;
+        }
+        return best;
+    });
+
+    // Never reject an isolated or genuinely printed staff for having few bars.
+    // A ghost must have weak line evidence and overlap a strong neighbour.
+    return selected.filter(function (candidate) {
+        return !eligible(candidate) || !selected.some(other => other !== candidate && eligible(other) &&
+                Math.abs(candidate.center - other.center) <= 4.5 * pageSpacing &&
+                overlaps(candidate, other) && support(candidate) <= 0.2 && support(other) >= 0.6);
+    });
+}
+
+function mergeStaffScanPasses$$module$synpdf(passes, pageWidth, analysis) {
     var merged = [];
     var debug = {};
 
@@ -2089,22 +2168,18 @@ function mergeStaffScanPasses$$module$synpdf(passes, pageWidth) {
             var typicalWidth = medianNumber$$module$synpdf(baselineWidths);
             var minimumAlternateWidth = typicalWidth ? typicalWidth * 0.70 : Number(pageWidth || 0) * 0.55;
             var tooNarrow = !isBaseline && minimumAlternateWidth > 0 && width < minimumAlternateWidth;
-            var duplicate = !isBaseline && merged.some(function (existing) {
-                var existingCenter = getStaffSystemCenter$$module$synpdf(existing.system);
-                var existingSpatium = getStaffSystemSpatium$$module$synpdf(existing.system);
-                // The old 1.75-spatium tolerance treated visibly displaced readings of
-                // the same staff as two systems. Single-staff systems are much farther
-                // apart than three spatia, so this remains conservative.
-                var tolerance = Math.max(20, Math.round(3 * Math.max(spatium, existingSpatium)));
-                return center !== null && existingCenter !== null && Math.abs(center - existingCenter) <= tolerance;
-            });
-            if (tooNarrow || duplicate) return;
-            merged.push({
-                system: system,
+            if (tooNarrow) return;
+            var entry = {
+                system, source, isBaseline, center, spacing: spatium, span: width,
                 barlines: Array.isArray(pageData.bxs) ? pageData.bxs[index] : [],
-                source: source,
-                isBaseline: isBaseline
+                alternates: []
+            };
+            var duplicate = !isBaseline && merged.find(function (existing) {
+                var tolerance = Math.max(20, Math.round(3 * Math.max(spatium, existing.spacing)));
+                return center !== null && existing.center !== null && Math.abs(center - existing.center) <= tolerance;
             });
+            if (duplicate) duplicate.alternates.push(entry);
+            else merged.push(entry);
         });
     }
 
@@ -2112,6 +2187,7 @@ function mergeStaffScanPasses$$module$synpdf(passes, pageWidth) {
         appendPageSystems(pass && pass.result, pass && pass.source || ('pass_' + index), index === 0);
     });
 
+    if (analysis) merged = resolveStaffReadings$$module$synpdf(merged, pageWidth, analysis);
     merged.sort(function (a, b) {
         return (getStaffSystemCenter$$module$synpdf(a.system) || 0) -
             (getStaffSystemCenter$$module$synpdf(b.system) || 0);
@@ -2228,7 +2304,7 @@ function countPixMultiBands$$module$synpdf(image, sliceIndex, scanOptions) {
         skipn$$module$synpdf = previousSkipn;
     }
 
-    var merged = mergeStaffScanPasses$$module$synpdf(passes, image.width);
+    var merged = mergeStaffScanPasses$$module$synpdf(passes, image.width, analysis);
     if (sliceIndex) {
         var selectedIndex = Math.max(0, parseInt(sliceIndex) - 1);
         merged.cxs = merged.cxs.slice(selectedIndex, selectedIndex + 1);
