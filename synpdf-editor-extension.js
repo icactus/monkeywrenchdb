@@ -812,6 +812,7 @@
             times_arr_data: JSON.stringify(deTijden),
             offset_js: getOffset() || 0,
             youtube_id: getYoutubeId(),
+            sync_source: 'dtw',
             conductor_name: conductor,  // Match PHP field name
             ensemble_name: ensemble,    // Match PHP field name
             year: year

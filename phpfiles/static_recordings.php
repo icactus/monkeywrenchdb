@@ -34,6 +34,12 @@ function findPieceRecordingsExportDir(?string $preferredRoot = null): ?string
 
 function buildPieceRecordingsPayload(mysqli $mysqli, int $pieceId): ?array
 {
+    $hasSyncSource = false;
+    $colCheck = $mysqli->query("SHOW COLUMNS FROM recordings LIKE 'sync_source'");
+    if ($colCheck !== false && $colCheck->num_rows > 0) {
+        $hasSyncSource = true;
+    }
+    $syncSelect = $hasSyncSource ? ', r.sync_source' : '';
     $stmt = $mysqli->prepare("
         SELECT
             p.piece_id,
@@ -44,7 +50,7 @@ function buildPieceRecordingsPayload(mysqli $mysqli, int $pieceId): ?array
             r.offset_js,
             r.year,
             r.conductor_name,
-            r.ensemble_name
+            r.ensemble_name{$syncSelect}
         FROM pieces p
         JOIN composers c ON p.composer_id = c.composer_id
         LEFT JOIN recordings r ON p.piece_id = r.piece_id
@@ -74,6 +80,7 @@ function buildPieceRecordingsPayload(mysqli $mysqli, int $pieceId): ?array
                 'year' => $row['year'],
                 'conductor_name' => $row['conductor_name'],
                 'ensemble_name' => $row['ensemble_name'],
+                'sync_source' => $hasSyncSource ? ($row['sync_source'] ?: 'manual') : 'manual',
             ];
         }
     }

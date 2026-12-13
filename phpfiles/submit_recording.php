@@ -59,6 +59,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         $offset_js = number_format($offset_js, 2, '.', ''); // Format to two decimal places
     }
     $times_arr_data = $_POST['times_arr_data'] ?? null;
+    $sync_source = (isset($_POST['sync_source']) && $_POST['sync_source'] === 'dtw') ? 'dtw' : 'manual';
     if (!is_string($times_arr_data) || !$piece_id || !is_string($youtube_id) ||
         $offset_js === false || $offset_js === null) {
         http_response_code(400);
@@ -68,6 +69,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         $recording_id = mwSyncSubmitRecording($mysqli, $user_id, [
             'conductor_name' => $conductor_name, 'ensemble_name' => $ensemble_name,
             'year' => $year, 'piece_id' => $piece_id, 'youtube_id' => $youtube_id,
+            'sync_source' => $sync_source,
             'offset_js' => $offset_js, 'times_arr_data' => $times_arr_data,
         ]);
     } catch (InvalidArgumentException $e) {

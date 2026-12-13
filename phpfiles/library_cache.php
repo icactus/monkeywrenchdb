@@ -185,12 +185,19 @@ function mwLibraryBuildPiece(mysqli $db, int $pieceId, string $root): ?array
         $piece['parts'][] = $row;
     }
     $stmt->close();
-    $stmt = $db->prepare('SELECT recording_id, youtube_id, offset_js, year, conductor_name, ensemble_name, times_arr_data
-        FROM recordings WHERE piece_id = ? ORDER BY year, conductor_name, ensemble_name, recording_id');
+    $hasSyncSource = false;
+    $colCheck = $db->query("SHOW COLUMNS FROM recordings LIKE 'sync_source'");
+    if ($colCheck !== false && $colCheck->num_rows > 0) {
+        $hasSyncSource = true;
+    }
+    $syncSelect = $hasSyncSource ? ', sync_source' : '';
+    $stmt = $db->prepare("SELECT recording_id, youtube_id, offset_js, year, conductor_name, ensemble_name{$syncSelect}, times_arr_data
+        FROM recordings WHERE piece_id = ? ORDER BY year, conductor_name, ensemble_name, recording_id");
     $stmt->bind_param('i', $pieceId); $stmt->execute();
     foreach ($stmt->get_result() as $row) {
         $json = $row['times_arr_data']; unset($row['times_arr_data']);
         $row['recording_id'] = (int) $row['recording_id'];
+        $row['sync_source'] = $hasSyncSource ? ($row['sync_source'] ?: 'manual') : 'manual';
         $row['times_url'] = $json ? mwLibraryPublish($root, 'times', $json) : null;
         $piece['recordings'][] = $row;
     }

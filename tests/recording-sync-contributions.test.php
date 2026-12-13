@@ -122,6 +122,19 @@ try {
     $db->query("DELETE FROM recordings WHERE recording_id=$newId");
     check($db->query("SELECT recording_id FROM recording_sync_contributions WHERE recording_id=$newId")->num_rows === 1, 'Deleting a recording retains contribution history.');
 
+    // DTW-generated recordings store sync_source='dtw' and skip leaderboard credit.
+    $db->query(file_get_contents($root . '/docs/migrations/2026-12-recordings-sync-source.sql'));
+    $dtwRec = $recording;
+    $dtwRec['youtube_id'] = 'dtwvideo001';
+    $dtwRec['sync_source'] = 'dtw';
+    $dtwId = mwSyncSubmitRecording($db, 2, $dtwRec);
+    $dtwRow = $db->query("SELECT sync_source FROM recordings WHERE recording_id=$dtwId")->fetch_assoc();
+    check($dtwRow['sync_source'] === 'dtw', 'DTW submissions record sync_source=dtw.');
+    check((int) $db->query("SELECT COUNT(*) FROM recording_sync_contributions WHERE recording_id=$dtwId")->fetch_row()[0] === 0, 'DTW submissions skip leaderboard credit.');
+    check(mwSyncSubmitRecording($db, 2, $dtwRec) === $dtwId, 'Identical DTW retry reuses its recording cleanly.');
+    $badSource = $dtwRec; $badSource['youtube_id'] = 'badsource01'; $badSource['sync_source'] = 'robot';
+    rejects(fn() => mwSyncSubmitRecording($db, 2, $badSource), 'Invalid sync_source is rejected.');
+
     $badUser = $recording; $badUser['youtube_id'] = 'baduser0001';
     $before = $db->query('SELECT COUNT(*) FROM recordings')->fetch_row()[0];
     $beforeCache = file_get_contents(MW_SYNC_LEADERBOARD_CACHE_PATH);

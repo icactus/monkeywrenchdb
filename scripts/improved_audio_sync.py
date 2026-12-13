@@ -1,5 +1,6 @@
 import os
 import subprocess
+import time
 import numpy as np
 import librosa
 import yt_dlp
@@ -14,6 +15,11 @@ import multiprocessing
 #_pool_f2_hires = None
 
 from dtaidistance import dtw_cc, dtw_ndim
+
+try:
+    from .dtw_diagnostics import analyze_path_band, timestamp_band_clearance
+except ImportError:
+    from dtw_diagnostics import analyze_path_band, timestamp_band_clearance
 
 
 def _micro_refine_core(y1_slice, y2_slice, t1_local_sec, t2_est_local_sec, y1_start_sec, y2_start_sec, sr):
@@ -262,7 +268,18 @@ class AudioSync:
     Uses Sakoe-Chiba band constraint for memory efficiency.
     """
     
-    def __init__(self, sr=22050, hop_length=2048, cache_dir="audio_cache"):
+    def __init__(self, sr=22050, hop_length=2048, cache_dir="audio_cache",
+                 dtw_backend="c", dtw_window_sec=30.0,
+                 dtw_max_workspace_bytes=512 * 1024 * 1024):
+        if dtw_backend not in ("c", "rust"):
+            raise ValueError(f"Unknown DTW backend: {dtw_backend}")
+        if dtw_window_sec is not None and (not np.isfinite(dtw_window_sec) or dtw_window_sec <= 0):
+            raise ValueError("dtw_window_sec must be positive or None for unrestricted DTW")
+        if not isinstance(dtw_max_workspace_bytes, (int, np.integer)) or dtw_max_workspace_bytes < 1:
+            raise ValueError("dtw_max_workspace_bytes must be a positive integer")
+        self.dtw_backend = dtw_backend
+        self.dtw_window_sec = dtw_window_sec
+        self.dtw_max_workspace_bytes = int(dtw_max_workspace_bytes)
         self.sr = sr
         self.hop_length = hop_length
         self.cache_dir = cache_dir
@@ -276,6 +293,9 @@ class AudioSync:
         
         if not os.path.exists(cache_dir):
             os.makedirs(cache_dir)
+
+    def _dtw_window_frames(self):
+        return 0 if self.dtw_window_sec is None else max(1, int(self.dtw_window_sec * self.sr / self.hop_length))
 
     def _summarize_path_runs(self, path):
         """
@@ -383,7 +403,7 @@ class AudioSync:
 
 
     def download_audio(self, youtube_url, output_name):
-        """Downloads audio from YouTube using yt-dlp."""
+        """Downloads audio from YouTube using yt-dlp (robust: see fetch_audio)."""
         output_path = os.path.join(self.cache_dir, f"{output_name}.m4a")
         if os.path.exists(output_path):
             print(f"  [Cache hit] {output_path}")
@@ -391,16 +411,30 @@ class AudioSync:
 
         print(f"  Downloading {youtube_url}...")
         ydl_opts = {
-            'format': 'm4a/bestaudio/best',
+            'format': '140/bestaudio[ext=m4a]/bestaudio/best',
             'outtmpl': output_path.replace('.m4a', ''),
             'postprocessors': [{
                 'key': 'FFmpegExtractAudio',
                 'preferredcodec': 'm4a',
             }],
             'quiet': True,
+            'retries': 10,
+            'fragment_retries': 10,
+            'retry_sleep': {'http': 2, 'fragment': 2, 'extractor': 5},
+            'socket_timeout': 30,
+            'force_ipv4': True,
+            'concurrent_fragments': 1,
+            'sleep_interval_requests': 2,
+            'extractor_args': {'youtube': {'player_client': ['android', 'ios', 'mweb', 'web']}},
         }
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            ydl.download([youtube_url])
+        try:
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([youtube_url])
+        except Exception:
+            time.sleep(3)
+            ydl_opts['extractor_args'] = {'youtube': {'player_client': ['ios', 'mweb']}}
+            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+                ydl.download([youtube_url])
         return output_path
 
     def _ensure_wav(self, m4a_path):
@@ -425,7 +459,29 @@ class AudioSync:
             print(f"  [Cache hit] {wav_path}")
         return wav_path
 
-    def extract_features(self, y, hop_length, saliency_threshold=0.05, y_harmonic=None, n_stack=15, feature_mode="chroma_onset20"):
+    @staticmethod
+    def stack_temporal_features(features, n_stack, layout="causal"):
+        """Add causal or symmetric temporal context to (dims, frames) features."""
+        if n_stack <= 1:
+            return features
+        if layout == "causal":
+            return librosa.feature.stack_memory(features, n_steps=n_stack, delay=1)
+        if layout != "centered":
+            raise ValueError(f"Unknown temporal stack layout: {layout}")
+        if n_stack % 2 == 0:
+            raise ValueError("Centered temporal stack depth must be odd")
+
+        radius = n_stack // 2
+        padded = np.pad(features, ((0, 0), (radius, radius)), mode="edge")
+        frame_count = features.shape[1]
+        return np.vstack([
+            padded[:, radius + offset:radius + offset + frame_count]
+            for offset in range(-radius, radius + 1)
+        ])
+
+    def extract_features(self, y, hop_length, saliency_threshold=0.05, y_harmonic=None,
+                         n_stack=15, feature_mode="chroma_onset20", stack_layout="causal",
+                         analysis_n_fft=2048, pitch_tuning=None):
         """
         Extracts features with zero-cost silence matching.
         
@@ -436,10 +492,14 @@ class AudioSync:
         - "chroma_onset": Chroma + onset (5x) = 13 dims
         - "chroma_onset1": Chroma + onset (1x) = 13 dims
         - "chroma_onset10": Chroma + onset (10x) = 13 dims
+
+        analysis_n_fft controls HPSS, RMS and onset window lengths; its default
+        preserves existing extraction. pitch_tuning optionally supplies a
+        separately estimated chroma tuning (None retains automatic estimation).
         """
         # 1. HPSS: Separate harmonic content from percussive noise
         if y_harmonic is None:
-            y_harmonic, _ = librosa.effects.hpss(y)
+            y_harmonic, _ = librosa.effects.hpss(y, n_fft=analysis_n_fft)
         
         # 2. Pitch content (Chroma or CQT)
         if feature_mode.startswith("cqt_onset"):
@@ -452,12 +512,13 @@ class AudioSync:
             pitch_feature = cqt_db / (cqt_db.max() + 1e-8)
         else:
             # Standard Chroma (Harmonic content) - KEY for music alignment
-            chroma_raw = librosa.feature.chroma_cqt(y=y_harmonic, sr=self.sr, hop_length=self.hop_length)
+            chroma_raw = librosa.feature.chroma_cqt(y=y_harmonic, sr=self.sr, hop_length=self.hop_length,
+                                                  tuning=pitch_tuning)
             # Normalize chroma
             pitch_feature = librosa.util.normalize(chroma_raw, axis=0)
         
         # Compute RMS energy for silence detection
-        rms = librosa.feature.rms(y=y, hop_length=self.hop_length)[0]
+        rms = librosa.feature.rms(y=y, hop_length=self.hop_length, frame_length=analysis_n_fft)[0]
         rms_norm = rms / (rms.max() + 1e-8)
 
         # Build features based on mode
@@ -474,7 +535,8 @@ class AudioSync:
                 features = np.vstack([pitch_feature[:, :min_len], chroma_delta[:, :min_len]])
             else:
                 # 4. Onset Strength (Rhythmic articulation)
-                onset_env = librosa.onset.onset_strength(y=y, sr=self.sr, hop_length=self.hop_length)
+                onset_env = librosa.onset.onset_strength(y=y, sr=self.sr, hop_length=self.hop_length,
+                                                        n_fft=analysis_n_fft)
                 onset_env = onset_env / (onset_env.max() + 1e-8)
                 
                 # Different weightings for onset
@@ -517,15 +579,7 @@ class AudioSync:
         # Adds temporal context to each frame to distinguish identical notes
         # (e.g. m.81 repeated in m.82). Even if the note is identical,
         # the *history* (previous frames) will differ.
-        if n_stack > 1:
-            # stack_memory creates [f_t, f_{t-1}, f_{t-2}...]
-            # effectively enforcing a matching "window" of features
-            features = librosa.feature.stack_memory(features, n_steps=n_stack, delay=1)
-            
-            # Since stack_memory pads with zeros or repeats, we might need to trim?
-            # Actually librosa usually handles it safely.
-            # But let's verify shape.
-            # print(f"  Stacked features (n={n_stack}): {features.shape}")
+        features = self.stack_temporal_features(features, n_stack, stack_layout)
 
         return features.T  # Return (frames, 26 * n_stack)
 
@@ -562,25 +616,26 @@ class AudioSync:
 
     def run_hybrid_sync(self, f1, f2):
         """
-        Calculates optimal DTW mapping using dtaidistance.
-        
-        Due to the O(N^2) memory scaling of the dtaidistance C-backend underlying matrix, 
-        this uses a larger hop_length (2048) by default, requiring ~4.3 GB of RAM
-        for a 35 minute track rather than 17.2 GB.
+        Calculate exact global DTW with compact C or opt-in packed Rust storage.
+        Rust bounds its per-call native workspace; input/extraction/other passes
+        remain separate memory costs. Neither backend performs local refinement.
         """
-        print(f"\n--- DTW Alignment (dtaidistance C-backend) ---")
+        print(f"\n--- DTW Alignment ({self.dtw_backend} backend) ---")
         print(f"  Sample Rate: {self.sr} Hz, Hop: {self.hop_length}")
         
         frame_rate = self.sr / self.hop_length
         
         print(f"  Resolution: {len(f1)} x {len(f2)} frames (~{frame_rate:.1f}Hz, ~{self.hop_length/self.sr*1000:.0f}ms/frame)")
         
-        # Sakoe-Chiba window: 30 seconds
-        window_sec = 30.0
-        window_frames = int(window_sec * frame_rate)
+        # dtaidistance window_type=0: band around both endpoint diagonals.
+        window_sec = self.dtw_window_sec
+        window_frames = self._dtw_window_frames()
         
-        print(f"  Sakoe-Chiba window: {window_frames} frames ({window_sec}s)")
-        print(f"  Computing DTW (dtaidistance)...")
+        if window_sec is None:
+            print("  DTW search: unrestricted")
+        else:
+            print(f"  DTW two-diagonal window: {window_frames} frames ({window_sec}s)")
+        print(f"  Computing DTW ({self.dtw_backend})...")
         
         import time
         start = time.time()
@@ -589,25 +644,57 @@ class AudioSync:
         f1_c = np.ascontiguousarray(f1, dtype=np.float64)
         f2_c = np.ascontiguousarray(f2, dtype=np.float64)
         
-        _, compact_paths = dtw_ndim.warping_paths_fast(
-            f1_c,
-            f2_c,
-            window=window_frames,
-            penalty=0.0,
-            compact=True,
-        )
-        print(
-            "  Compact DTW matrix: "
-            f"{compact_paths.shape[0]} x {compact_paths.shape[1]} "
-            f"({compact_paths.nbytes / 1024 / 1024:.1f} MB)"
-        )
-        path = dtw_cc.best_path_compact(
-            compact_paths,
+        if self.dtw_backend == "rust":
+            try:
+                from .rust_dtw import warping_path
+            except ImportError:
+                from rust_dtw import warping_path
+            path, native_stats = warping_path(f1_c, f2_c, window=window_frames,
+                                            max_workspace_bytes=self.dtw_max_workspace_bytes)
+            compact_width = min(len(f2_c) + 1, abs(len(f1_c) - len(f2_c)) + 2 * window_frames + 1) if window_frames else len(f2_c) + 1
+            print(f"  Packed traceback: {native_stats['trace_bytes'] / 1024 / 1024:.1f} MiB; "
+                  f"native workspace: {native_stats['workspace_bytes'] / 1024 / 1024:.1f} MiB")
+        else:
+            _, compact_paths = dtw_ndim.warping_paths_fast(
+                f1_c, f2_c, window=window_frames, penalty=0.0, compact=True,
+            )
+            compact_width = compact_paths.shape[1]
+            print(
+                "  Compact DTW matrix: "
+                f"{compact_paths.shape[0]} x {compact_width} "
+                f"({compact_paths.nbytes / 1024 / 1024:.1f} MB)"
+            )
+            path = dtw_cc.best_path_compact(
+                compact_paths, len(f1_c), len(f2_c), window=window_frames, penalty=0.0,
+            )
+
+        band_diagnostics = analyze_path_band(
+            path,
             len(f1_c),
             len(f2_c),
-            window=window_frames,
-            penalty=0.0,
+            window_frames,
+            self.hop_length,
+            self.sr,
         )
+        minimum_clearance = band_diagnostics["minimum_active_clearance_frames"]
+        minimum_clearance_sec = band_diagnostics["minimum_active_clearance_sec"]
+        print(
+            "  Band geometry: "
+            f"default two-diagonal band, equivalent compact width={compact_width}; "
+            f"recovered path requires window >= "
+            f"{band_diagnostics['required_window_frames_for_recovered_path']} frames "
+            f"({band_diagnostics['required_window_sec_for_recovered_path']:.3f}s)"
+        )
+        if minimum_clearance is None:
+            print("  Band clearance: no restrictive band edge exists for this matrix")
+        else:
+            print(
+                "  Band clearance: minimum "
+                f"{minimum_clearance} frames ({minimum_clearance_sec:.3f}s); "
+                f"touching={band_diagnostics['touching_boundary_path_points']}, "
+                f"within {band_diagnostics['near_boundary_threshold_frames']} frames="
+                f"{band_diagnostics['near_boundary_path_points']}"
+            )
 
         elapsed = time.time() - start
         print(f"  Path length: {len(path)}")
@@ -848,7 +935,24 @@ class AudioSync:
 
 
 
-    def map_timestamps(self, coarse_path, manual_timestamps_list, f1_coarse, f2_coarse, bwd_mapper=None, offset1=0, f1_hires=None, f2_hires=None, local_hop=256):
+    def map_timestamps(
+        self,
+        coarse_path,
+        manual_timestamps_list,
+        f1_coarse,
+        f2_coarse,
+        bwd_mapper=None,
+        offset1=0,
+        f1_hires=None,
+        f2_hires=None,
+        local_hop=256,
+        movement_pause_threshold_sec=3.0,
+        movement_pause_context_sec=8.0,
+        plateau_frame_tolerance=0.5,
+        mapping_mode="fractional_strict_plateau",
+        dtw_window_frames=None,
+        dtw_band_proximity_frames=3,
+    ):
         """
         Maps timestamps using the Global DTW Path + Bi-directional Anchoring,
         with optional high-resolution local cross-correlation refinement.
@@ -874,19 +978,114 @@ class AudioSync:
         import time
         t_start = time.time()
         
-        # Create interpolation function from global path
-        # Average all rec2 frames mapped to each rec1 frame (many-to-one DTW)
-        # This gives more stable estimates than taking the first match only
+        if mapping_mode not in ("legacy", "fractional_strict_plateau"):
+            raise ValueError(f"Unknown mapping_mode: {mapping_mode}")
+
+        if dtw_window_frames is None:
+            dtw_window_frames = self._dtw_window_frames()
+        band_diagnostics = analyze_path_band(
+            coarse_path,
+            len(f1_coarse),
+            len(f2_coarse),
+            dtw_window_frames,
+            self.hop_length,
+            self.sr,
+            proximity_frames=dtw_band_proximity_frames,
+        )
+
+        # Create interpolation functions from global path. Keep every path
+        # aggregation available so mapping changes are auditable without rerunning
+        # DTW.
         from collections import defaultdict
         frame_map = defaultdict(list)
         for i_frame, j_frame in coarse_path:
             frame_map[i_frame].append(j_frame)
         
         u_i = np.array(sorted(frame_map.keys()))
-        u_j_avg = np.array([np.mean(frame_map[k]) for k in u_i])
+        u_j_left = []
+        u_j_right = []
+        u_j_mean = []
+        u_j_median = []
+        frame_policy = {}
+        pause_candidates = []
+        pause_threshold_frames = movement_pause_threshold_sec * self.sr / self.hop_length
+
+        for k in u_i:
+            matches = frame_map[k]
+            min_j = float(min(matches))
+            max_j = float(max(matches))
+            mean_j = float(np.mean(matches))
+            median_j = float(np.median(matches))
+            span_frames = max_j - min_j
+            span_sec = span_frames * self.hop_length / self.sr
+            is_pause_plateau = span_frames >= pause_threshold_frames
+
+            info = {
+                "i_frame": int(k),
+                "rec1_time": float(k * self.hop_length / self.sr),
+                "rec2_start": float(min_j * self.hop_length / self.sr),
+                "rec2_end": float(max_j * self.hop_length / self.sr),
+                "span_sec": float(span_sec),
+                "policy": "right_edge_candidate" if is_pause_plateau else "mean",
+                "adjust_sec": float((max_j - mean_j) * self.hop_length / self.sr),
+            }
+            frame_policy[int(k)] = info
+            if is_pause_plateau:
+                pause_candidates.append(info)
+
+            u_j_left.append(min_j)
+            u_j_right.append(max_j)
+            u_j_mean.append(mean_j)
+            u_j_median.append(median_j)
+
+        u_j_left = np.array(u_j_left)
+        u_j_right = np.array(u_j_right)
+        u_j_mean = np.array(u_j_mean)
+        u_j_median = np.array(u_j_median)
         
         from scipy.interpolate import interp1d
-        coarse_mapper = interp1d(u_i, u_j_avg, kind='linear', fill_value="extrapolate")
+        left_mapper = interp1d(u_i, u_j_left, kind='linear', fill_value="extrapolate")
+        right_mapper = interp1d(u_i, u_j_right, kind='linear', fill_value="extrapolate")
+        mean_mapper = interp1d(u_i, u_j_mean, kind='linear', fill_value="extrapolate")
+        median_mapper = interp1d(u_i, u_j_median, kind='linear', fill_value="extrapolate")
+        coarse_mapper = mean_mapper
+
+        pause_blocks = []
+        for pause in pause_candidates:
+            if (
+                not pause_blocks
+                or pause["i_frame"] - pause_blocks[-1]["i_end_frame"] > 2
+                or pause["rec2_start"] - pause_blocks[-1]["rec2_end"] > 2.0
+            ):
+                pause_blocks.append({
+                    "i_start_frame": pause["i_frame"],
+                    "i_end_frame": pause["i_frame"],
+                    "rec1_start": pause["rec1_time"],
+                    "rec1_end": pause["rec1_time"],
+                    "rec2_start": pause["rec2_start"],
+                    "rec2_end": pause["rec2_end"],
+                    "span_sec": pause["span_sec"],
+                })
+            else:
+                block = pause_blocks[-1]
+                block["i_end_frame"] = pause["i_frame"]
+                block["rec1_end"] = pause["rec1_time"]
+                block["rec2_start"] = min(block["rec2_start"], pause["rec2_start"])
+                block["rec2_end"] = max(block["rec2_end"], pause["rec2_end"])
+                block["span_sec"] = block["rec2_end"] - block["rec2_start"]
+        if pause_candidates:
+            max_pause = max(pause_candidates, key=lambda p: p["span_sec"])
+            print(
+                "  Plateau diagnostics: "
+                f"{len(pause_candidates)} rec2-only plateaus >= {movement_pause_threshold_sec:.1f}s "
+                f"(max {max_pause['span_sec']:.3f}s at rec1 ~{max_pause['rec1_time']:.3f}s; "
+                f"{len(pause_blocks)} merged pause blocks); mapping_mode={mapping_mode}"
+            )
+        else:
+            print(
+                "  Plateau diagnostics: no rec2-only plateaus >= "
+                f"{movement_pause_threshold_sec:.1f}s; mapping_mode={mapping_mode}"
+            )
 
         rec1_duration_sec = max(len(f1_coarse) - 1, 0) * self.hop_length / self.sr
         rec2_duration_sec = max(len(f2_coarse) - 1, 0) * self.hop_length / self.sr
@@ -900,7 +1099,7 @@ class AudioSync:
             MAX_RT_ERR_FRAMES = 1.0  # Allow half-frame rounding in both directions
             
             for idx, i_frame in enumerate(u_i):
-                j_frame_fwd = u_j_avg[idx]
+                j_frame_fwd = u_j_mean[idx]
                 try:
                     i_frame_bwd = bwd_mapper(j_frame_fwd)
                     rt_err_frames = abs(i_frame - i_frame_bwd)
@@ -912,17 +1111,19 @@ class AudioSync:
             if len(anchor_indices) < 2:
                 print(f"  Warning: Found too few true anchors ({len(anchor_indices)}). Falling back to standard mapper.")
                 anchor_u_i = u_i
-                anchor_u_j = u_j_avg
+                anchor_u_j = u_j_mean
             else:
                 print(f"  Anchor Analysis: Found {len(anchor_indices)} anchors out of {len(u_i)} points.")
                 anchor_u_i = u_i[anchor_indices]
-                anchor_u_j = u_j_avg[anchor_indices]
+                anchor_u_j = u_j_mean[anchor_indices]
                 
             mapper = interp1d(anchor_u_i, anchor_u_j, kind='linear', fill_value="extrapolate")
             print(f"  Bi-directional anchor compute: {time.time() - interp_start:.2f}s")
         else:
             print("  Warning: bwd_mapper not provided. Using raw coarse mapper.")
             mapper = coarse_mapper
+            anchor_u_i = u_i
+            anchor_u_j = u_j_mean
         
         # --- Map each timestamp and compute feature distance ---
         results = []
@@ -934,10 +1135,18 @@ class AudioSync:
             t1_rel = t1 - offset1
             if t1_rel < 0:
                 t1_rel = 0
-                
-            t1_frame = int(t1_rel * self.sr / self.hop_length)
 
-            t1_frame_idx = max(0, min(int(t1_frame), len(f1_coarse) - 1))
+            t1_frame_float = float(t1_rel * self.sr / self.hop_length)
+            t1_frame_query = float(int(t1_frame_float)) if mapping_mode == "legacy" else t1_frame_float
+            t1_frame_idx = max(0, min(int(round(t1_frame_float)), len(f1_coarse) - 1))
+            t1_frame_fraction = float(t1_frame_float - np.floor(t1_frame_float))
+            timestamp_band = timestamp_band_clearance(
+                band_diagnostics,
+                t1_frame_float,
+                self.hop_length,
+                self.sr,
+                proximity_frames=dtw_band_proximity_frames,
+            )
 
             raw_matches = frame_map.get(t1_frame_idx, [])
             plateau_count = len(raw_matches)
@@ -946,12 +1155,55 @@ class AudioSync:
             else:
                 plateau_span_frames = 0.0
 
-            # Compare the raw forward mapper against the backward-anchor remap.
-            t2_frame_forward = float(coarse_mapper(t1_frame))
-            t2_frame_est = float(mapper(t1_frame))
-            t2_forward = float(t2_frame_forward * self.hop_length / self.sr)
-            t2_mapped = float(t2_frame_est * self.hop_length / self.sr)
-            mapper_shift_sec = t2_mapped - t2_forward
+            t2_frame_left = float(left_mapper(t1_frame_query))
+            t2_frame_right = float(right_mapper(t1_frame_query))
+            t2_frame_mean = float(mean_mapper(t1_frame_query))
+            t2_frame_median = float(median_mapper(t1_frame_query))
+            t2_frame_bidirectional = float(mapper(t1_frame_query))
+
+            t_path_left = float(t2_frame_left * self.hop_length / self.sr)
+            t_path_right = float(t2_frame_right * self.hop_length / self.sr)
+            t_path_mean = float(t2_frame_mean * self.hop_length / self.sr)
+            t_path_median = float(t2_frame_median * self.hop_length / self.sr)
+            t_bidirectional = float(t2_frame_bidirectional * self.hop_length / self.sr)
+            t_forward = t_path_mean
+
+            exact_policy = frame_policy.get(t1_frame_idx)
+            on_strict_plateau = (
+                mapping_mode == "fractional_strict_plateau"
+                and exact_policy is not None
+                and exact_policy["span_sec"] >= movement_pause_threshold_sec
+                and abs(t1_frame_float - t1_frame_idx) <= plateau_frame_tolerance
+            )
+            nearest_pause = None
+            pause_distance_sec = None
+            if pause_blocks:
+                def block_distance(block):
+                    if t1_frame_idx < block["i_start_frame"]:
+                        return block["i_start_frame"] - t1_frame_idx
+                    if t1_frame_idx > block["i_end_frame"]:
+                        return t1_frame_idx - block["i_end_frame"]
+                    return 0
+
+                nearest_pause = min(pause_blocks, key=block_distance)
+                pause_distance_frames = block_distance(nearest_pause)
+                pause_distance_sec = pause_distance_frames * self.hop_length / self.sr
+
+            pause_candidate = (
+                nearest_pause is not None
+                and pause_distance_sec is not None
+                and pause_distance_sec <= movement_pause_context_sec
+            )
+
+            if on_strict_plateau and exact_policy is not None:
+                t_after_plateau = exact_policy["rec2_end"]
+                mapping_policy = "strict_right_edge"
+            else:
+                t_after_plateau = t_bidirectional
+                mapping_policy = "legacy_mean_integer" if mapping_mode == "legacy" else "fractional_bidirectional"
+
+            anchor_adjust_sec = t_bidirectional - t_forward
+            plateau_adjust_sec = t_after_plateau - t_bidirectional
 
             if len(anchor_u_i) > 0:
                 anchor_insert = int(np.searchsorted(anchor_u_i, t1_frame_idx))
@@ -967,16 +1219,16 @@ class AudioSync:
             # --- Local Cross-Correlation Refinement ---
             if do_refine:
                 t2_refined, feature_dist = _local_refine_core(
-                    f1_hires, f2_hires, t1_rel, t2_mapped,
+                    f1_hires, f2_hires, t1_rel, t_after_plateau,
                     0.5,  # window_sec (ignored inside, kept for API compat)
                     local_hop, self.sr
                 )
-                refine_delta = t2_refined - t2_mapped
+                refine_delta = t2_refined - t_after_plateau
             else:
-                t2_refined = t2_mapped
+                t2_refined = t_after_plateau
                 refine_delta = 0.0
                 # Compute feature distance at mapped position (for confidence scoring)
-                t2_frame_idx = max(0, min(int(t2_frame_est), len(f2_coarse) - 1))
+                t2_frame_idx = max(0, min(int(round(t2_refined * self.sr / self.hop_length)), len(f2_coarse) - 1))
                 
                 u = f1_coarse[t1_frame_idx]
                 v = f2_coarse[t2_frame_idx]
@@ -993,25 +1245,58 @@ class AudioSync:
             rec1_edge_sec = min(t1_rel, max(0.0, rec1_duration_sec - t1_rel))
             rec2_edge_sec = min(t2_refined, max(0.0, rec2_duration_sec - t2_refined))
 
+            t_before_monotonic = float(t2_refined)
             results.append({
                 "index": i,
                 "mix": mix_num,
                 "t": t2_refined,
-                "t_coarse": round(t2_mapped, 6),
-                "t_forward": round(t2_forward, 6),
+                "t1_frame_float": round(t1_frame_float, 6),
+                "t1_frame_idx": int(t1_frame_idx),
+                "t1_frame_fraction": round(t1_frame_fraction, 6),
+                "t_coarse": round(t_after_plateau, 6),
+                "t_forward": round(t_forward, 6),
+                "t_mean": round(t_path_mean, 6),
+                "t_path_mean": round(t_path_mean, 6),
+                "t_path_median": round(t_path_median, 6),
+                "t_path_left": round(t_path_left, 6),
+                "t_path_right": round(t_path_right, 6),
+                "t_bidirectional": round(t_bidirectional, 6),
+                "t_selected": round(t_after_plateau, 6),
                 "t_refined": round(t2_refined, 6),
+                "t_before_monotonic": round(t_before_monotonic, 6),
+                "t_after_monotonic": round(t_before_monotonic, 6),
                 "refine_delta": round(refine_delta, 6),
+                "anchor_adjust_sec": round(anchor_adjust_sec, 6),
+                "plateau_adjust_sec": round(plateau_adjust_sec, 6),
+                "monotonic_adjust_sec": 0.0,
+                "total_adjust_sec": round(t_before_monotonic - t_forward, 6),
+                "smoothed": False,
                 "feature_distance": round(feature_dist, 4),
                 "plateau_count": int(plateau_count),
                 "plateau_span_sec": round(plateau_span_frames * self.hop_length / self.sr, 6),
+                "plateau_policy": "strict_right_edge" if on_strict_plateau else exact_policy["policy"] if exact_policy else "interpolated",
+                "mapping_policy": mapping_policy,
+                "pause_candidate": bool(pause_candidate),
+                "nearest_pause_distance_sec": round(pause_distance_sec, 6) if pause_distance_sec is not None else None,
+                "nearest_pause_span_sec": round(nearest_pause["span_sec"], 6) if nearest_pause else 0.0,
+                "nearest_pause_rec1_sec": round(nearest_pause["rec1_start"], 6) if nearest_pause else None,
+                "nearest_pause_rec2_start_sec": round(nearest_pause["rec2_start"], 6) if nearest_pause else None,
+                "nearest_pause_rec2_end_sec": round(nearest_pause["rec2_end"], 6) if nearest_pause else None,
                 "nearest_anchor_sec": round(nearest_anchor_frames * self.hop_length / self.sr, 6),
-                "mapper_shift_sec": round(mapper_shift_sec, 6),
+                "mapper_shift_sec": round(anchor_adjust_sec, 6),
                 "rec1_edge_sec": round(rec1_edge_sec, 6),
                 "rec2_edge_sec": round(rec2_edge_sec, 6)
             })
+            results[-1].update(timestamp_band)
         
         elapsed = time.time() - t_start
         print(f"  Mapped {len(results)} timestamps")
+        near_band = [row for row in results if row["dtw_band_near_boundary"]]
+        print(
+            "  DTW band: recovered path minimum active-edge clearance "
+            f"{band_diagnostics['minimum_active_clearance_frames']} frames; "
+            f"requested timestamps near active edge={len(near_band)}"
+        )
         print(f"  Total Time: {elapsed:.1f}s ({elapsed/max(len(results),1)*1000:.0f}ms/point)")
         
         # ----- MONOTONICITY ENFORCEMENT -----
@@ -1025,10 +1310,15 @@ class AudioSync:
                     if results[k]['t'] > prev_t:
                         next_t = results[k]['t']
                         break
+                before_monotonic = results[i]['t']
                 if next_t is not None:
                     results[i]['t'] = round((prev_t + next_t) / 2, 6)
                 else:
                     results[i]['t'] = round(prev_t + 0.001, 6)
+                results[i]['t_before_monotonic'] = round(before_monotonic, 6)
+                results[i]['t_after_monotonic'] = round(results[i]['t'], 6)
+                results[i]['monotonic_adjust_sec'] = round(results[i]['t'] - before_monotonic, 6)
+                results[i]['total_adjust_sec'] = round(results[i]['t'] - results[i].get('t_forward', before_monotonic), 6)
                 results[i]['smoothed'] = True
                 mono_fixes += 1
         
@@ -1109,7 +1399,8 @@ class AudioSync:
         return results
 
     def run_sync(self, url1, url2, output_json="sync_path.json", 
-                 offset1=0, end1=None, offset2=0, end2=None, feature_mode="chroma_onset20"):
+                 offset1=0, end1=None, offset2=0, end2=None,
+                 feature_mode="chroma_onset10", n_stack=9, stack_layout="centered"):
         """
         Main execution pipeline using Hybrid 2-Pass DTW.
         """
@@ -1182,8 +1473,14 @@ class AudioSync:
         print(f"  Recording 2: {len(y2)/sr:.1f}s (offset={offset2}s, end={end2 or 'full'})")
         
         # Extract features using pre-computed harmonics
-        f1 = self.extract_features(y1, self.hop_length, y_harmonic=y1_harmonic, feature_mode=feature_mode)
-        f2 = self.extract_features(y2, self.hop_length, y_harmonic=y2_harmonic, feature_mode=feature_mode)
+        f1 = self.extract_features(
+            y1, self.hop_length, y_harmonic=y1_harmonic,
+            feature_mode=feature_mode, n_stack=n_stack, stack_layout=stack_layout,
+        )
+        f2 = self.extract_features(
+            y2, self.hop_length, y_harmonic=y2_harmonic,
+            feature_mode=feature_mode, n_stack=n_stack, stack_layout=stack_layout,
+        )
         
         print(f"\n[3/3] Running Hybrid 2-Pass Sync...")
         path = self.run_hybrid_sync(f1, f2)

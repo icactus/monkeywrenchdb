@@ -1,0 +1,15 @@
+[package]
+name = "monkeywrench_dtw"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Exact banded DTW with packed traceback for Monkeywrench audio alignment"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+

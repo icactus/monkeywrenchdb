@@ -1,0 +1,199 @@
+"""Unit tests for generalized multi-ref repeat-aware sync pipeline."""
+import sys
+from pathlib import Path
+
+import numpy as np
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+from sync_new_recording import (
+    analyze_nonmusic_audio,
+    build_movement_mix_ranges,
+    build_nref_timelines_and_template,
+    detect_outer_music_bounds,
+    detect_reference_movement_breaks,
+    detect_target_movement_blocks,
+    ensure_recording_features,
+    filter_reference_recordings,
+    huber_fuse_many,
+    slice_bundle_features,
+    slice_ref_block,
+    synthesize_no_repeat_variant,
+)
+
+
+def _make_synthetic_music_with_applause(sr=22050):
+    """Build 5s silence + 12s tonal chord + 10s loud broadband applause."""
+    rng = np.random.default_rng(42)
+    t_sil = np.zeros(int(5.0 * sr), dtype=np.float32)
+    t = np.arange(int(12.0 * sr), dtype=np.float32) / sr
+    # Rich tonal chord (B-flat major triad with harmonics)
+    music = (
+        0.35 * np.sin(2 * np.pi * 233.08 * t)
+        + 0.25 * np.sin(2 * np.pi * 293.66 * t)
+        + 0.25 * np.sin(2 * np.pi * 349.23 * t)
+        + 0.15 * np.sin(2 * np.pi * 466.16 * t)
+    ).astype(np.float32)
+    # Loud broadband noise simulating roaring concert applause (same RMS as music!)
+    applause = (0.35 * rng.standard_normal(int(10.0 * sr))).astype(np.float32)
+    return np.concatenate([t_sil, music, applause])
+
+
+def test_blind_applause_and_silence_trim():
+    y = _make_synthetic_music_with_applause()
+    an = analyze_nonmusic_audio(y, sr=22050, hop=2048)
+    s, e = detect_outer_music_bounds(an)
+    # Music truly spans 5.0s .. 17.0s (followed by 10s of LOUD broadband applause!)
+    assert 4.0 <= s <= 6.0, f"Expected start near 5s, got {s:.2f}s"
+    assert 16.0 <= e <= 18.0, f"Expected loud applause trimmed near 17s, got {e:.2f}s"
+
+
+def test_sentinel_9999_ignored_during_reference_slicing():
+    sr = 22050
+    y = np.zeros(int(30.0 * sr), dtype=np.float32)
+    rows = [{"mix": i, "t": float(i * 1.0)} for i in range(20)]
+    rows.append({"mix": 20, "t": 9999.0})  # YubSync end sentinel!
+    rec = {"recording_id": 1, "offset": 2.0, "rows": rows}
+    blk = {"name": "M1", "mix_start": 0, "mix_end": 20, "is_final_block": True}
+
+    y_seg, rel_rows, start_sec = slice_ref_block(rec, y, blk, pad_pre=0.5, final_decay_sec=3.5)
+    # Should exclude mix 20 (9999 sentinel) and crop cleanly around 2.0 + 19.0 + 3.5 = 24.5s
+    assert len(rel_rows) == 20
+    assert rel_rows[-1]["mix"] == 19
+    assert 22.0 <= len(y_seg) / sr <= 24.5
+
+
+def test_auto_movement_breaks_and_attacca_merge():
+    # Two refs with a clear 14s movement break between mix 49 and 50
+    def make_ref(rid, gap1, gap2):
+        rows = []
+        t = 0.0
+        for m in range(120):
+            rows.append({"mix": m, "t": t})
+            if m == 49:
+                t += gap1
+            elif m == 89:
+                t += gap2
+            else:
+                t += 1.0
+        rows.append({"mix": 120, "t": 9999.0})
+        return {"recording_id": rid, "offset": 1.0, "rows": rows}
+
+    r1 = make_ref(1, 14.0, 12.0)
+    r2 = make_ref(2, 10.0, 9.0)
+    breaks = detect_reference_movement_breaks([r1, r2])
+    assert breaks == [(49, 50), (89, 90)]
+
+    ranges = build_movement_mix_ranges([r1, r2], breaks)
+    assert ranges == [("M1", 0, 49), ("M2", 50, 89), ("M3", 90, 120)]
+
+    # Simulate target where break 1 has a 5s silence, but break 2 is TRUE ATTACCA (no silence!)
+    hop = 2048
+    sr = 22050
+    dur = 130.0
+    n_f = int(dur * sr / hop)
+    nm = np.zeros(n_f, dtype=bool)
+    # Break 1 near ~43% of 130s ≈ 56s: 5s silence at 53..58s
+    nm[int(53 * sr / hop):int(58 * sr / hop)] = True
+    rel_db = np.where(nm, -60.0, -10.0)
+    an = {
+        "nonmusic": nm, "rel_db": rel_db, "hop": hop, "sr": sr, "duration": dur,
+    }
+    blocks = detect_target_movement_blocks(an, [r1, r2], ranges)
+    # Break 1 splits M1 from M2; break 2 (attacca) merges M2+M3 cleanly!
+    assert len(blocks) == 2
+    assert blocks[0]["name"] == "M1" and blocks[0]["mix_end"] == 49
+    assert blocks[1]["name"] == "M2+M3" and blocks[1]["mix_start"] == 50 and blocks[1]["mix_end"] == 120
+
+
+def test_huber_fuse_many_rejects_single_outlier():
+    # 3 references + 1 template: ref 0 jumps +1.5s off at bar 2, others agree near 10.0s
+    preds = np.array([
+        [1.0, 5.0, 11.5, 15.0],
+        [1.02, 4.98, 10.01, 15.02],
+        [0.98, 5.02, 9.99, 14.98],
+        [1.00, 5.00, 10.00, 15.00],
+    ])
+    fused = huber_fuse_many(preds, delta=0.12)
+    # At bar 2, outlier 11.5 should be strongly rejected (< 50ms pull!)
+    assert abs(fused[2] - 10.0) < 0.05
+
+
+def test_repeat_synthesis_and_nref_template_bridging():
+    # Winner has repeat: 0,1,2,3(1st ending),1,2,4; other skips repeat: 0,1,2,4
+    w_rows = [{"mix": m, "t": float(i)} for i, m in enumerate([0, 1, 2, 3, 1, 2, 4])]
+    o_rows = [{"mix": m, "t": float(i)} for i, m in enumerate([0, 1, 2, 4])]
+    fr = 22050 / 1024
+    w_base = np.ones((int(9 * fr), 13), dtype=np.float64)
+    o_base = np.full((int(6 * fr), 13), 2.0, dtype=np.float64)
+
+    nr = synthesize_no_repeat_variant(w_base, w_rows)
+    assert nr is not None
+    assert [r["mix"] for r in nr[1]] == [0, 1, 2, 4]
+
+    matched_b, matched_r, has_ref, canon_b, canon_r = build_nref_timelines_and_template(
+        w_base, w_rows, [w_base, o_base], [w_rows, o_rows], renormalize_chroma=True
+    )
+    assert len(canon_r) == 7
+    assert has_ref.shape == (2, 7)
+    # Other ref played every bar EXCEPT index 3 (mix 3, the skipped 1st ending)
+    assert has_ref[1].tolist() == [True, True, True, False, True, True, True]
+
+
+def test_filter_excludes_dtw_generated_references():
+    recs = {
+        468: {"recording_id": 468, "youtube_id": "-pmpyUOcTgQ", "sync_source": "manual"},
+        469: {"recording_id": 469, "youtube_id": "vJ1kI5IeJmg", "sync_source": "manual"},
+        685: {"recording_id": 685, "youtube_id": "xJ_C4nUDbWA", "sync_source": "dtw"},
+    }
+    eligible, skipped = filter_reference_recordings(recs, "newTargetId1")
+    assert [r["recording_id"] for r in eligible] == [468, 469]
+    assert skipped == [685]
+
+    # Explicit --refs naming a DTW recording should raise unless include_dtw=True
+    try:
+        filter_reference_recordings(recs, "newTargetId1", explicit_ref_ids=[468, 685])
+        assert False, "Expected ValueError when explicitly selecting a DTW recording"
+    except ValueError:
+        pass
+
+    eligible_override, skipped_override = filter_reference_recordings(
+        recs, "newTargetId1", explicit_ref_ids=[468, 685], include_dtw=True
+    )
+    assert [r["recording_id"] for r in eligible_override] == [468, 469, 685]
+    assert skipped_override == []
+
+
+def test_compact_feature_cache_removes_wav_and_hits_cache(tmp_path):
+    import hashlib
+    import soundfile as sf
+
+    yid = "TestVid1234"
+    aid = hashlib.md5(f"https://www.youtube.com/watch?v={yid}".encode()).hexdigest()[:10]
+    audio_dir = tmp_path / "audio"
+    feat_dir = tmp_path / "features"
+    audio_dir.mkdir()
+
+    y = _make_synthetic_music_with_applause()
+    wav_path = audio_dir / f"{aid}.wav"
+    webm_path = audio_dir / f"{aid}.webm"
+    sf.write(str(wav_path), y, 22050)
+    webm_path.write_bytes(b"dummy")
+
+    bundle, fpath, hit1 = ensure_recording_features(
+        yid, cache_dir=feat_dir, audio_cache_dir=audio_dir, remove_source_audio=True
+    )
+    assert hit1 is False
+    assert fpath.exists() and fpath.stat().st_size > 0
+    # Source WAV and compressed audio MUST be deleted once .npz is saved!
+    assert not wav_path.exists()
+    assert not webm_path.exists()
+    # Second call MUST hit compact .npz cache with zero audio files present!
+    bundle2, fpath2, hit2 = ensure_recording_features(
+        yid, cache_dir=feat_dir, audio_cache_dir=audio_dir, remove_source_audio=True
+    )
+    assert hit2 is True and fpath2 == fpath
+    base, mfcc, actual_start = slice_bundle_features(bundle2, 5.0, 17.0)
+    assert base.shape[1] == 13 and mfcc.shape[1] == 38
+    assert abs(actual_start - 5.0) < 0.05

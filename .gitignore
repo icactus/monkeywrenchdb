@@ -74,3 +74,6 @@ __pycache__/
 
 # Publish the combined violin rename alongside the numbered parts migration.
 !docs/migrations/2026-12-violin-combined-part-name.sql
+
+# Recording sync_source migration (manual vs dtw)
+!docs/migrations/2026-12-recordings-sync-source.sql
