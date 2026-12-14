@@ -170,10 +170,27 @@
 
             const label = document.createElement('span');
             label.className = 'quickfix-label';
-            const rtErr = item.rt_error ? `rt:${item.rt_error.toFixed(2)}s` : '';
-            const featDist = item.feature_distance ? `dist:${item.feature_distance.toFixed(2)}` : '';
-            const devText = [rtErr, featDist].filter(Boolean).join(' ');
-            label.innerHTML = `detix ${item.detix} <small>(${devText})</small>`;
+            const endDetix = Number(item.region_end_detix);
+            const detixText = (Number.isFinite(endDetix) && endDetix > Number(item.detix))
+                ? `detix ${item.detix}–${endDetix}`
+                : `detix ${item.detix}`;
+            const parts = [];
+            if (item.confidence) {
+                const conf = String(item.confidence).toUpperCase();
+                parts.push(conf === 'MEDIUM' ? 'MED' : conf);
+            }
+            if (typeof item.fused_mad === 'number' && item.fused_mad > 0) {
+                parts.push(`±${Math.round(item.fused_mad * 1000)}ms`);
+            }
+            if (typeof item.bar_ratio === 'number' && Math.abs(item.bar_ratio - 1) >= 0.15) {
+                parts.push(`${item.bar_ratio.toFixed(2)}x`);
+            }
+            if (parts.length === 0) {
+                if (item.rt_error) parts.push(`rt:${item.rt_error.toFixed(2)}s`);
+                if (item.feature_distance) parts.push(`dist:${item.feature_distance.toFixed(2)}`);
+            }
+            const devText = parts.length ? ` <small>(${parts.join(' · ')})</small>` : '';
+            label.innerHTML = `${detixText}${devText}`;
 
             row.appendChild(checkbox);
             row.appendChild(label);
