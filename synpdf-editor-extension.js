@@ -871,7 +871,7 @@
     // State
     window.metronomeEnabled = false;
     window.metronomeVolume = 0.5;
-    window.metronomeDelaySec = 0.05; // Delay click by +50ms so it lands on the audio beat while visual highlight keeps its read-ahead
+    window.metronomeDelaySec = 0; // Fire click right on the barline timestamp (adjustable live in console)
     let metronomeAudioContext = null;
     let lastMetronomeDemix = -1;
     let metronomeInitialized = false;

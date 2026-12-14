@@ -11,6 +11,7 @@ from sync_new_recording import (
     analyze_nonmusic_audio,
     build_movement_mix_ranges,
     build_nref_timelines_and_template,
+    build_review_regions,
     detect_outer_music_bounds,
     detect_reference_movement_breaks,
     detect_target_movement_blocks,
@@ -263,6 +264,93 @@ def test_binary_partial_repeat_and_second_half_sonata_repeat_synthesis():
     lbl, _, sh_rows = sh
     assert lbl == "synthesized_add_2nd_half"
     assert [r["mix"] for r in sh_rows] == list(range(20)) + list(range(20)) + list(range(20, 40)) + list(range(20, 40))
+
+
+def test_build_review_regions_uses_fused_mad_and_groups_nearby_bars():
+    records = [{"mix": i, "abs_t": float(i), "fused_mad": 0.05, "ref_disagree": 0.10} for i in range(40)]
+    # Single outlier among 4 refs (ref_disagree=0.35, but fused_mad=0.04) must NOT trigger
+    records[5]["ref_disagree"] = 0.35
+    records[5]["fused_mad"] = 0.04
+    # Genuine cluster around detix 12..16 (fused_mad >= 0.25, one >= 0.45 -> LOW)
+    records[12]["fused_mad"] = 0.30
+    records[12]["ref_disagree"] = 0.60
+    records[15]["fused_mad"] = 0.55
+    records[15]["ref_disagree"] = 1.10
+    # Separate MEDIUM bar at detix 30
+    records[30]["fused_mad"] = 0.28
+    records[30]["ref_disagree"] = 0.56
+
+    regions = build_review_regions(records, offset_sec=0.0)
+    assert len(regions) == 2
+    assert regions[0]["detix"] == 12 and regions[0]["region_end_detix"] == 15
+    assert regions[0]["confidence"] == "LOW" and regions[0]["fused_mad"] == 0.55
+    assert regions[1]["detix"] == 30 and regions[1]["region_end_detix"] == 30
+    assert regions[1]["confidence"] == "MEDIUM"
+
+
+def test_build_review_regions_catches_shared_bar_duration_spike_but_ignores_real_fermata():
+    # Steady 1.0s/bar references, target 1.05s/bar everywhere EXCEPT:
+    # - detix 10: real fermata (both ref_dt=2.5s and target=2.6s) -> must NOT flag!
+    # - detix 25: shared DTW glitch (ref_dt=1.0s, target=1.75s, fused_mad=0.05) -> MUST flag!
+    records = []
+    t = 0.0
+    for i in range(40):
+        ref_dt = 2.5 if i == 10 else 1.0
+        tgt_dt = 2.6 if i == 10 else (1.75 if i == 25 else 1.05)
+        records.append({
+            "block": "M1", "mix": i, "abs_t": t, "ref_dt": ref_dt,
+            "fused_mad": 0.05, "ref_disagree": 0.10,
+        })
+        t += tgt_dt
+
+    regions = build_review_regions(records, offset_sec=0.0)
+    assert len(regions) == 1, f"Expected only detix 25 flagged, got {regions}"
+    assert regions[0]["detix"] == 25
+    assert regions[0]["reason"] == "bar_duration"
+    assert regions[0]["confidence"] == "LOW"
+
+
+def test_detect_reference_movement_breaks_rejects_musical_cadenza_when_bundles_provided():
+    # Two long gaps in timestamps:
+    # - mix 29->30: 14s solo cadenza (continuous music -> nonmusic=False) -> must be REJECTED
+    # - mix 69->70: 8s inter-movement silence (nonmusic=True for 6s) -> must be ACCEPTED
+    rows = []
+    t = 0.0
+    for m in range(100):
+        rows.append({"mix": m, "t": t})
+        if m == 29:
+            t += 14.0
+        elif m == 69:
+            t += 8.0
+        else:
+            t += 1.0
+    rows.append({"mix": 100, "t": t + 60.0})
+
+    sr, hop_nm = 22050, 2048
+    n_frames = int((t + 10.0) * sr / hop_nm) + 10
+    nm = np.zeros(n_frames, dtype=bool)
+    # Mark silence only inside the true movement break (mix 69..70: t=82..90s)
+    t_brk0 = rows[69]["t"]
+    t_brk1 = rows[70]["t"]
+    nm[int((t_brk0 + 1.0) * sr / hop_nm) : int((t_brk1 - 1.0) * sr / hop_nm)] = True
+
+    bundle = {
+        "sr": sr,
+        "hop_nm": hop_nm,
+        "duration_sec": t + 10.0,
+        "nm_nonmusic": nm,
+        "nm_rel_db": np.where(nm, -50.0, -5.0).astype(np.float32),
+    }
+    r1 = {"recording_id": 1, "youtube_id": "refA", "offset": 0.0, "rows": rows}
+    r2 = {"recording_id": 2, "youtube_id": "refB", "offset": 0.0, "rows": rows}
+
+    # Without bundles, timestamp heuristic sees both 29->30 and 69->70
+    assert detect_reference_movement_breaks([r1, r2]) == [(29, 30), (69, 70)]
+    # With audio bundles, the musical cadenza at 29->30 is rejected and only 69->70 remains!
+    assert detect_reference_movement_breaks([r1, r2], ref_bundles={"refA": bundle, "refB": bundle}) == [(69, 70)]
+
+
+
 
 
 

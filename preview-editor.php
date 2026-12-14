@@ -744,7 +744,7 @@ $is_share_link = isset($_GET['share']);
             });
         }
     </script>
-    <script src="synpdf-editor-extension.js?v=14"></script>
+    <script src="synpdf-editor-extension.js?v=15"></script>
 </body>
 
 </html>

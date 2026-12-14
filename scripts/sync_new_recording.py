@@ -499,26 +499,41 @@ def slice_ref_block_from_bundle(rec, bundle, block, pad_pre=0.5, final_decay_sec
 # 2. Automatic movement-break detection (from references) & target matching
 # ---------------------------------------------------------------------------
 
-def detect_reference_movement_breaks(ref_recs, min_gap_sec=6.0, min_ratio=4.0):
+def detect_reference_movement_breaks(
+    ref_recs,
+    min_gap_sec=6.0,
+    min_ratio=4.0,
+    ref_bundles=None,
+    min_nonmusic_sec=1.2,
+    min_nonmusic_frac=0.20,
+):
     """Automatically detect inter-movement mix boundaries from reference timestamps.
 
     Ignores the final entry ts[-1] (end sentinel / 9999). A break at mix_end -> mix_next
     requires a large gap relative to neighboring bars (>= min_gap_sec AND >= min_ratio * local_med).
+    When `ref_bundles` (youtube_id -> feature bundle) is provided, also verifies that
+    references actually contain non-music silence/applause inside the candidate gap,
+    preventing long intra-movement solo cadenzas (e.g. Beethoven 5 M1 oboe cadenza)
+    from being mistaken for movement breaks.
     Returns sorted list of (mix_end_of_prev_mvt, mix_start_of_next_mvt).
     """
     candidate_votes = {}
     per_ref_gaps = []
+    per_ref_spans = []  # list of {key: (t0_abs, t1_abs)} per ref for audio verification
 
     for rec in ref_recs:
         rows = rec["rows"]
+        off = float(rec.get("offset", 0.0))
         # Use only musical bar downbeats 0 .. N-2 (never ts[-1] end sentinel!)
         n_mus = max(0, len(rows) - 1)
         if n_mus < 25:
             per_ref_gaps.append({})
+            per_ref_spans.append({})
             continue
         ts = np.array([float(r["t"]) for r in rows[:n_mus]], dtype=np.float64)
         dts = np.diff(ts)
         ref_map = {}
+        span_map = {}
         max_mix_seen = int(rows[0]["mix"])
         for i in range(len(dts)):
             m_prev = int(rows[i]["mix"])
@@ -542,12 +557,21 @@ def detect_reference_movement_breaks(ref_recs, min_gap_sec=6.0, min_ratio=4.0):
             ratio = dt / max(loc_med, 0.25)
             key = (m_prev, m_next)
             ref_map[key] = (dt, ratio)
+            span_map[key] = (off + float(ts[i]), off + float(ts[i + 1]))
             if dt >= min_gap_sec and ratio >= min_ratio:
                 candidate_votes[key] = candidate_votes.get(key, 0) + 1
         per_ref_gaps.append(ref_map)
+        per_ref_spans.append(span_map)
 
     if not candidate_votes:
         return []
+
+    ref_analyses = {}
+    if ref_bundles:
+        for rec in ref_recs:
+            yid = rec.get("youtube_id")
+            if yid and yid in ref_bundles and yid not in ref_analyses:
+                ref_analyses[yid] = bundle_to_nonmusic_analysis(ref_bundles[yid])
 
     n_refs = len(ref_recs)
     accepted = []
@@ -562,6 +586,28 @@ def detect_reference_movement_breaks(ref_recs, min_gap_sec=6.0, min_ratio=4.0):
                 if key in rm and rm[key][0] >= 2.5 and rm[key][1] >= 2.5
             )
             ok = (votes >= max(1, (n_refs + 1) // 2)) or (votes >= 1 and soft_support >= max(2, (n_refs + 1) // 2))
+        if ok and ref_analyses:
+            checked = 0
+            audio_support = 0
+            for rec, smap in zip(ref_recs, per_ref_spans):
+                yid = rec.get("youtube_id")
+                if yid not in ref_analyses or key not in smap:
+                    continue
+                an = ref_analyses[yid]
+                t0, t1 = smap[key]
+                dt = max(t1 - t0, 1e-6)
+                hop_nm, sr_nm = an["hop"], an["sr"]
+                nm = an["nonmusic"]
+                f0 = max(0, int(t0 * sr_nm / hop_nm))
+                f1 = min(len(nm), int(t1 * sr_nm / hop_nm))
+                if f1 <= f0:
+                    continue
+                checked += 1
+                nm_sec = float(np.sum(nm[f0:f1])) * hop_nm / sr_nm
+                if nm_sec >= min_nonmusic_sec and (nm_sec / dt) >= min_nonmusic_frac:
+                    audio_support += 1
+            if checked > 0 and audio_support < max(1, (checked + 1) // 2):
+                ok = False
         if ok:
             # Enforce minimum separation of 30 bars between movement breaks
             if not accepted or (key[0] - accepted[-1][0]) >= 30:
@@ -589,9 +635,25 @@ def build_movement_mix_ranges(ref_recs, breaks):
     return ranges
 
 
-def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges):
+def _chroma_boundary_window(bundle, t_start, t_end, n_bins=30):
+    """Resample 12-dim chroma in [t_start, t_end] to fixed L2-normalized bins."""
+    c = bundle["chroma"]
+    hop, sr = int(bundle["hop"]), int(bundle["sr"])
+    f0 = max(0, int(round(t_start * sr / hop)))
+    f1 = min(len(c), max(f0 + 1, int(round(t_end * sr / hop))))
+    seg = c[f0:f1].astype(np.float64)
+    if len(seg) == 0:
+        return np.zeros((n_bins, 12), dtype=np.float64)
+    idx = np.linspace(0, len(seg) - 1, n_bins)
+    out = np.column_stack([np.interp(idx, np.arange(len(seg)), seg[:, d]) for d in range(12)])
+    norms = np.linalg.norm(out, axis=1, keepdims=True) + 1e-8
+    return out / norms
+
+
+def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges, tgt_bundle=None, ref_bundles=None):
     """Map reference movement ranges onto target audio crops using non-music valleys
-    (silence OR applause!) guided by reference expected cumulative fractions.
+    (silence OR applause!) guided by reference expected cumulative fractions and
+    (when bundles are provided) chroma similarity of the movement end/start flanking each valley.
 
     If a break has no matching valley on the target (e.g. true attacca), automatically
     merges those two adjacent movements into one alignment block!
@@ -615,14 +677,20 @@ def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges):
             "is_final_block": True,
         }]
 
-    # Expected fractional break positions from references (using ts[-2] as musical end!)
+    # Expected fractional break positions & optional boundary chroma templates from references
     n_breaks = len(mvt_ranges) - 1
     expected_fracs = [[] for _ in range(n_breaks)]
+    prev_tpls = [[] for _ in range(n_breaks)]
+    next_tpls = [[] for _ in range(n_breaks)]
+    use_boundary_chroma = (tgt_bundle is not None and bool(ref_bundles) and "chroma" in tgt_bundle)
+
     for rec in ref_recs:
         rows = rec["rows"]
+        off = float(rec.get("offset", 0.0))
         t_end = float(rows[-2]["t"]) + 3.0 if len(rows) >= 2 else float(rows[-1]["t"])
         if t_end <= 1.0:
             continue
+        rb = ref_bundles.get(rec.get("youtube_id")) if use_boundary_chroma else None
         for b_idx in range(n_breaks):
             m_end = mvt_ranges[b_idx][2]
             idxs = [i for i, r in enumerate(rows[:-1]) if int(r["mix"]) <= m_end]
@@ -630,6 +698,11 @@ def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges):
                 i_last = idxs[-1]
                 mid = 0.5 * (float(rows[i_last]["t"]) + float(rows[i_last + 1]["t"]))
                 expected_fracs[b_idx].append(mid / t_end)
+                if rb is not None and "chroma" in rb:
+                    t_prev_end = off + float(rows[i_last]["t"]) + 1.0
+                    t_next_start = off + float(rows[i_last + 1]["t"])
+                    prev_tpls[b_idx].append(_chroma_boundary_window(rb, t_prev_end - 12.0, t_prev_end))
+                    next_tpls[b_idx].append(_chroma_boundary_window(rb, t_next_start, t_next_start + 12.0))
 
     target_expected = [
         sym_start + (float(np.mean(f)) if f else (b_idx + 1) / len(mvt_ranges)) * sym_dur
@@ -653,7 +726,9 @@ def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges):
         min_db = float(np.min(rel_db[f0:min(len(rel_db), f1)]))
         valleys.append((t0, t1, t1 - t0, min_db))
 
-    search_tol = max(45.0, 0.08 * sym_dur)
+    # Allow ±14% shift in cumulative fraction so optional repeats (e.g. Beethoven 5 M4) never push
+    # the real inter-movement break outside the candidate window.
+    search_tol = max(60.0, 0.14 * sym_dur) if use_boundary_chroma else max(45.0, 0.08 * sym_dur)
     picked_breaks = []  # None if attacca / no valley found
     prev_end = sym_start
     for b_idx, exp_t in enumerate(target_expected):
@@ -663,6 +738,24 @@ def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges):
         ]
         if not cands:
             picked_breaks.append(None)
+        elif prev_tpls[b_idx] and next_tpls[b_idx]:
+            pt_list = prev_tpls[b_idx]
+            nt_list = next_tpls[b_idx]
+            def _valley_score(v):
+                t0, t1, vdur, min_db = v
+                best_prev = max(
+                    float(np.mean([np.mean(np.sum(_chroma_boundary_window(tgt_bundle, t0 - w, t0) * pt, axis=1)) for pt in pt_list]))
+                    for w in (9.0, 12.0, 15.0)
+                )
+                best_next = max(
+                    float(np.mean([np.mean(np.sum(_chroma_boundary_window(tgt_bundle, t1, t1 + w) * nt, axis=1)) for nt in nt_list]))
+                    for w in (9.0, 12.0, 15.0)
+                )
+                sim = 0.5 * (best_prev + best_next)
+                return 25.0 * sim + min(vdur, 8.0) - 0.015 * abs(0.5 * (t0 + t1) - exp_t) - 0.05 * min_db
+            best = max(cands, key=_valley_score)
+            picked_breaks.append((best[0], best[1]))
+            prev_end = best[1]
         else:
             best = max(
                 cands,
@@ -816,76 +909,100 @@ def synthesize_second_half_repeat(base, rows, *, sr=SR, hop_length=HOP):
     return "synthesized_add_2nd_half", nr_base, nr_rows
 
 
-def discover_extra_repeat_from_audio(base_ref, rows_ref, base_tgt, path_ref_to_tgt, *, sr=SR, hop_length=HOP):
-    """Fallback general repeat discovery when target audio is substantially longer than
-    the best reference AND diagonal fit is poor (meaning the target takes a repeat that
-    no reference recording took—e.g. all references skipped M1's exposition repeat).
+def discover_extra_repeat_from_audio(base_ref, rows_ref, base_tgt, path_ref_to_tgt=None, *, sr=SR, hop_length=HOP):
+    """General repeat discovery when target audio is longer than the best reference
+    AND diagonal fit is poor (meaning the target takes a repeat that no reference
+    recording took—e.g. an exposition repeat, a 2nd-half sonata repeat, or
+    Beethoven 5's Del Mar Scherzo+Trio double repeat).
 
-    Uses coarse (~2 Hz) self-similarity on the target's chroma to locate the longest
-    contiguous repeated musical section (>= 15s), maps its endpoints back to reference
-    bar indices via `path_ref_to_tgt`, and synthesizes duplicating that bar span.
+    Runs a fast (~0.15s) 2 Hz, 2-state DTW over stacked chroma that allows at most
+    ONE backward jump `(r_from -> r_to)` with `r_from >= r_to + min_jump`. If the
+    1-jump path lowers alignment cost substantially, maps `(r_to, r_from)` to
+    `(bar_a, bar_b)` in `rows_ref` and synthesizes duplicating `[bar_a .. bar_b]`.
     Returns (lbl, nr_base, nr_rows) or None.
     """
     frame_rate = sr / hop_length
     stride = max(1, int(round(0.5 * frame_rate)))  # ~2 Hz (~0.5s/step)
-    c_tgt = base_tgt[::stride, :12].astype(np.float64)
-    n_t = len(c_tgt)
-    min_run = 30  # >= 15s repeated section
-    if n_t < 2 * min_run + 4:
+    c_tgt = base_tgt[::stride, :12].astype(np.float32)
+    c_ref = base_ref[::stride, :12].astype(np.float32)
+    n_t, n_r = len(c_tgt), len(c_ref)
+    min_jump = 30  # >= 15s repeated section
+    if n_t < 2 * min_jump + 4 or n_r < min_jump + 4:
         return None
 
-    norms = np.linalg.norm(c_tgt, axis=1, keepdims=True)
-    c_tgt = np.divide(c_tgt, np.maximum(norms, 1e-8))
-    sim = c_tgt @ c_tgt.T  # (n_t, n_t)
+    def _stack_norm(c, w=5):
+        pad = w // 2
+        cp = np.pad(c, ((pad, pad), (0, 0)), mode="edge")
+        out = np.hstack([cp[k : k + len(c)] for k in range(w)])
+        return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-8)
 
-    # Scan off-diagonal lags for a strong contiguous repeat where pass 2 starts near pass 1's end
-    best_score = 0.0
-    best_seg = None  # (t1_start_step, t1_end_step, lag)
-    for lag in range(min_run, n_t - min_run):
-        diag = np.diag(sim, k=lag)
-        # Smooth with 5-step (2.5s) moving average to bridge brief ornament/phrasing differences
-        kernel = np.ones(5, dtype=np.float64) / 5.0
-        sm = np.convolve(diag, kernel, mode="same")
-        above = sm >= 0.80
-        for s_i, e_i in _contiguous_runs(above):
-            run_len = e_i - s_i
-            if run_len < min_run:
-                continue
-            # A genuine repeat has pass 2 starting right after pass 1 (allowing <= 12s 1st ending)
-            gap_steps = lag - run_len
-            if gap_steps < -4 or gap_steps > 24:
-                continue
-            score = float(run_len * np.mean(diag[s_i:e_i]))
-            if score > best_score:
-                best_score = score
-                best_seg = (s_i, e_i, lag)
+    ct_s = _stack_norm(c_tgt, 5)
+    cr_s = _stack_norm(c_ref, 5)
+    cost = (1.0 - (ct_s @ cr_s.T)).astype(np.float64)  # (n_t, n_r) in [0, 1]
 
-    if best_seg is None:
+    inf = 1e9
+    jump_pen = 5.0
+    dp0 = np.full(n_r, inf, dtype=np.float64)
+    dp1 = np.full(n_r, inf, dtype=np.float64)
+    dp0[0] = cost[0, 0]
+
+    j_from = np.full(n_r, -1, dtype=np.int32)
+    j_to = np.full(n_r, -1, dtype=np.int32)
+    idx_r = np.arange(n_r, dtype=np.int32)
+
+    for t in range(1, n_t):
+        c = cost[t]
+        c0_stay = dp0 + 1.15 * c
+        c0_d1 = np.empty(n_r, dtype=np.float64); c0_d1[0] = inf; c0_d1[1:] = dp0[:-1] + c[1:]
+        c0_d2 = np.empty(n_r, dtype=np.float64); c0_d2[:2] = inf; c0_d2[2:] = dp0[:-2] + 1.15 * c[2:]
+        new_dp0 = np.minimum(c0_stay, np.minimum(c0_d1, c0_d2))
+
+        c1_stay = dp1 + 1.15 * c
+        c1_d1 = np.empty(n_r, dtype=np.float64); c1_d1[0] = inf; c1_d1[1:] = dp1[:-1] + c[1:]
+        c1_d2 = np.empty(n_r, dtype=np.float64); c1_d2[:2] = inf; c1_d2[2:] = dp1[:-2] + 1.15 * c[2:]
+        best1 = c1_d1.copy()
+        src_shift = np.ones(n_r, dtype=np.int32)
+        m_stay = c1_stay < best1
+        best1[m_stay] = c1_stay[m_stay]
+        src_shift[m_stay] = 0
+        m_d2 = c1_d2 < best1
+        best1[m_d2] = c1_d2[m_d2]
+        src_shift[m_d2] = 2
+        src_idx = np.clip(idx_r - src_shift, 0, n_r - 1)
+        new_jf = j_from[src_idx]
+        new_jto = j_to[src_idx]
+
+        suf_min = np.minimum.accumulate(dp0[::-1])[::-1]
+        cand_jump = np.full(n_r, inf, dtype=np.float64)
+        cand_jump[:-min_jump] = suf_min[min_jump:] + jump_pen + c[:-min_jump]
+        m_jump = (cand_jump < best1) & (cand_jump < 1e8)
+        if np.any(m_jump):
+            best1[m_jump] = cand_jump[m_jump]
+            is_min = dp0 == suf_min
+            suf_arg = np.minimum.accumulate(np.where(is_min, idx_r, n_r)[::-1])[::-1]
+            new_jf[m_jump] = suf_arg[idx_r[m_jump] + min_jump]
+            new_jto[m_jump] = idx_r[m_jump]
+
+        dp0, dp1 = new_dp0, best1
+        j_from, j_to = new_jf, new_jto
+
+    # Require a clear cost improvement over no-jump DP
+    if dp1[-1] >= dp0[-1] - 5.0 or j_from[-1] < 0 or j_to[-1] < 0:
         return None
 
-    s_step, e_step, lag = best_seg
-    t_sec_a = (s_step * stride) / frame_rate
-    t_sec_b = (e_step * stride) / frame_rate
-
-    # Map target timestamps back to reference frames via path_ref_to_tgt (N_p, 2)
-    p = np.asarray(path_ref_to_tgt, dtype=np.float64)
-    tgt_f_a = t_sec_a * frame_rate
-    tgt_f_b = t_sec_b * frame_rate
-    ref_f_a = float(np.interp(tgt_f_a, p[:, 1], p[:, 0]))
-    ref_f_b = float(np.interp(tgt_f_b, p[:, 1], p[:, 0]))
-    ref_t_a = ref_f_a / frame_rate
-    ref_t_b = ref_f_b / frame_rate
-
+    step_sec = stride / frame_rate
     ref_times = np.array([float(r["t"]) for r in rows_ref], dtype=np.float64)
-    bar_a = int(np.argmin(np.abs(ref_times - ref_t_a)))
-    bar_b = int(np.argmin(np.abs(ref_times - ref_t_b)))
+    bar_a = int(np.argmin(np.abs(ref_times - float(j_to[-1]) * step_sec)))
+    bar_b = int(np.argmin(np.abs(ref_times - float(j_from[-1]) * step_sec)))
+    # If the jump landed a few bars past bar 0 (e.g. matching identical opening motif
+    # of a Scherzo reprise), shift both endpoints back together to snap cleanly onto bar 0.
+    if 0 < bar_a <= 6 and (bar_b - bar_a) >= 12:
+        bar_b -= bar_a
+        bar_a = 0
+    if bar_b >= len(rows_ref) - 4:
+        bar_b = len(rows_ref) - 1
     if bar_b - bar_a < 12:
         return None
-    # Snap bar_a to 0 if within 2 bars of movement start, bar_b to end if within 2 bars of end
-    if bar_a <= 2:
-        bar_a = 0
-    if bar_b >= len(rows_ref) - 3:
-        bar_b = len(rows_ref) - 1
 
     keep = (
         list(range(0, bar_b + 1))
@@ -893,7 +1010,7 @@ def discover_extra_repeat_from_audio(base_ref, rows_ref, base_tgt, path_ref_to_t
         + list(range(bar_b + 1, len(rows_ref)))
     )
     nr_base, nr_rows = _slice_keep_indices(base_ref, rows_ref, keep, sr=sr, hop_length=hop_length)
-    return f"synthesized_audio_repeat_{bar_a}_{bar_b}", nr_base, nr_rows
+    return f"synthesized_jump_repeat_{bar_a}_{bar_b}", nr_base, nr_rows
 
 
 def synthesize_no_repeat_variants(base, rows, *, sr=SR, hop_length=HOP, max_variants=6):
@@ -1133,6 +1250,134 @@ def huber_fuse_many(pred_matrix, valid_mask=None, delta=0.12, iters=6):
 # 5. End-to-end multi-core piece sync
 # ---------------------------------------------------------------------------
 
+def build_review_regions(
+    records,
+    offset_sec,
+    *,
+    mad_med=0.25,
+    mad_low=0.45,
+    dur_diff_sec=0.35,
+    dur_hi_ratio=1.45,
+    dur_lo_ratio=0.68,
+    merge_gap_bars=6,
+):
+    """Group bars needing review into concise regions using two complementary signals:
+      1. Cross-reference downbeat uncertainty around fused timestamp (`fused_mad >= ±250ms`),
+         which catches when references disagree (while ignoring 1-of-4 outliers).
+      2. Reference-normalized single-bar duration anomaly (`tgt_dt` deviates from
+         `local_tempo_ratio * ref_dt` by >= 0.35s AND >= 1.45x or <= 0.68x within the same
+         movement block), which catches shared DTW slips where all references err together
+         without false-alarming on real fermatas or meter changes (since `ref_dt` scales too).
+    """
+    n = len(records)
+    # Precompute reference-normalized bar duration anomalies within each movement block
+    dur_anomalies = {}  # detix -> (tgt_dt, exp_dt, rel_ratio)
+    if n >= 5:
+        block_indices = {}
+        for idx, rec in enumerate(records):
+            block_indices.setdefault(rec.get("block", "M1"), []).append(idx)
+        for idxs in block_indices.values():
+            if len(idxs) < 5:
+                continue
+            # Bar durations within this block (excluding last bar of block)
+            b_dts = []
+            b_ref_dts = []
+            b_detix = []
+            for pos in range(len(idxs) - 1):
+                i0, i1 = idxs[pos], idxs[pos + 1]
+                rdt = float(records[i0].get("ref_dt") or 0.0)
+                if rdt <= 0.0:
+                    continue
+                tdt = max(0.001, float(records[i1]["abs_t"] - records[i0]["abs_t"]))
+                b_dts.append(tdt)
+                b_ref_dts.append(rdt)
+                b_detix.append(i0)
+            if len(b_dts) < 5:
+                continue
+            dts_arr = np.asarray(b_dts, dtype=np.float64)
+            ref_arr = np.asarray(b_ref_dts, dtype=np.float64)
+            ratios = dts_arr / np.maximum(ref_arr, 0.25)
+            for pos in range(1, len(b_dts) - 1):
+                if ref_arr[pos] > 4.0:
+                    continue  # Skip grand pauses / long fermatas where expressive length varies freely
+                lo, hi = max(0, pos - 6), min(len(ratios), pos + 7)
+                nbrs = np.concatenate([ratios[lo:pos], ratios[pos + 1 : hi]])
+                if len(nbrs) == 0:
+                    continue
+                loc_r = float(np.median(nbrs))
+                exp_dt = loc_r * ref_arr[pos]
+                rel = ratios[pos] / max(loc_r, 0.25)
+                if abs(dts_arr[pos] - exp_dt) >= dur_diff_sec and (rel >= dur_hi_ratio or rel <= dur_lo_ratio):
+                    dur_anomalies[b_detix[pos]] = (float(dts_arr[pos]), float(exp_dt), float(rel))
+
+    raw_hits = []
+    for detix, rec in enumerate(records):
+        rel_t = round(max(0.0, rec["abs_t"] - offset_sec), 3)
+        mad = float(rec.get("fused_mad", 0.0))
+        xf_d = float(rec.get("cross_feature_disagree", 0.0))
+        dur_hit = dur_anomalies.get(detix)
+        is_low = (
+            (mad >= mad_low)
+            or (mad >= 0.25 and xf_d >= 0.60)
+            or (xf_d >= 1.20)
+            or (dur_hit is not None and (dur_hit[2] >= 1.65 or dur_hit[2] <= 0.58))
+        )
+        is_med = (not is_low) and ((mad >= mad_med) or (xf_d >= 0.80) or (dur_hit is not None))
+        if is_low or is_med:
+            raw_hits.append({
+                "t": rel_t,
+                "mix": int(rec["mix"]),
+                "index": detix,
+                "detix": detix,
+                "confidence": "LOW" if is_low else "MEDIUM",
+                "fused_mad": mad,
+                "ref_disagree": float(rec.get("ref_disagree", 0.0)),
+                "cross_feature_disagree": xf_d,
+                "reverse_disagree": float(rec.get("reverse_disagree", 0.0)),
+                "bar_ratio": dur_hit[2] if dur_hit is not None else 1.0,
+                "reason": "bar_duration" if (dur_hit is not None and mad < mad_med) else "ref_disagree",
+            })
+
+    if not raw_hits:
+        return []
+
+    groups = [[raw_hits[0]]]
+    for hit in raw_hits[1:]:
+        if hit["detix"] - groups[-1][-1]["detix"] <= merge_gap_bars:
+            groups[-1].append(hit)
+        else:
+            groups.append([hit])
+
+    regions = []
+    for grp in groups:
+        first = grp[0]
+        last = grp[-1]
+        peak_mad = max(x["fused_mad"] for x in grp)
+        peak_spread = max(x["ref_disagree"] for x in grp)
+        peak_xf = max(x["cross_feature_disagree"] for x in grp)
+        peak_rev = max(x["reverse_disagree"] for x in grp)
+        worst_ratio = max((x["bar_ratio"] for x in grp), key=lambda r: abs(np.log(max(r, 1e-3))))
+        reasons = sorted({x["reason"] for x in grp})
+        conf = "LOW" if any(x["confidence"] == "LOW" for x in grp) else "MEDIUM"
+        regions.append({
+            "t": first["t"],
+            "mix": first["mix"],
+            "index": first["detix"],
+            "detix": first["detix"],
+            "region_end_detix": last["detix"],
+            "region_bars": last["detix"] - first["detix"] + 1,
+            "confidence": conf,
+            "reason": "+".join(reasons),
+            "fused_mad": round(peak_mad, 4),
+            "bar_ratio": round(worst_ratio, 2),
+            "ref_disagree": round(peak_spread, 4),
+            "cross_feature_disagree": round(peak_xf, 4),
+            "reverse_disagree": round(peak_rev, 4),
+            "low_energy": False,
+        })
+    return regions
+
+
 def load_piece_from_db(piece_id, rec_ids=None):
     """Load piece metadata + recordings directly from local MySQL via PHP config."""
     php = (
@@ -1152,6 +1397,46 @@ def load_piece_from_db(piece_id, rec_ids=None):
     )
     data = json.loads(out.stdout)
     piece = data["piece"]
+    piece["parts"] = [{"metric_arr_id": int(data["part"]["metric_arr_id"])}]
+    recs = {}
+    for r in data["recordings"]:
+        rid = int(r["recording_id"])
+        if rec_ids is None or rid in rec_ids:
+            recs[rid] = {
+                "recording_id": rid,
+                "youtube_id": r["youtube_id"],
+                "offset": float(r["offset_js"] or 0.0),
+                "conductor": r.get("conductor_name") or "",
+                "ensemble": r.get("ensemble_name") or "",
+                "sync_source": r.get("sync_source") or "manual",
+                "rows": json.loads(r["times_arr_data"]),
+            }
+    return piece, recs
+
+
+def load_piece_from_prod(piece_id, rec_ids=None):
+    """Load piece metadata + recordings directly from production MySQL over SSH."""
+    php = (
+        "require '/home/monkcdmb/phpfiles/config.php';"
+        "$m=new mysqli(DB_HOST,DB_USER,DB_PASSWORD,DB_NAME);"
+        "$m->set_charset('utf8mb4');"
+        "$hasSync=$m->query(\"SHOW COLUMNS FROM recordings LIKE 'sync_source'\")->num_rows>0;"
+        "$syncCol=$hasSync?',sync_source':'';"
+        f"$p=$m->query('SELECT p.piece_id,p.piece_name,c.composer_last FROM pieces p JOIN composers c ON p.composer_id=c.composer_id WHERE p.piece_id={int(piece_id)}')->fetch_assoc();"
+        f"$ma=$m->query('SELECT metric_arr_id,instrument_id FROM metric_arr WHERE piece_id={int(piece_id)} ORDER BY (instrument_id=39) DESC, metric_arr_id ASC LIMIT 1')->fetch_assoc();"
+        f"$rs=$m->query(\"SELECT recording_id,youtube_id,offset_js,conductor_name,ensemble_name,year{{$syncCol}},times_arr_data FROM recordings WHERE piece_id={int(piece_id)} AND times_arr_data IS NOT NULL AND LENGTH(times_arr_data)>50 ORDER BY recording_id\");"
+        "$recs=[];while($r=$rs->fetch_assoc()){$recs[]=$r;}"
+        "echo json_encode(['piece'=>$p,'part'=>$ma,'recordings'=>$recs]);"
+    )
+    out = subprocess.run(
+        ["ssh", "-p", "21098", "monkcdmb@premium297.web-hosting.com", "/usr/local/bin/php"],
+        input=f"<?php {php}",
+        capture_output=True, text=True, check=True,
+    )
+    data = json.loads(out.stdout)
+    piece = data["piece"]
+    if not piece:
+        raise ValueError(f"Piece {piece_id} not found on production")
     piece["parts"] = [{"metric_arr_id": int(data["part"]["metric_arr_id"])}]
     recs = {}
     for r in data["recordings"]:
@@ -1233,6 +1518,7 @@ def sync_piece(
     ref_ids=None,
     max_refs=6,
     from_db=False,
+    from_prod=False,
     include_dtw=False,
     dtw_hop=DEFAULT_DTW_HOP,
     workers=None,
@@ -1254,7 +1540,9 @@ def sync_piece(
                 f"Aborting before download (pass --skip-embed-check to override)."
             )
 
-    if from_db:
+    if from_prod:
+        piece, recs_map = load_piece_from_prod(piece_id, set(ref_ids) if ref_ids else None)
+    elif from_db:
         piece, recs_map = load_piece_from_db(piece_id, set(ref_ids) if ref_ids else None)
     else:
         piece, recs_map = load_piece_recordings(piece_id, set(ref_ids) if ref_ids else None)
@@ -1304,9 +1592,11 @@ def sync_piece(
 
     # 2. Blind non-music/applause analysis on target (from cached bundle) + auto movement detection
     analysis = bundle_to_nonmusic_analysis(tgt_bundle)
-    breaks = detect_reference_movement_breaks(ref_list)
+    breaks = detect_reference_movement_breaks(ref_list, ref_bundles=bundles)
     mvt_ranges = build_movement_mix_ranges(ref_list, breaks)
-    blocks = detect_target_movement_blocks(analysis, ref_list, mvt_ranges)
+    blocks = detect_target_movement_blocks(
+        analysis, ref_list, mvt_ranges, tgt_bundle=tgt_bundle, ref_bundles=bundles
+    )
     print(
         f"  Target audio analysis: ref_breaks={len(breaks)} -> {len(blocks)} alignment block(s):",
         flush=True,
@@ -1411,10 +1701,10 @@ def sync_piece(
                 if best_syn[1] <= 0.96 * best_scored[1] and best_syn[2] > best_scored[2]:
                     best_scored = best_syn
 
-            # Fallback Layer 2: if target is still >15% longer than best candidate AND diagonal
-            # fit is poor (<82%), discover an unrepresented repeat directly from target audio
+            # Fallback Layer 2: if target is >10% longer than best candidate AND diagonal
+            # fit is poor (<84%), discover an unrepresented repeat directly from target audio
             best_c_dur = len(best_scored[7]) * dtw_hop / SR
-            if best_scored[2] < 82.0 and tgt_blk_dur > 1.15 * best_c_dur:
+            if best_scored[2] < 84.0 and tgt_blk_dur > 1.10 * best_c_dur:
                 extra = discover_extra_repeat_from_audio(
                     best_scored[7], best_scored[8], base_t, best_scored[6], hop_length=dtw_hop
                 )
@@ -1524,34 +1814,41 @@ def sync_piece(
         valid_mat = np.vstack(valid_rows)
         fused_rel = huber_fuse_many(pred_mat, valid_mat, delta=0.12)
 
-        # Compute cross-reference spread across actual individual references (excluding template)
+        # Compute cross-reference spread & per-bar MAD around the fused downbeat
         ref_only_mat = np.vstack([dtw_results[f"ref_{k}"]["preds"] for k in range(len(ref_list))])
         ref_spread = np.zeros(m_count, dtype=np.float64)
+        fused_mad = np.zeros(m_count, dtype=np.float64)
         for i in range(m_count):
             vals = ref_only_mat[has_ref[:, i], i]
             if len(vals) >= 2:
                 ref_spread[i] = float(np.max(vals) - np.min(vals))
+                fused_mad[i] = float(np.median(np.abs(vals - fused_rel[i])))
 
         shared_mask = np.sum(has_ref, axis=0) >= 2
         if shared_mask.any():
             sp = ref_spread[shared_mask]
+            md = fused_mad[shared_mask]
             print(
                 f"  Block {blk['name']} done in {time.time()-t_b:.1f}s | "
-                f"Cross-Ref Spread (n={int(shared_mask.sum())}): "
-                f"Med={np.median(sp)*1000:.1f}ms, P95={np.percentile(sp,95)*1000:.1f}ms, "
-                f"<200ms={np.mean(sp<0.20)*100:.1f}%",
+                f"Fused Uncertainty (n={int(shared_mask.sum())}): "
+                f"Med=±{np.median(md)*1000:.1f}ms, P95=±{np.percentile(md,95)*1000:.1f}ms | "
+                f"Full Spread Med={np.median(sp)*1000:.1f}ms",
                 flush=True,
             )
 
         t0_t = actual_t_start
+        canon_ts = np.array([float(r["t"]) for r in canon_rows], dtype=np.float64)
         for i, row in enumerate(w_rows):
             abs_t = t0_t + float(fused_rel[i])
             xf_d = float(abs(fused_rel[i] - mfcc_preds[i])) if mfcc_preds is not None else 0.0
             rt_e = float(min(dtw_results[f"ref_{k}"]["rt_errs"][i] for k in range(len(ref_list)) if has_ref[k, i])) if has_ref[:, i].any() else 0.0
+            ref_dt_i = float(canon_ts[i + 1] - canon_ts[i]) if i + 1 < len(canon_ts) else 0.0
             all_abs_records.append({
                 "block": blk["name"],
                 "mix": int(row["mix"]),
                 "abs_t": abs_t,
+                "ref_dt": ref_dt_i,
+                "fused_mad": float(fused_mad[i]),
                 "ref_disagree": float(ref_spread[i]),
                 "cross_feature_disagree": xf_d,
                 "reverse_disagree": rt_e,
@@ -1564,6 +1861,8 @@ def sync_piece(
             "repeat_fit": repeat_fit_report,
             "winner": w_label,
             "crop_sec": [blk["crop_start"], blk["crop_end"]],
+            "fused_mad_median_ms": float(np.median(fused_mad[shared_mask]) * 1000) if shared_mask.any() else 0.0,
+            "fused_mad_p95_ms": float(np.percentile(fused_mad[shared_mask], 95) * 1000) if shared_mask.any() else 0.0,
             "ref_spread_median_ms": float(np.median(ref_spread[shared_mask]) * 1000) if shared_mask.any() else 0.0,
             "ref_spread_p95_ms": float(np.percentile(ref_spread[shared_mask], 95) * 1000) if shared_mask.any() else 0.0,
         })
@@ -1571,29 +1870,13 @@ def sync_piece(
     # Rebase so measure 0 starts at t=0.0, and append the final end sentinel ts[-1] cleanly!
     offset_sec = round(all_abs_records[0]["abs_t"], 3)
     times_arr = []
-    fix_list = []
     for detix, rec in enumerate(all_abs_records):
         rel_t = round(max(0.0, rec["abs_t"] - offset_sec), 3)
         if times_arr and rel_t <= times_arr[-1]["t"]:
             rel_t = round(times_arr[-1]["t"] + 0.001, 3)
         times_arr.append({"mix": rec["mix"], "t": rel_t})
 
-        ref_d = rec["ref_disagree"]
-        xf_d = rec["cross_feature_disagree"]
-        is_low = (ref_d >= 0.45) or (ref_d >= 0.30 and xf_d >= 0.60) or (xf_d >= 1.20)
-        is_med = (not is_low) and ((ref_d >= 0.25) or (xf_d >= 0.80))
-        if is_low or is_med:
-            fix_list.append({
-                "t": rel_t,
-                "mix": rec["mix"],
-                "index": detix,
-                "detix": detix,
-                "confidence": "LOW" if is_low else "MEDIUM",
-                "ref_disagree": round(ref_d, 4),
-                "cross_feature_disagree": round(xf_d, 4),
-                "reverse_disagree": round(rec["reverse_disagree"], 4),
-                "low_energy": False,
-            })
+    fix_list = build_review_regions(all_abs_records, offset_sec)
 
     # Append final end sentinel mix (from references' last entry) set to end of target video!
     final_mix = int(ref_list[0]["rows"][-1]["mix"])
@@ -1611,6 +1894,7 @@ def sync_piece(
         "reference_ids": [r["recording_id"] for r in ref_list],
         "offset_sec": offset_sec,
         "total_bars": len(times_arr),
+        "review_regions": len(fix_list),
         "flagged_total": len(fix_list),
         "elapsed_sec": round(time.time() - t_start, 1),
         "blocks": block_reports,
@@ -1650,11 +1934,17 @@ def sync_piece(
         f"<script>location.replace({json.dumps(live_url)});</script></body></html>"
     )
 
+    verdict = "READY FOR BLIND UPLOAD (0 review regions)" if not fix_list else f"REVIEW {len(fix_list)} REGION(S)"
+    reg_lines = "\n".join(
+        f"    - detix {r['detix']}..{r['region_end_detix']} (@ {r['t']:.1f}s, {r['confidence']}, {r.get('reason','ref_disagree')}, ±{r['fused_mad']*1000:.0f}ms, bar={r.get('bar_ratio',1.0):.2f}x)"
+        for r in fix_list
+    )
     print(
-        f"\n=== SYNC COMPLETE in {summary['elapsed_sec']}s ===\n"
-        f"  Offset: {offset_sec:.3f}s | Bars: {len(times_arr)} | Flagged: {len(fix_list)}\n"
-        f"  Preview JSON: {preview_json_path}\n"
-        f"  Live Launcher: {html_path}",
+        f"\n=== SYNC COMPLETE in {summary['elapsed_sec']}s — {verdict} ===\n"
+        f"  Offset: {offset_sec:.3f}s | Bars: {len(times_arr)} | Review regions: {len(fix_list)}\n"
+        + (reg_lines + "\n" if reg_lines else "")
+        + f"  Preview JSON: {preview_json_path}\n"
+        + f"  Live Launcher: {html_path}",
         flush=True,
     )
     return summary, times_arr, fix_list
@@ -1667,6 +1957,7 @@ def main():
     ap.add_argument("--refs", help="Optional comma-separated reference recording IDs")
     ap.add_argument("--max-refs", type=int, default=6, help="Max number of references to fuse")
     ap.add_argument("--from-db", action="store_true", help="Load references from local MySQL instead of static JSON")
+    ap.add_argument("--from-prod", action="store_true", help="Load latest references directly from production MySQL over SSH")
     ap.add_argument("--include-dtw", action="store_true", help="Allow DTW-generated recordings as references (disabled by default)")
     ap.add_argument("--hop", type=int, default=DEFAULT_DTW_HOP, choices=[1024, 2048], help="DTW hop length (default 2048 = ~8x faster; 1024 = finer)")
     ap.add_argument("--workers", type=int, default=None, help="Parallel worker threads")
@@ -1685,6 +1976,7 @@ def main():
         ref_ids=ref_ids,
         max_refs=args.max_refs,
         from_db=args.from_db,
+        from_prod=args.from_prod,
         include_dtw=args.include_dtw,
         dtw_hop=args.hop,
         workers=args.workers,
