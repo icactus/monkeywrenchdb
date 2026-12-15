@@ -81,9 +81,6 @@ $leaderboardEscape = static fn($value) => htmlspecialchars((string) $value, ENT_
                 <td>Play last repeat of measure</td>
             </tr>
         </table>
-        <p class="help-note">This project is a work in progress. Want to help? Email
-            <b><a href="#contact-email" data-contact-email>monkeywrenchdb AT gmail DOT com</a></b>
-        </p>
     </div>
 </div>
 <?php endif; ?>

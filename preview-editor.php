@@ -522,9 +522,6 @@ $is_share_link = isset($_GET['share']);
                         <td>Play last repeat of measure</td>
                     </tr>
                 </table>
-                <p class="help-note">This project is a work in progress. Want to help? Email
-                    <b><a href="#contact-email" data-contact-email>monkeywrenchdb AT gmail DOT com</a></b>
-                </p>
             </div>
         </div>
         <div id="about">
