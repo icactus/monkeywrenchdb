@@ -1325,14 +1325,20 @@ def build_review_regions(
     dur_hi_ratio=1.45,
     dur_lo_ratio=0.68,
     merge_gap_bars=6,
+    drop_single_bar_ref_disagree=True,
 ):
     """Group bars needing review into concise regions using two complementary signals:
       1. Cross-reference downbeat uncertainty around fused timestamp (`fused_mad >= ±250ms`),
          which catches when references disagree (while ignoring 1-of-4 outliers).
+         Isolated single-bar `ref_disagree` hits (with no neighboring flagged bar within
+         `merge_gap_bars` and no bar-duration anomaly) are suppressed by default because
+         they overwhelmingly reflect one reference's single-bar tap variance rather than
+         a genuine alignment slip.
       2. Reference-normalized single-bar duration anomaly (`tgt_dt` deviates from
          `local_tempo_ratio * ref_dt` by >= 0.35s AND >= 1.45x or <= 0.68x within the same
          movement block), which catches shared DTW slips where all references err together
          without false-alarming on real fermatas or meter changes (since `ref_dt` scales too).
+         Always kept even on a single bar.
     """
     n = len(records)
     # Precompute reference-normalized bar duration anomalies within each movement block
@@ -1400,7 +1406,12 @@ def build_review_regions(
                 "cross_feature_disagree": xf_d,
                 "reverse_disagree": float(rec.get("reverse_disagree", 0.0)),
                 "bar_ratio": dur_hit[2] if dur_hit is not None else 1.0,
-                "reason": "bar_duration" if (dur_hit is not None and mad < mad_med) else "ref_disagree",
+                "has_bar_duration": dur_hit is not None,
+                "reason": (
+                    "bar_duration+ref_disagree"
+                    if (dur_hit is not None and mad >= mad_med)
+                    else ("bar_duration" if dur_hit is not None else "ref_disagree")
+                ),
             })
 
     if not raw_hits:
@@ -1415,6 +1426,9 @@ def build_review_regions(
 
     regions = []
     for grp in groups:
+        has_dur = any(x["has_bar_duration"] for x in grp)
+        if drop_single_bar_ref_disagree and len(grp) == 1 and not has_dur:
+            continue
         first = grp[0]
         last = grp[-1]
         peak_mad = max(x["fused_mad"] for x in grp)
@@ -1422,7 +1436,7 @@ def build_review_regions(
         peak_xf = max(x["cross_feature_disagree"] for x in grp)
         peak_rev = max(x["reverse_disagree"] for x in grp)
         worst_ratio = max((x["bar_ratio"] for x in grp), key=lambda r: abs(np.log(max(r, 1e-3))))
-        reasons = sorted({x["reason"] for x in grp})
+        reasons = sorted({part for x in grp for part in x["reason"].split("+")})
         conf = "LOW" if any(x["confidence"] == "LOW" for x in grp) else "MEDIUM"
         regions.append({
             "t": first["t"],

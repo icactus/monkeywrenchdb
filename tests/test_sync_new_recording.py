@@ -269,25 +269,34 @@ def test_binary_partial_repeat_and_second_half_sonata_repeat_synthesis():
 
 
 def test_build_review_regions_uses_fused_mad_and_groups_nearby_bars():
-    records = [{"mix": i, "abs_t": float(i), "fused_mad": 0.05, "ref_disagree": 0.10} for i in range(40)]
+    records = [{"mix": i, "abs_t": float(i), "fused_mad": 0.05, "ref_disagree": 0.10} for i in range(45)]
     # Single outlier among 4 refs (ref_disagree=0.35, but fused_mad=0.04) must NOT trigger
     records[5]["ref_disagree"] = 0.35
     records[5]["fused_mad"] = 0.04
-    # Genuine cluster around detix 12..16 (fused_mad >= 0.25, one >= 0.45 -> LOW)
+    # Genuine cluster around detix 12..15 (fused_mad >= 0.25, one >= 0.45 -> LOW)
     records[12]["fused_mad"] = 0.30
     records[12]["ref_disagree"] = 0.60
     records[15]["fused_mad"] = 0.55
     records[15]["ref_disagree"] = 1.10
-    # Separate MEDIUM bar at detix 30
-    records[30]["fused_mad"] = 0.28
-    records[30]["ref_disagree"] = 0.56
+    # Isolated single-bar ref_disagree at detix 30 must be suppressed by default (Option B)
+    records[30]["fused_mad"] = 0.52
+    records[30]["ref_disagree"] = 1.04
+    # Multi-bar MEDIUM region at detix 39..41 must still be kept
+    records[39]["fused_mad"] = 0.28
+    records[39]["ref_disagree"] = 0.56
+    records[41]["fused_mad"] = 0.31
+    records[41]["ref_disagree"] = 0.62
 
     regions = build_review_regions(records, offset_sec=0.0)
     assert len(regions) == 2
     assert regions[0]["detix"] == 12 and regions[0]["region_end_detix"] == 15
     assert regions[0]["confidence"] == "LOW" and regions[0]["fused_mad"] == 0.55
-    assert regions[1]["detix"] == 30 and regions[1]["region_end_detix"] == 30
+    assert regions[1]["detix"] == 39 and regions[1]["region_end_detix"] == 41
     assert regions[1]["confidence"] == "MEDIUM"
+
+    # Opt-in flag keeps isolated single-bar ref_disagree when explicitly requested
+    all_regions = build_review_regions(records, offset_sec=0.0, drop_single_bar_ref_disagree=False)
+    assert len(all_regions) == 3 and all_regions[1]["detix"] == 30
 
 
 def test_build_review_regions_catches_shared_bar_duration_spike_but_ignores_real_fermata():
