@@ -1169,10 +1169,11 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
                 window.__twoUpPrevPage = curPage;
             }
 
-            // Keep the whole shaded box in view when it fits. For systems
-            // larger than the viewport, keep their top/left edge visible.
+            // Keep the whole shaded box in view when it fits. Only override
+            // the guide and the top-edge clamp for oversized systems.
             if (followVertically) {
-                targetScrollTop = Math.max(0, Math.min(measureY,
+                const bottomTarget = updateSystemAlignment(measureBox, notationEl);
+                targetScrollTop = bottomTarget ?? Math.max(0, Math.min(measureY,
                     Math.max(targetScrollTop, measureY + Math.min(measureHeight, viewportHeight) - viewportHeight)));
             }
             if (measureLeft < targetScrollLeft + marginX) {
@@ -1188,6 +1189,46 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
         }
     }
 };
+
+// The draggable guide only applies when the score isn't following the bottom staff.
+function updateSystemAlignment(measureBox, scroller) {
+    const viewportHeight = scroller.clientHeight;
+    const alignBottom = viewportHeight > 0 && measureBox.h > viewportHeight &&
+        document.getElementById('align-tall-systems-bottom')?.checked;
+    setRollijnVisible(!scroller.classList.contains('two-up') && !alignBottom);
+    if (!alignBottom) return null;
+    const padding = 16;
+    return measureBox.y + measureBox.h - viewportHeight + padding;
+}
+
+function setRollijnVisible(show) {
+    const scrollGuide = document.getElementById('rollijn');
+    if (!scrollGuide) return;
+    // Keep it laid out so .offset() calls don’t break
+    scrollGuide.style.visibility = show ? 'visible' : 'hidden';
+    scrollGuide.style.pointerEvents = show ? '' : 'none';
+}
+
+function initScoreAlignment() {
+    const checkbox = document.getElementById('align-tall-systems-bottom');
+    if (!checkbox) return;
+    const storageKey = 'alignTallSystemsBottom';
+    try {
+        checkbox.checked = localStorage.getItem(storageKey) === '1';
+    } catch (error) { /* Storage may be disabled. */ }
+    checkbox.addEventListener('change', () => {
+        try {
+            localStorage.setItem(storageKey, checkbox.checked ? '1' : '0');
+        } catch (error) { /* The choice still applies to the current session. */ }
+
+        // Apply immediately, even when paused on an already highlighted measure.
+        const scroller = deNot$$module$synpdf;
+        const measure = deMaten$$module$synpdf[demix$$module$synpdf];
+        if (!msc_wz$$module$synpdf || !scroller || !measure || measure.h <= scroller.clientHeight) return;
+        const bottomTarget = updateSystemAlignment(measure, scroller);
+        scrollNotationTo$$module$synpdf(bottomTarget ?? measure.y, scroller.scrollLeft, true);
+    });
+}
 
 function scrollNotationTo$$module$synpdf(targetY, targetX, instant) {
     var notation = deNot$$module$synpdf;
@@ -1550,16 +1591,20 @@ Wijzer$$module$synpdf.prototype.changeOffset = function (offsetDelta) {
 };
 
 Wijzer$$module$synpdf.prototype.setTmargin = function () {
+    const scroller = document.getElementById('notation-scroll');
+    const measureBox = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
+    if (!scroller || !measureBox) return;
     var notationTop = $("#notation-scroll").offset().top,
         guideTop = $("#rollijn").offset().top;
     guideTop < notationTop && (guideTop = notationTop + 15, $("#rollijn").css("top", guideTop + "px"));
-    var measureBox = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
     guideTop > measureBox.y + notationTop && (guideTop = notationTop + measureBox.y - dottedHeight$$module$synpdf, $("#rollijn").css("top", guideTop + "px"));
     var notationHeight = $("#notation-scroll").height();
     guideTop + 2 * dottedHeight$$module$synpdf > notationTop + notationHeight && (guideTop = notationTop + notationHeight - 2 * dottedHeight$$module$synpdf, $("#rollijn").css("top", guideTop + "px"));
     this.tmargin = dottedHeight$$module$synpdf + guideTop - notationTop;
-    const scroller = document.getElementById('notation-scroll');
-    if (!scroller || !scroller.classList.contains('two-up')) {
+    const bottomTarget = updateSystemAlignment(measureBox, scroller);
+    if (bottomTarget !== null) {
+        doeRol$$module$synpdf(bottomTarget, 1);
+    } else if (!scroller.classList.contains('two-up')) {
         doeRol$$module$synpdf(measureBox.y - this.tmargin, 1);
     }
 };
@@ -4125,16 +4170,9 @@ function toggleTwoUpMode(on = !window.twoUpMode) {
     }
 }
 
-function setRollijnVisible(show) {
-    const scrollGuide = document.getElementById('rollijn');
-    if (!scrollGuide) return;
-    // Keep it laid out so .offset() calls don’t break
-    scrollGuide.style.visibility = show ? 'visible' : 'hidden';
-    scrollGuide.style.pointerEvents = show ? '' : 'none';
-}
-
 $(document).ready(function () {
     deNot$$module$synpdf = document.getElementById("notation-scroll");
+    initScoreAlignment();
     bodyWidth$$module$synpdf = $("body").prop("clientWidth");
     initPreload$$module$synpdf()
     phoneCheck = isPhone();

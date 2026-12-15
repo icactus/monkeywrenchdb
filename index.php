@@ -121,7 +121,7 @@ if ($hasInitialRecordingTarget) {
     <link rel="apple-touch-icon" href="/assets/img/pwa-icon-192-v3.png" />
     <link rel="stylesheet" href="assets/css/fonts.css?v=34" />
     <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=289" />
-    <link rel="stylesheet" href="assets/css/homepage.css?v=22" />
+    <link rel="stylesheet" href="assets/css/homepage.css?v=23" />
     <link rel="stylesheet" href="assets/css/player-pane.css?v=3" />
     <link rel="stylesheet" href="assets/css/request-notifications.css?v=2" />
     <link rel="stylesheet" href="assets/css/leaderboard.css?v=1" />
@@ -236,6 +236,20 @@ if ($hasInitialRecordingTarget) {
             </div>
         </div>
     </section1>
+
+    <dialog id="score-settings" aria-labelledby="score-settings-title" closedby="any" data-nosnippet>
+        <form method="dialog" class="modal-header">
+            <h3 id="score-settings-title">Settings</h3>
+            <button class="modal-close" aria-label="Close settings">&times;</button>
+        </form>
+        <div class="modal-content">
+            <label>
+                <input type="checkbox" id="align-tall-systems-bottom" aria-describedby="score-alignment-help">
+                Align tall systems to the bottom
+            </label>
+            <p id="score-alignment-help">When a system is taller than the score window, keep the bottom staff in view. Leave unchecked to follow the top staff.</p>
+        </div>
+    </dialog>
 
     <!-- History Modal Backdrop -->
     <div id="history-backdrop" class="modal-backdrop"></div>
@@ -590,7 +604,7 @@ if ($hasInitialRecordingTarget) {
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=8"></script>
-    <script src="stripped-synpdf.js?v=359"></script>
+    <script src="stripped-synpdf.js?v=360"></script>
     <script src="js/library-data.js?v=2"></script>
     <script src="stripped-synpdf-extras.js?v=296"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
@@ -611,8 +625,23 @@ if ($hasInitialRecordingTarget) {
             } catch (e) { }
         };
         $(function () {
+            const settings = document.getElementById('score-settings');
+            document.querySelectorAll('[data-score-settings]').forEach(link => {
+                link.addEventListener('click', event => {
+                    event.preventDefault();
+                    if (link.closest('#mobile-header-menu')) {
+                        toggleMobileHeaderMenu();
+                        document.getElementById('mobile-header-burger').focus();
+                    } else if (link.closest('#user-dropdown-menu')) {
+                        closeUserDropdown();
+                        document.querySelector('.nav-user-trigger').focus();
+                    }
+                    settings.showModal();
+                });
+            });
             const accountPanel = new URLSearchParams(window.location.search).get('account');
-            if (accountPanel === 'history') toggleHistoryMenu();
+            if (accountPanel === 'settings') settings.showModal();
+            else if (accountPanel === 'history') toggleHistoryMenu();
             else if (accountPanel === 'favorites') toggleFavoritesMenu();
             else if (accountPanel === 'live-edit' && typeof loadLiveEdit === 'function') loadLiveEdit();
             const isDark = $('html').hasClass('inverted');

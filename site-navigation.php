@@ -82,6 +82,7 @@ if ($navigationIsAdmin && !$standaloneNavigation) {
             </label>
         </div>
         <div class="mobile-menu-divider"></div>
+        <a href="/?account=settings" data-score-settings>Settings</a>
         <a href="javascript:void(0)"
             onclick="toggleAboutLinkMenu(); toggleMobileHeaderMenu();">About</a>
         <a href="javascript:void(0)"
@@ -134,6 +135,12 @@ if ($navigationIsAdmin && !$standaloneNavigation) {
                     Favorites
                 </a>
                 <a href="#leaderboard" onclick="toggleLeaderboardMenu(event); return false;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 20V10h5v10M9 20V4h6v16M15 20v-7h5v7M3 20h18"/></svg> Leaderboard</a>
+                <a href="/?account=settings" data-score-settings>
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/>
+                    </svg>
+                    Settings
+                </a>
                 <a href="/requests.php"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2M9 11h6M9 15h6"/></svg> My Requests <span class="request-menu-count" hidden></span></a>
                 <!-- <a href="javascript:void(0)" onclick="toggleAnnotationsManager(); closeUserDropdown();">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
@@ -207,6 +214,7 @@ if ($navigationIsAdmin && !$standaloneNavigation) {
             </script>
         <?php endif; ?>
     <?php else: ?>
+        <a href="/?account=settings" class="nav-link" data-score-settings>Settings</a>
         <a href="/auth_login.php?provider=google<?= $navigationReturnQuery ?>" class="nav-link">Login</a>
     <?php endif; ?>
 </div>

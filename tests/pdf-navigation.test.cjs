@@ -7,7 +7,7 @@ const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../stripped-synpdf.js'), 'utf8');
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 
-function setup({ twoUp = false, paused = false, measures } = {}) {
+function setup({ twoUp = false, paused = false, measures, storage = new Map() } = {}) {
     measures ??= [
         { x: 100, y: 500, w: 300, h: 100, page: 1 },
         { x: 800, y: 500, w: 300, h: 100, page: 1 },
@@ -35,12 +35,27 @@ function setup({ twoUp = false, paused = false, measures } = {}) {
         }
     };
     const highlight = { style: {} };
-    const jquery = { remove() {}, hide() {}, show() {}, prop() { return false; } };
+    const guide = { style: {} };
+    const checkbox = {
+        checked: false,
+        addEventListener(event, handler) { this[event] = handler; }
+    };
+    const jquery = {
+        remove() {}, hide() {}, show() {}, prop() { return false; },
+        offset: () => ({ top: 0 }), height: () => scroller.clientHeight
+    };
     const context = vm.createContext({
         console, window: {},
+        localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
+        dottedHeight$$module$synpdf: 30,
         document: {
             body: { classList: { contains: () => true } }, activeElement: null,
-            getElementById: id => id === 'notation-scroll' ? scroller : { offsetTop: 0 }
+            getElementById(id) {
+                if (id === 'notation-scroll') return scroller;
+                if (id === 'rollijn') return guide;
+                if (id === 'align-tall-systems-bottom') return checkbox;
+                return { offsetTop: 0 };
+            }
         },
         $: () => jquery,
         Wijzer$$module$synpdf: function () {},
@@ -63,8 +78,9 @@ function setup({ twoUp = false, paused = false, measures } = {}) {
         isSwitchingRecording: false, blockTime2x: false
     });
     vm.runInContext(section('Wijzer$$module$synpdf.prototype.time2x =', 'Wijzer$$module$synpdf.prototype.changeTimesKeyb ='), context);
-    // Include the effective declaration of the legacy vertical helper, if present.
-    vm.runInContext(section('function doeRol$$module$synpdf(a, b) {\n    if (0 > a)', 'function knip$$module$synpdf('), context);
+    vm.runInContext(section('Wijzer$$module$synpdf.prototype.setTmargin =', 'Wijzer$$module$synpdf.prototype.compCountIn ='), context);
+    vm.runInContext(section('function doeRol$$module$synpdf(', 'function knip$$module$synpdf('), context);
+    context.initScoreAlignment();
     vm.runInContext(section('function playPause$$module$synpdf(', 'function setPauseState$$module$synpdf('), context);
     vm.runInContext(section('function keyDown$$module$synpdf(', 'function msc_check_preload$$module$synpdf('), context);
     vm.runInContext(section('function tick$$module$synpdf(', '//Long-click/touch handling'), context);
@@ -85,8 +101,67 @@ function setup({ twoUp = false, paused = false, measures } = {}) {
         assert.ok(measure.y + measure.h <= top + scroller.clientHeight, 'measure below viewport');
         assert.ok(x >= left && x + measure.w <= left + scroller.clientWidth, 'measure outside horizontal viewport');
     };
-    return { context, cursor, scroller, highlight, calls, key, finish, visible };
+    return { context, cursor, scroller, highlight, calls, key, finish, visible, checkbox, guide };
 }
+
+for (const twoUp of [false, true]) {
+    test(`tall systems switch alignment immediately and retain padding on resize in ${twoUp ? 'two-up' : 'one-up'}`, () => {
+        const storage = new Map();
+        const h = setup({ twoUp, paused: true, storage });
+        const measures = h.context.deMaten$$module$synpdf;
+        measures[0].h = 700;
+        h.cursor.time2x(0);
+        assert.equal(h.checkbox.checked, false);
+        assert.equal(h.scroller.scrollTop, 500);
+        const left = h.scroller.scrollLeft;
+        h.checkbox.checked = true;
+        h.checkbox.change();
+        assert.equal(h.scroller.scrollTop, 716);
+        assert.equal(h.scroller.scrollLeft, left);
+        assert.equal(h.guide.style.visibility, 'hidden');
+        assert.equal(setup({ storage }).checkbox.checked, true);
+        h.scroller.clientHeight = 400;
+        h.cursor.setTmargin();
+        assert.equal(h.scroller.scrollTop, 816);
+        h.checkbox.checked = false;
+        h.checkbox.change();
+        assert.equal(h.scroller.scrollTop, 500);
+        assert.equal(h.guide.style.visibility, twoUp ? 'hidden' : 'visible');
+        assert.equal(setup({ storage }).checkbox.checked, false);
+    });
+}
+
+test('bottom alignment follows new systems, preserves manual scrolling and leaves fitting rows alone', () => {
+    const h = setup({ measures: [
+        { x: 100, y: 500, w: 300, h: 700 },
+        { x: 400, y: 500, w: 300, h: 700 },
+        { x: 100, y: 1300, w: 300, h: 600 },
+        { x: 100, y: 2000, w: 300, h: 500 },
+        { x: 100, y: 2600, w: 300, h: 100 },
+        { x: 100, y: 2800, w: 300, h: 100 }
+    ] });
+    h.checkbox.checked = true;
+    h.checkbox.change();
+    assert.equal(h.calls.length, 0, 'changing the setting on a fitting row keeps its position');
+    h.cursor.time2x(0);
+    h.finish();
+    assert.equal(h.scroller.scrollTop, 716);
+    h.scroller.scrollTop = 610;
+    h.finish();
+    h.cursor.time2x(2, true);
+    h.finish();
+    assert.equal(h.scroller.scrollTop, 610);
+    h.cursor.time2x(4, true);
+    h.finish();
+    assert.equal(h.scroller.scrollTop, 1416);
+    h.cursor.time2x(6, true);
+    h.finish();
+    assert.equal(h.scroller.scrollTop, 2000, 'an exact fit has no padding');
+    assert.equal(h.guide.style.visibility, 'visible');
+    h.cursor.time2x(8, true);
+    h.finish();
+    assert.equal(h.scroller.scrollTop, 2550, 'shorter systems follow the guide');
+});
 
 test('horizontal arrows are consumed during loading and navigate the current PDF once ready', () => {
     const h = setup();
