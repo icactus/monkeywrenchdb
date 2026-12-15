@@ -1209,18 +1209,23 @@ function setRollijnVisible(show) {
     scrollGuide.style.pointerEvents = show ? '' : 'none';
 }
 
-function initScoreAlignment() {
-    const checkbox = document.getElementById('align-tall-systems-bottom');
+function bindScoreCheckbox(id, storageKey, apply) {
+    const checkbox = document.getElementById(id);
     if (!checkbox) return;
-    const storageKey = 'alignTallSystemsBottom';
     try {
         checkbox.checked = localStorage.getItem(storageKey) === '1';
     } catch (error) { /* Storage may be disabled. */ }
+    apply(checkbox.checked);
     checkbox.addEventListener('change', () => {
         try {
             localStorage.setItem(storageKey, checkbox.checked ? '1' : '0');
         } catch (error) { /* The choice still applies to the current session. */ }
+        apply(checkbox.checked);
+    });
+}
 
+function initScoreSettings() {
+    bindScoreCheckbox('align-tall-systems-bottom', 'alignTallSystemsBottom', () => {
         // Apply immediately, even when paused on an already highlighted measure.
         const scroller = deNot$$module$synpdf;
         const measure = deMaten$$module$synpdf[demix$$module$synpdf];
@@ -1228,6 +1233,29 @@ function initScoreAlignment() {
         const bottomTarget = updateSystemAlignment(measure, scroller);
         scrollNotationTo$$module$synpdf(bottomTarget ?? measure.y, scroller.scrollLeft, true);
     });
+    bindScoreCheckbox('hide-shader-playing', 'hideShaderPlaying', hide => {
+        deNot$$module$synpdf.classList.toggle('hide-playback-shader', hide);
+    });
+}
+
+let clickedMeasureTimer;
+function previewClickedMeasure() {
+    const scroller = deNot$$module$synpdf;
+    if (!scroller.classList.contains('score-playing') || !scroller.classList.contains('hide-playback-shader')) return;
+    // A seek during playback doesn't always emit a new play event.
+    clearTimeout(clickedMeasureTimer);
+    scroller.classList.add('show-clicked-measure');
+    clickedMeasureTimer = setTimeout(() => scroller.classList.remove('show-clicked-measure'), 500);
+}
+
+function setShaderPlaying(playing) {
+    const scroller = deNot$$module$synpdf;
+    if (!scroller) return;
+    scroller.classList.toggle('score-playing', playing);
+    if (!playing) {
+        clearTimeout(clickedMeasureTimer);
+        scroller.classList.remove('show-clicked-measure');
+    }
 }
 
 function scrollNotationTo$$module$synpdf(targetY, targetX, instant) {
@@ -1332,6 +1360,7 @@ Wijzer$$module$synpdf.prototype.x2time = function (clickX, clickY, isLongPress, 
                 currentMeasureIndex = deTijden$$module$synpdf[selectedTimeIndex].mix;
                 var measureStartTime = deTijden$$module$synpdf[selectedTimeIndex].t;
                 currentMeasureTime = measureStartTime;
+                previewClickedMeasure();
                 window.__lastMeasureClickTime = Date.now(); // Track when user clicked on a measure
                 var nextMeasureTime = selectedTimeIndex < deTijden$$module$synpdf.length - 1 ? deTijden$$module$synpdf[selectedTimeIndex + 1].t : measureStartTime + 2;
                 // Use clicked box dimensions for position calculation
@@ -1633,10 +1662,12 @@ function DummyPlayer$$module$synpdf() {
 DummyPlayer$$module$synpdf.prototype.pause = function () {
     this.clearKlok();
     this.paused = !0;
+    setShaderPlaying(false);
     this.klok = -1;
 };
 DummyPlayer$$module$synpdf.prototype.play = function () {
     this.paused = !1;
+    setShaderPlaying(true);
     // Re-show measure highlight if it was hidden during annotation mode zoom
     $('.demaat').show();
     $('.linked-maatloper').show();
@@ -3913,6 +3944,7 @@ function playPause2$$module$synpdf(play, time) {
 }
 
 function setPauseState$$module$synpdf(isPaused) {
+    setShaderPlaying(!isPaused);
     msc_wz$$module$synpdf && (msc_wz$$module$synpdf.paused = isPaused, $("#knop").val(isPaused ? "Play" : "Pause"), $("#sync_out").css("background", isPaused ? "" : "#ff0"))
 }
 
@@ -4172,7 +4204,7 @@ function toggleTwoUpMode(on = !window.twoUpMode) {
 
 $(document).ready(function () {
     deNot$$module$synpdf = document.getElementById("notation-scroll");
-    initScoreAlignment();
+    initScoreSettings();
     bodyWidth$$module$synpdf = $("body").prop("clientWidth");
     initPreload$$module$synpdf()
     phoneCheck = isPhone();

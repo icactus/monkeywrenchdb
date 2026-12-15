@@ -17,9 +17,16 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
     ];
     let top = 750, left = 100, pending;
     const calls = [];
+    const classes = new Set(twoUp ? ['two-up'] : []);
+    const timers = new Set();
     const scroller = {
         style: {}, clientWidth: 1000, clientHeight: 500,
-        classList: { contains: value => value === 'two-up' && twoUp },
+        classList: {
+            contains: value => classes.has(value),
+            add: value => classes.add(value),
+            remove: value => classes.delete(value),
+            toggle: (value, enabled) => enabled ? classes.add(value) : classes.delete(value)
+        },
         get scrollTop() { return top; },
         set scrollTop(value) { this.scrollTo({ top: value, left }); },
         get scrollLeft() { return left; },
@@ -40,12 +47,15 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
         checked: false,
         addEventListener(event, handler) { this[event] = handler; }
     };
+    const shaderCheckbox = { ...checkbox };
     const jquery = {
-        remove() {}, hide() {}, show() {}, prop() { return false; },
+        remove() {}, hide() {}, show() {}, val() {}, css() {}, prop() { return false; },
         offset: () => ({ top: 0 }), height: () => scroller.clientHeight
     };
     const context = vm.createContext({
         console, window: {},
+        setTimeout(fn) { timers.add(fn); return fn; },
+        clearTimeout(fn) { timers.delete(fn); },
         localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
         dottedHeight$$module$synpdf: 30,
         document: {
@@ -54,11 +64,13 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
                 if (id === 'notation-scroll') return scroller;
                 if (id === 'rollijn') return guide;
                 if (id === 'align-tall-systems-bottom') return checkbox;
+                if (id === 'hide-shader-playing') return shaderCheckbox;
                 return { offsetTop: 0 };
             }
         },
         $: () => jquery,
         Wijzer$$module$synpdf: function () {},
+        msc_wz$$module$synpdf: null,
         deMaten$$module$synpdf: measures,
         deTijden$$module$synpdf: measures.map((_, mix) => ({ mix, t: mix * 2 })),
         demix$$module$synpdf: 3, detix$$module$synpdf: 3,
@@ -80,8 +92,8 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
     vm.runInContext(section('Wijzer$$module$synpdf.prototype.time2x =', 'Wijzer$$module$synpdf.prototype.changeTimesKeyb ='), context);
     vm.runInContext(section('Wijzer$$module$synpdf.prototype.setTmargin =', 'Wijzer$$module$synpdf.prototype.compCountIn ='), context);
     vm.runInContext(section('function doeRol$$module$synpdf(', 'function knip$$module$synpdf('), context);
-    context.initScoreAlignment();
-    vm.runInContext(section('function playPause$$module$synpdf(', 'function setPauseState$$module$synpdf('), context);
+    context.initScoreSettings();
+    vm.runInContext(section('function playPause$$module$synpdf(', 'function pauseer$$module$synpdf('), context);
     vm.runInContext(section('function keyDown$$module$synpdf(', 'function msc_check_preload$$module$synpdf('), context);
     vm.runInContext(section('function tick$$module$synpdf(', '//Long-click/touch handling'), context);
     const cursor = context.msc_wz$$module$synpdf = new context.Wijzer$$module$synpdf();
@@ -101,8 +113,58 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
         assert.ok(measure.y + measure.h <= top + scroller.clientHeight, 'measure below viewport');
         assert.ok(x >= left && x + measure.w <= left + scroller.clientWidth, 'measure outside horizontal viewport');
     };
-    return { context, cursor, scroller, highlight, calls, key, finish, visible, checkbox, guide };
+    return { context, cursor, scroller, highlight, calls, key, finish, visible, checkbox, guide, shaderCheckbox, timers };
 }
+
+test('shader preference applies immediately, persists and keeps the cursor following playback', () => {
+    const storage = new Map();
+    const h = setup({ storage });
+    const classes = h.scroller.classList;
+    h.cursor.time2x(0);
+    h.context.setPauseState$$module$synpdf(false);
+    assert.equal(classes.contains('score-playing'), true);
+    assert.equal(classes.contains('hide-playback-shader'), false);
+    h.shaderCheckbox.checked = true;
+    h.shaderCheckbox.change();
+    assert.equal(classes.contains('hide-playback-shader'), true);
+    assert.equal(setup({ storage }).shaderCheckbox.checked, true);
+    h.cursor.time2x(4, true);
+    h.finish();
+    h.visible();
+    assert.equal(h.highlight.style.top, '800px');
+    h.context.setPauseState$$module$synpdf(true);
+    assert.equal(classes.contains('score-playing'), false);
+    h.cursor.x2time(150, 520, false, false);
+    assert.equal(h.highlight.style.top, '500px');
+    assert.equal(h.timers.size, 0, 'paused clicks stay visible until play');
+    h.context.setPauseState$$module$synpdf(false);
+    assert.equal(classes.contains('score-playing'), true);
+    assert.equal(classes.contains('show-clicked-measure'), false);
+    h.shaderCheckbox.checked = false;
+    h.shaderCheckbox.change();
+    assert.equal(classes.contains('hide-playback-shader'), false);
+    assert.equal(setup({ storage }).shaderCheckbox.checked, false);
+});
+
+test('clicks while playing briefly reveal the shader even when playback never pauses', () => {
+    const h = setup();
+    const classes = h.scroller.classList;
+    h.shaderCheckbox.checked = true;
+    h.shaderCheckbox.change();
+    h.context.setPauseState$$module$synpdf(false);
+    h.cursor.x2time(150, 520, false, false);
+    h.cursor.x2time(150, 520, false, false);
+    assert.equal(classes.contains('show-clicked-measure'), true);
+    assert.equal(h.timers.size, 1);
+    for (const callback of h.timers) callback();
+    h.timers.clear();
+    assert.equal(classes.contains('show-clicked-measure'), false);
+    h.cursor.x2time(850, 520, false, false);
+    h.context.setPauseState$$module$synpdf(true);
+    assert.equal(h.timers.size, 0);
+    assert.equal(classes.contains('show-clicked-measure'), false);
+    assert.equal(classes.contains('score-playing'), false);
+});
 
 for (const twoUp of [false, true]) {
     test(`tall systems switch alignment immediately and retain padding on resize in ${twoUp ? 'two-up' : 'one-up'}`, () => {

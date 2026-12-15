@@ -217,6 +217,7 @@ test('click and Shift-click select the first and last appearance of the printed 
     c.offset$$module$synpdf = 0;
     c.TOFF$$module$synpdf = .01;
     c.elmed$$module$synpdf = {getPlayerState:()=>1};
+    c.previewClickedMeasure = () => {};
     const seeks = [];
     c.playPause2$$module$synpdf = (_playing,time) => seeks.push(time);
     c.window = {};

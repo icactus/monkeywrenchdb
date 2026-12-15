@@ -121,7 +121,7 @@ if ($hasInitialRecordingTarget) {
     <link rel="apple-touch-icon" href="/assets/img/pwa-icon-192-v3.png" />
     <link rel="stylesheet" href="assets/css/fonts.css?v=34" />
     <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=289" />
-    <link rel="stylesheet" href="assets/css/homepage.css?v=23" />
+    <link rel="stylesheet" href="assets/css/homepage.css?v=24" />
     <link rel="stylesheet" href="assets/css/player-pane.css?v=3" />
     <link rel="stylesheet" href="assets/css/request-notifications.css?v=2" />
     <link rel="stylesheet" href="assets/css/leaderboard.css?v=1" />
@@ -248,6 +248,11 @@ if ($hasInitialRecordingTarget) {
                 Align tall systems to the bottom
             </label>
             <p id="score-alignment-help">When a system is taller than the score window, keep the bottom staff in view. Leave unchecked to follow the top staff.</p>
+            <label>
+                <input type="checkbox" id="hide-shader-playing" aria-describedby="score-shader-help">
+                Hide the shader during playback
+            </label>
+            <p id="score-shader-help">The score still scrolls as you play. Pause to see the highlighted measure, or click a measure to highlight it briefly while playing.</p>
         </div>
     </dialog>
 
@@ -604,7 +609,7 @@ if ($hasInitialRecordingTarget) {
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=8"></script>
-    <script src="stripped-synpdf.js?v=360"></script>
+    <script src="stripped-synpdf.js?v=361"></script>
     <script src="js/library-data.js?v=2"></script>
     <script src="stripped-synpdf-extras.js?v=296"></script>
     <script src="js/player-page-scroll.js?v=1"></script>

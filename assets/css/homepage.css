@@ -301,6 +301,9 @@ html.inverted #study-home a.study-request-link:any-link { color: var(--home-teal
 #score-settings label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; }
 #score-settings input { margin: 0; width: 18px; height: 18px; flex: none; accent-color: var(--home-teal); cursor: pointer; }
 #score-settings p { margin: 0 0 0 28px; font-size: 14px; color: var(--home-muted); }
+#score-settings p + label { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--home-line); }
+/* Keep highlight geometry and page-loading visibility independent of playback. */
+#notation-scroll.hide-playback-shader.score-playing:not(.show-clicked-measure) .demaat { visibility: hidden; }
 
 /* Shared branding and navigation, with separate library and player layouts. */
 body #header { font-family: 'IBM Plex Sans', system-ui, sans-serif; overflow: visible; background: linear-gradient(110deg, #f5d366 0%, #e5cc80 28%, #9dbba3 57%, #5b9da4 80%, #397780 100%); border-bottom: 1px solid #39778040; }
