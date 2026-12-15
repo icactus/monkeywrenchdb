@@ -52,6 +52,11 @@ def _load(path):
             ctypes.POINTER(ctypes.c_float), size, size, size, size,
             ctypes.POINTER(size), size, ctypes.POINTER(_Stats)]
         lib.mw_dtw_path_f32.restype = ctypes.c_int
+    if hasattr(lib, "mw_dtw_path_convex_f32"):
+        lib.mw_dtw_path_convex_f32.argtypes = [ctypes.POINTER(ctypes.c_float), size,
+            ctypes.POINTER(ctypes.c_float), size, size, size, size,
+            ctypes.POINTER(size), size, ctypes.POINTER(_Stats)]
+        lib.mw_dtw_path_convex_f32.restype = ctypes.c_int
     return lib
 
 
@@ -137,5 +142,49 @@ def warping_path_f32(a, b, *, window=0, max_workspace_bytes=DEFAULT_WORKSPACE_BY
         raise RuntimeError(f"Rust DTW failed with native status {status}")
     if not 1 <= stats.path_len <= len(output):
         raise RuntimeError("Rust DTW returned an invalid path length")
+    path = output[:stats.path_len].astype(np.int64)
+    return path, {name: getattr(stats, name) for name, _ in _Stats._fields_}
+
+
+def warping_path_convex_f32(a, b, *, window=0, max_workspace_bytes=DEFAULT_WORKSPACE_BYTES, native_library=None):
+    """Fast AVX2+FMA f32 strictly-convex slope-constrained Rust DTW.
+
+    Uses proportional diagonal bands and step set (1,1), (3,2)/(2,3), (2,1)/(1,2)
+    plus high-cost (1,0)/(0,1) escape steps for extreme pauses/fermatas.
+    """
+    window = operator.index(window)
+    budget = operator.index(max_workspace_bytes)
+    if window < 0 or budget < 1:
+        raise ValueError("window must be nonnegative and max_workspace_bytes positive")
+    if window > np.iinfo(np.uintp).max or budget > np.iinfo(np.uintp).max:
+        raise OverflowError("window/workspace budget exceeds the native integer range")
+    a = np.asarray(a)
+    b = np.asarray(b)
+    if a.ndim != 2 or b.ndim != 2 or not len(a) or not len(b) or not a.shape[1] or a.shape[1] != b.shape[1]:
+        raise ValueError("Features must be nonempty (frames, dimensions) arrays with matching dimensions")
+    if not np.issubdtype(a.dtype, np.number) or not np.issubdtype(b.dtype, np.number) or np.iscomplexobj(a) or np.iscomplexobj(b):
+        raise ValueError("Features must be real numeric arrays")
+    a = np.require(a, dtype=np.float32, requirements=["C", "A"])
+    b = np.require(b, dtype=np.float32, requirements=["C", "A"])
+    if not np.isfinite(a).all() or not np.isfinite(b).all():
+        raise ValueError("Features contain NaN or infinity")
+    lib = _load(library_path(native_library))
+    if not hasattr(lib, "mw_dtw_path_convex_f32"):
+        raise RuntimeError("Rust DTW library missing mw_dtw_path_convex_f32. Run: python scripts/build_rust_dtw.py --test")
+    output = np.empty((len(a) + len(b), 2), dtype=np.uintp)
+    stats = _Stats()
+    status = lib.mw_dtw_path_convex_f32(a.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(a),
+        b.ctypes.data_as(ctypes.POINTER(ctypes.c_float)), len(b), a.shape[1], window, budget,
+        output.ctypes.data_as(ctypes.POINTER(ctypes.c_size_t)), len(output), ctypes.byref(stats))
+    if status in (2, 3):
+        raise MemoryError("Rust convex DTW allocation failed or exceeded max_workspace_bytes")
+    if status == 5:
+        raise OverflowError("Rust convex DTW dimensions overflow the native address range")
+    if status == 4:
+        raise ValueError("No finite convex DTW path: local or accumulated costs overflowed")
+    if status:
+        raise RuntimeError(f"Rust convex DTW failed with native status {status}")
+    if not 1 <= stats.path_len <= len(output):
+        raise RuntimeError("Rust convex DTW returned an invalid path length")
     path = output[:stats.path_len].astype(np.int64)
     return path, {name: getattr(stats, name) for name, _ in _Stats._fields_}

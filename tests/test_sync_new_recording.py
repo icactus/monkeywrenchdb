@@ -8,6 +8,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 from sync_new_recording import (
+    _convex_band_min_clearance,
+    _map_convex_path_times,
     analyze_nonmusic_audio,
     build_movement_mix_ranges,
     build_nref_timelines_and_template,
@@ -348,6 +350,57 @@ def test_detect_reference_movement_breaks_rejects_musical_cadenza_when_bundles_p
     assert detect_reference_movement_breaks([r1, r2]) == [(29, 30), (69, 70)]
     # With audio bundles, the musical cadenza at 29->30 is rejected and only 69->70 remains!
     assert detect_reference_movement_breaks([r1, r2], ref_bundles={"refA": bundle, "refB": bundle}) == [(69, 70)]
+
+
+def test_slice_bundle_features_dlnco_mfcc_and_hop2048():
+    rng = np.random.default_rng(7)
+    n_frames = 400
+    bundle = {
+        "sr": 22050,
+        "hop": 1024,
+        "hop_nm": 2048,
+        "duration_sec": n_frames * 1024 / 22050,
+        "chroma": rng.uniform(0.05, 1.0, size=(n_frames, 12)).astype(np.float32),
+        "onset_raw": rng.uniform(0.0, 5.0, size=(n_frames,)).astype(np.float32),
+        "mfcc": rng.normal(size=(n_frames, 38)).astype(np.float32),
+    }
+    for target_hop in (1024, 2048):
+        base, mfcc, actual_start = slice_bundle_features(
+            bundle, 1.0, 15.0, target_hop=target_hop, feature_mode="dlnco_mfcc"
+        )
+        assert base.shape[1] == 37
+        assert mfcc.shape[1] == 38
+        assert np.isfinite(base).all()
+        assert abs(actual_start - 1.0) < 0.1
+        # First 12 dims are L2-normalized chroma
+        norms = np.linalg.norm(base[:, :12], axis=1)
+        np.testing.assert_allclose(norms, np.ones_like(norms), atol=1e-6)
+
+
+def test_outer_bounds_trims_trailing_promo_and_ignores_tiny_end_silence():
+    """Long >=20s applause followed by <=60s outro promo + tiny 0.5s end silence must still trim."""
+    sr, hop, dur = 22050, 2048, 600.0
+    n = int(round(dur * sr / hop))
+    nm = np.zeros(n, dtype=bool)
+    f = lambda sec: int(round(sec * sr / hop))
+    # 0..530s symphony, 530..565s applause (35s), 565..599.4s promo (34.4s), 599.4..600.0s tiny silence (0.6s)
+    nm[f(530.0):f(565.0)] = True
+    nm[f(599.4):] = True
+    s, e = detect_outer_music_bounds({"nonmusic": nm, "hop": hop, "sr": sr, "duration": dur})
+    assert s == 0.0
+    assert 529.0 <= e <= 531.0, f"Expected trim before 35s applause+promo at ~530s, got {e:.2f}s"
+
+
+def test_convex_path_mapping_and_clearance():
+    # Exact 1.5x linear warp from n=100 to m=150
+    path = np.column_stack([np.arange(100), np.round(np.linspace(0, 149, 100)).astype(int)])
+    rows = [{"mix": 1, "t": 0.0}, {"mix": 2, "t": 2.0}, {"mix": 3, "t": 4.0}]
+    preds = _map_convex_path_times(path, rows, sr=22050, hop=2048)
+    assert abs(preds[0] - 0.0) < 0.01
+    assert abs(preds[1] - 3.0) < 0.1
+    assert abs(preds[2] - 6.0) < 0.1
+    clr = _convex_band_min_clearance(path, 100, 150, window=20)
+    assert clr is not None and clr >= 19
 
 
 

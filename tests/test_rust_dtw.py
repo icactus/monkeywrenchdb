@@ -10,7 +10,7 @@ import numpy as np
 from dtaidistance import dtw_cc, dtw_ndim
 
 from scripts.benchmark_dtw_versions import path_objective, validate_path
-from scripts.rust_dtw import _load, _Stats, library_path, warping_path
+from scripts.rust_dtw import _load, _Stats, library_path, warping_path, warping_path_convex_f32
 from scripts.improved_audio_sync import AudioSync
 
 
@@ -141,6 +141,82 @@ class RustDtwTests(unittest.TestCase):
         self.assertEqual(lib.mw_dtw_path(None, 1, pointer, 1, 1, 0, 1024, out, 2, ctypes.byref(stats)), 1)
         self.assertEqual(lib.mw_dtw_path(pointer, np.iinfo(np.uintp).max, pointer, 1, 3, 0,
                                          1024, out, 2, ctypes.byref(stats)), 5)
+
+    def test_convex_f32_matches_reference_dp_and_avoids_flat_stalls(self):
+        rng = np.random.default_rng(2026)
+        a = rng.normal(size=(45, 21)).astype(np.float32)
+        b = rng.normal(size=(53, 21)).astype(np.float32)
+        for window in (0, 12):
+            path, stats = warping_path_convex_f32(a, b, window=window)
+            self.assertEqual(tuple(path[0]), (0, 0))
+            self.assertEqual(tuple(path[-1]), (len(a) - 1, len(b) - 1))
+            self.assertTrue(np.all(np.diff(path, axis=0) >= 0))
+            self.assertEqual(stats["path_len"], len(path))
+            self.assertGreater(stats["trace_bytes"], 0)
+
+            # Exact reference DP parity check
+            n, m = len(a), len(b)
+            C = np.sum((a[:, None, :].astype(np.float64) - b[None, :, :].astype(np.float64)) ** 2, axis=2)
+            INF = 1e30
+            dp = np.full((n, m), INF, dtype=np.float64)
+            width = m if window == 0 else min(m, 2 * window + 1)
+            denom = max(1, n - 1)
+            dp[0, 0] = C[0, 0]
+            for i in range(n):
+                if width >= m:
+                    lo, hi = 0, m - 1
+                else:
+                    jc = (i * (m - 1) + denom // 2) // denom
+                    lo = min(max(0, jc - window), m - width)
+                    hi = lo + width - 1
+                for j in range(lo, hi + 1):
+                    if i == 0 and j == 0:
+                        continue
+                    c = C[i, j]
+                    best = INF
+                    if i >= 1 and j >= 1 and dp[i - 1, j - 1] < INF:
+                        best = min(best, dp[i - 1, j - 1] + 2.0 * c)
+                    if i >= 2 and j >= 1 and dp[i - 2, j - 1] < INF and dp[i - 1, j] < INF:
+                        best = min(best, dp[i - 2, j - 1] + 3.15 * (0.5 * (C[i - 1, j] + c)))
+                    if i >= 1 and j >= 2 and dp[i - 1, j - 2] < INF and j > lo:
+                        best = min(best, dp[i - 1, j - 2] + 3.15 * (0.5 * (C[i, j - 1] + c)))
+                    if (
+                        i >= 3 and j >= 2 and dp[i - 3, j - 2] < INF
+                        and dp[i - 2, j - 1] < INF and dp[i - 1, j] < INF
+                    ):
+                        best = min(best, dp[i - 3, j - 2] + 5.05 * ((C[i - 2, j - 1] + C[i - 1, j] + c) / 3.0))
+                    if (
+                        i >= 2 and j >= 3 and j > lo
+                        and dp[i - 2, j - 3] < INF and dp[i - 1, j - 2] < INF
+                    ):
+                        best = min(best, dp[i - 2, j - 3] + 5.05 * ((C[i - 1, j - 2] + C[i, j - 1] + c) / 3.0))
+                    if i >= 1 and dp[i - 1, j] < INF:
+                        best = min(best, dp[i - 1, j] + 3.5 * c)
+                    if j > lo and dp[i, j - 1] < INF:
+                        best = min(best, dp[i, j - 1] + 3.5 * c)
+                    dp[i, j] = best
+            self.assertAlmostEqual(stats["objective_squared"], dp[n - 1, m - 1], delta=1e-2)
+
+        # Flat sustained region (tempo 1.5x slower in b) must progress proportionally, not stall
+        flat_a = np.full((60, 4), 1.0, dtype=np.float32)
+        flat_b = np.full((90, 4), 1.0, dtype=np.float32)
+        flat_a[0] = 2.0
+        flat_b[0] = 2.0
+        flat_a[-1] = -2.0
+        flat_b[-1] = -2.0
+        flat_a[1:-1] += 0.25
+        flat_b[1:-1] -= 0.25
+        fpath, _ = warping_path_convex_f32(flat_a, flat_b, window=30)
+        mid_j = float(np.median(fpath[fpath[:, 0] == 30, 1]))
+        self.assertAlmostEqual(mid_j, 45.0, delta=3.0)
+
+        # Memory budget and invalid input validation
+        with self.assertRaises(MemoryError):
+            warping_path_convex_f32(a, b, window=10, max_workspace_bytes=1)
+        with self.assertRaises(ValueError):
+            warping_path_convex_f32(a, b, window=-1)
+        with self.assertRaises(ValueError):
+            warping_path_convex_f32(np.full((5, 3), np.nan, dtype=np.float32), np.zeros((5, 3), dtype=np.float32))
 
 
 if __name__ == "__main__":

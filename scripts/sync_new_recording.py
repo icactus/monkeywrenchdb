@@ -43,7 +43,7 @@ from pathlib import Path
 
 import librosa
 import numpy as np
-from scipy.ndimage import median_filter
+from scipy.ndimage import median_filter, uniform_filter1d
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -60,6 +60,7 @@ from multi_ref_dtw import (
     stack_features,
 )
 from rust_dtw import warping_path as rust_warping_path
+from rust_dtw import warping_path_convex_f32 as rust_warping_path_convex_f32
 from rust_dtw import warping_path_f32 as rust_warping_path_f32
 
 SR = 22050
@@ -177,21 +178,26 @@ def detect_outer_music_bounds(analysis):
 
     # Leading non-music cluster (reaches within 2.5s of file start, OR follows a <= 15s channel intro jingle)
     for cs, ce in clusters:
+        if cs > 15.0:
+            break
         if cs <= 2.5 and (ce - cs) >= 0.8:
             sym_start = max(sym_start, ce)
         elif dur >= 60.0 and cs <= 15.0 and (ce - cs) >= 6.0:
             sym_start = max(sym_start, ce)
-        else:
-            break
 
-    # Trailing non-music cluster (reaches within 2.5s of file end, OR precedes a <= 15s channel outro bumper)
+    # Trailing non-music cluster: reaches within 2.5s of file end, precedes a <= 15s channel
+    # outro bumper after >= 6s applause, OR is a long >= 20s applause/silence block preceding
+    # a <= 60s trailing promo/credits clip (e.g. hr-Sinfonieorchester concert videos).
+    # Continue past tiny trailing fade-out silences (< 2.0s) so they don't mask real applause.
     for cs, ce in reversed(clusters):
+        if (dur - ce) > 60.0:
+            break
         if (dur - ce) <= 2.5 and (ce - cs) >= 2.0:
             sym_end = min(sym_end, cs)
         elif dur >= 60.0 and (dur - ce) <= 15.0 and (ce - cs) >= 6.0:
             sym_end = min(sym_end, cs)
-        else:
-            break
+        elif dur >= 180.0 and (dur - ce) <= 60.0 and (ce - cs) >= 20.0:
+            sym_end = min(sym_end, cs)
 
     # Sanity guard: never trim away >80% of the file
     if sym_end - sym_start < max(5.0, 0.2 * dur):
@@ -430,14 +436,27 @@ def ensure_recording_features(
     return bundle, fpath, False
 
 
-def slice_bundle_features(bundle, start_sec, end_sec, *, onset_weight=10.0, target_hop=HOP):
-    """Slice (chroma_onset10_base, mfcc_base, actual_start_sec) from a cached feature bundle.
+def slice_bundle_features(
+    bundle,
+    start_sec,
+    end_sec,
+    *,
+    onset_weight=10.0,
+    target_hop=HOP,
+    feature_mode="chroma_onset10",
+):
+    """Slice (base_features, mfcc_base, actual_start_sec) from a cached feature bundle.
 
     When `target_hop == 2048` (2x cached hop=1024), downsamples by averaging adjacent
     frame pairs (with L2 chroma renormalization & max-pooled onset peaks) in ~1ms.
+
+    Supported `feature_mode` values:
+      - "chroma_onset10": 13-dim L2 chroma (12) + global-max onset*10 (1)
+      - "dlnco_mfcc": 37-dim L2 chroma (12) + locally-normalized log onset (1)
+        + pitch-specific decaying chroma onsets DLNCO (12) + mean-centered L2 MFCC c1..c12 (12)
     """
-    sr = bundle["sr"]
-    src_hop = bundle["hop"]
+    sr = int(bundle["sr"])
+    src_hop = int(bundle["hop"])
     factor = max(1, int(round(target_hop / src_hop)))
     if target_hop != src_hop * factor:
         raise ValueError(f"target_hop={target_hop} must be an integer multiple of cached hop={src_hop}")
@@ -458,19 +477,63 @@ def slice_bundle_features(bundle, start_sec, end_sec, *, onset_weight=10.0, targ
     if factor > 1:
         n_out = usable // factor
         chroma = chroma.reshape(n_out, factor, chroma.shape[1]).mean(axis=1)
-        c_norms = np.linalg.norm(chroma, axis=1, keepdims=True)
-        valid = c_norms[:, 0] > 1e-8
-        chroma[valid] = chroma[valid] / c_norms[valid]
         onset = onset.reshape(n_out, factor).max(axis=1)
         mfcc = mfcc.reshape(n_out, factor, mfcc.shape[1]).mean(axis=1)
 
-    onset = (onset / (float(np.max(onset)) + 1e-8)) * onset_weight
-    base = np.ascontiguousarray(np.hstack([chroma, onset[:, None]]), dtype=np.float64)
+    # Always L2-normalize chroma consistently across both hop=1024 and hop=2048
+    c_norms = np.linalg.norm(chroma, axis=1, keepdims=True)
+    valid = c_norms[:, 0] > 1e-8
+    chroma[valid] = chroma[valid] / c_norms[valid]
+
+    if feature_mode == "dlnco_mfcc":
+        win = max(5, int(round(4.0 * sr / target_hop)))
+        # Locally normalized log onset (preserves quiet pp entrances without Battle-Scene crushing)
+        loc_m = uniform_filter1d(onset, size=win, mode="nearest")
+        flr = float(np.percentile(onset, 15)) + 1e-6
+        on_loc = np.log1p((onset / (loc_m + flr)) * 2.0)
+        on_loc = (on_loc / (float(np.percentile(on_loc, 99.5)) + 1e-8)) * onset_weight * 0.5
+
+        # Pitch-specific DLNCO (Decaying Locally Adaptive Normalized Chroma Onset)
+        dc = np.zeros_like(chroma)
+        if len(chroma) > 1:
+            dc[1:] = np.maximum(0.0, chroma[1:] - chroma[:-1])
+        dlnco = dc.copy()
+        if len(chroma) > 1:
+            dlnco[1:] += 0.6 * dc[:-1]
+        if len(chroma) > 2:
+            dlnco[2:] += 0.3 * dc[:-2]
+        d_rms = np.sqrt(uniform_filter1d(np.sum(dlnco * dlnco, axis=1), size=win, mode="nearest"))
+        d_flr = float(np.percentile(d_rms, 15)) + 1e-4
+        dlnco = np.clip(dlnco / (d_rms[:, None] + d_flr), 0.0, 2.5) * 0.45
+
+        # Mean-centered, L2-normalized MFCC c2..c13 (EQ/volume-invariant orchestration timbre)
+        if mfcc.shape[1] >= 13:
+            m_tim = mfcc[:, 1:13].copy()
+        else:
+            m_tim = mfcc.copy()
+        m_tim -= np.mean(m_tim, axis=0, keepdims=True)
+        m_tim = np.divide(m_tim, np.maximum(np.linalg.norm(m_tim, axis=1, keepdims=True), 1e-8))
+
+        base = np.ascontiguousarray(np.hstack([chroma, on_loc[:, None], dlnco, m_tim * 0.50]), dtype=np.float64)
+    elif feature_mode == "chroma_onset10":
+        onset_scaled = (onset / (float(np.max(onset)) + 1e-8)) * onset_weight
+        base = np.ascontiguousarray(np.hstack([chroma, onset_scaled[:, None]]), dtype=np.float64)
+    else:
+        raise ValueError(f"Unsupported feature_mode={feature_mode!r}")
+
     mfcc = np.ascontiguousarray(mfcc, dtype=np.float64)
     return base, mfcc, actual_start
 
 
-def slice_ref_block_from_bundle(rec, bundle, block, pad_pre=0.5, final_decay_sec=3.5, target_hop=HOP):
+def slice_ref_block_from_bundle(
+    rec,
+    bundle,
+    block,
+    pad_pre=0.5,
+    final_decay_sec=3.5,
+    target_hop=HOP,
+    feature_mode="chroma_onset10",
+):
     """Slice a movement block's features directly from a reference's compact .npz bundle.
 
     Always ignores the final end sentinel ts[-1] (handles 60s tails & 9999 cleanly).
@@ -487,7 +550,9 @@ def slice_ref_block_from_bundle(rec, bundle, block, pad_pre=0.5, final_decay_sec
     t1_abs = off + float(rows[-1]["t"]) + (final_decay_sec if block["is_final_block"] else 2.0)
     start_sec = max(0.0, t0_abs - pad_pre)
     end_sec = min(bundle["duration_sec"], t1_abs)
-    base, mfcc, actual_start = slice_bundle_features(bundle, start_sec, end_sec, target_hop=target_hop)
+    base, mfcc, actual_start = slice_bundle_features(
+        bundle, start_sec, end_sec, target_hop=target_hop, feature_mode=feature_mode
+    )
     rel_rows = [
         {"mix": int(r["mix"]), "t": float(r["t"]) + off - actual_start}
         for r in rows
@@ -1511,6 +1576,37 @@ def check_youtube_embeddable(youtube_id, *, referer="https://monkeywrenchdb.org/
     return (status == "OK"), status, reason
 
 
+def _convex_band_min_clearance(path, n, m, window):
+    """Minimum distance (in columns) from path to any active proportional-band edge."""
+    if window <= 0 or m <= 2 * window + 1:
+        return None
+    width = 2 * window + 1
+    denom = max(1, n - 1)
+    pi = np.asarray(path[:, 0], dtype=np.int64)
+    pj = np.asarray(path[:, 1], dtype=np.int64)
+    jc = np.rint(pi * (m - 1) / denom).astype(np.int64)
+    starts = np.clip(jc - window, 0, m - width)
+    ends = starts + width - 1
+    left_active = starts > 0
+    right_active = ends < (m - 1)
+    clrs = []
+    if np.any(left_active):
+        clrs.append(int(np.min(pj[left_active] - starts[left_active])))
+    if np.any(right_active):
+        clrs.append(int(np.min(ends[right_active] - pj[right_active])))
+    return min(clrs) if clrs else None
+
+
+def _map_convex_path_times(path, rows_src, sr, hop):
+    """Map source bar timestamps onto target relative seconds along a convex DTW path."""
+    pi = path[:, 0].astype(np.float64)
+    pj = path[:, 1].astype(np.float64)
+    u_i, idx, counts = np.unique(pi, return_index=True, return_counts=True)
+    u_j = np.array([float(np.mean(pj[idx[k] : idx[k] + counts[k]])) for k in range(len(u_i))], dtype=np.float64)
+    qf = np.array([float(r["t"]) * sr / hop for r in rows_src], dtype=np.float64)
+    return np.interp(qf, u_i, u_j) * hop / sr
+
+
 def sync_piece(
     piece_id,
     target_youtube_id,
@@ -1521,6 +1617,8 @@ def sync_piece(
     from_prod=False,
     include_dtw=False,
     dtw_hop=DEFAULT_DTW_HOP,
+    dtw_mode="convex",
+    feature_mode="dlnco_mfcc",
     workers=None,
     run_mfcc=None,
     write_preview=True,
@@ -1566,7 +1664,8 @@ def sync_piece(
         f"=== Multi-Ref Sync: Piece {piece_id} ({piece['composer_last']} - {piece['piece_name']}) ===\n"
         f"  Target: {target_youtube_id} | Refs ({len(ref_list)}): "
         f"{[(r['recording_id'], r['conductor'] or r['youtube_id']) for r in ref_list]}\n"
-        f"  DTW: hop={dtw_hop}, stack={dtw_stack}, f32_avx2=True, mfcc={do_mfcc} | Workers: {n_workers} | metric_arr_id={metric_arr_id}",
+        f"  DTW: mode={dtw_mode}, features={feature_mode}, hop={dtw_hop}, stack={dtw_stack}, "
+        f"f32_avx2=True, mfcc_check={do_mfcc} | Workers: {n_workers} | metric_arr_id={metric_arr_id}",
         flush=True,
     )
 
@@ -1617,7 +1716,7 @@ def sync_piece(
         t_b = time.time()
         print(f"\n--- Block {blk['name']} (mix {blk['mix_start']}..{blk['mix_end']}) ---", flush=True)
         base_t, mfcc_t, actual_t_start = slice_bundle_features(
-            tgt_bundle, blk["crop_start"], blk["crop_end"], target_hop=dtw_hop
+            tgt_bundle, blk["crop_start"], blk["crop_end"], target_hop=dtw_hop, feature_mode=feature_mode
         )
         stk_t = stack_features(base_t, dtw_stack, "centered")
 
@@ -1626,7 +1725,7 @@ def sync_piece(
         ref_rows_list = []
         for r in ref_list:
             b_r, m_r, rows_r, _ = slice_ref_block_from_bundle(
-                r, bundles[r["youtube_id"]], blk, target_hop=dtw_hop
+                r, bundles[r["youtube_id"]], blk, target_hop=dtw_hop, feature_mode=feature_mode
             )
             ref_bases.append(b_r)
             ref_mfccs.append(m_r)
@@ -1747,6 +1846,19 @@ def sync_piece(
             dtw_specs.append(("template", stack_features(canon_base, dtw_stack, "centered"), canon_rows))
 
         def _run_wp_auto_widen(a_arr, b_arr):
+            if dtw_mode == "convex":
+                for win_s in (90.0, 150.0, 240.0, 0.0):
+                    wf_try = int(round(win_s * SR / dtw_hop)) if win_s > 0 else 0
+                    path, stats = rust_warping_path_convex_f32(
+                        a_arr, b_arr, window=wf_try, max_workspace_bytes=1024 * 1024 * 1024
+                    )
+                    if wf_try == 0:
+                        return path, stats, wf_try
+                    clr = _convex_band_min_clearance(path, len(a_arr), len(b_arr), wf_try)
+                    if clr is None or clr > 5:
+                        return path, stats, wf_try
+                return path, stats, wf_try
+
             for win_s in (WINDOW_SEC, 90.0, 150.0, 0.0):
                 wf_try = int(round(win_s * SR / dtw_hop)) if win_s > 0 else 0
                 path, stats = rust_warping_path_f32(
@@ -1766,12 +1878,14 @@ def sync_piece(
             futs = {}
             for tag, stk_src, _ in dtw_specs:
                 futs[ex.submit(_run_wp_auto_widen, stk_src, stk_t)] = (tag, "fwd")
-                futs[ex.submit(_run_wp_auto_widen, stk_t, stk_src)] = (tag, "bwd")
+                if dtw_mode != "convex":
+                    futs[ex.submit(_run_wp_auto_widen, stk_t, stk_src)] = (tag, "bwd")
             mfcc_futs = None
             if do_mfcc and w_idx is not None:
                 f_mr = stack_features(ref_mfccs[w_idx], dtw_stack, "causal")
                 f_mt = stack_features(mfcc_t, dtw_stack, "causal")
-                mfcc_futs = (ex.submit(_run_wp_auto_widen, f_mr, f_mt), ex.submit(_run_wp_auto_widen, f_mt, f_mr), f_mr, f_mt)
+                bwd_m_fut = None if dtw_mode == "convex" else ex.submit(_run_wp_auto_widen, f_mt, f_mr)
+                mfcc_futs = (ex.submit(_run_wp_auto_widen, f_mr, f_mt), bwd_m_fut, f_mr, f_mt)
 
             for fut in concurrent.futures.as_completed(futs):
                 tag, direction = futs[fut]
@@ -1780,28 +1894,39 @@ def sync_piece(
 
             if mfcc_futs is not None:
                 fwd_m, _, wf_m = mfcc_futs[0].result()
-                bwd_m, _, _ = mfcc_futs[1].result()
-                syncer_m = AudioSync(sr=SR, hop_length=dtw_hop, cache_dir=str(ROOT / "audio_cache"), dtw_backend="rust")
-                mapped_m = syncer_m.map_timestamps(
-                    fwd_m, ref_rows_list[w_idx], mfcc_futs[2], mfcc_futs[3],
-                    bwd_mapper=build_backward_mapper(bwd_m), offset1=0.0,
-                    mapping_mode="fractional_strict_plateau", dtw_window_frames=wf_m,
-                )
-                mfcc_preds = np.array([float(x["t"]) for x in mapped_m], dtype=np.float64)
+                if dtw_mode == "convex":
+                    mfcc_preds = _map_convex_path_times(fwd_m, ref_rows_list[w_idx], SR, dtw_hop)
+                else:
+                    bwd_m, _, _ = mfcc_futs[1].result()
+                    syncer_m = AudioSync(sr=SR, hop_length=dtw_hop, cache_dir=str(ROOT / "audio_cache"), dtw_backend="rust")
+                    mapped_m = syncer_m.map_timestamps(
+                        fwd_m, ref_rows_list[w_idx], mfcc_futs[2], mfcc_futs[3],
+                        bwd_mapper=build_backward_mapper(bwd_m), offset1=0.0,
+                        mapping_mode="fractional_strict_plateau", dtw_window_frames=wf_m,
+                    )
+                    mfcc_preds = np.array([float(x["t"]) for x in mapped_m], dtype=np.float64)
 
         dtw_results = {}
         for tag, stk_src, rows_src in dtw_specs:
             fp, fs, fwf = raw_paths[tag]["fwd"]
-            bp, bs, _ = raw_paths[tag]["bwd"]
-            used_win_sec = (fwf * dtw_hop / SR) if fwf else None
-            dtw_results[tag] = align_pair_features(
-                stk_src, stk_t, rows_src,
-                hop_length=dtw_hop, window_sec=used_win_sec or WINDOW_SEC,
-                fwd_result=(fp, fs),
-                bwd_result=(bp, bs),
-                use_f32=True,
-                compute_local_diagnostics=False,
-            )
+            if dtw_mode == "convex":
+                preds_rel = _map_convex_path_times(fp, rows_src, SR, dtw_hop)
+                dtw_results[tag] = {
+                    "preds": preds_rel,
+                    "rt_errs": np.zeros(len(rows_src), dtype=np.float64),
+                    "reverse_disagree": np.zeros(len(rows_src), dtype=np.float64),
+                }
+            else:
+                bp, bs, _ = raw_paths[tag]["bwd"]
+                used_win_sec = (fwf * dtw_hop / SR) if fwf else None
+                dtw_results[tag] = align_pair_features(
+                    stk_src, stk_t, rows_src,
+                    hop_length=dtw_hop, window_sec=used_win_sec or WINDOW_SEC,
+                    fwd_result=(fp, fs),
+                    bwd_result=(bp, bs),
+                    use_f32=True,
+                    compute_local_diagnostics=False,
+                )
 
         # Fuse all available references + canonical template via N-way Huber M-estimator!
         m_count = len(w_rows)
@@ -1892,6 +2017,9 @@ def sync_piece(
         "metric_arr_id": metric_arr_id,
         "target_youtube_id": target_youtube_id,
         "reference_ids": [r["recording_id"] for r in ref_list],
+        "dtw_mode": dtw_mode,
+        "feature_mode": feature_mode,
+        "dtw_hop": dtw_hop,
         "offset_sec": offset_sec,
         "total_bars": len(times_arr),
         "review_regions": len(fix_list),
@@ -1959,7 +2087,9 @@ def main():
     ap.add_argument("--from-db", action="store_true", help="Load references from local MySQL instead of static JSON")
     ap.add_argument("--from-prod", action="store_true", help="Load latest references directly from production MySQL over SSH")
     ap.add_argument("--include-dtw", action="store_true", help="Allow DTW-generated recordings as references (disabled by default)")
-    ap.add_argument("--hop", type=int, default=DEFAULT_DTW_HOP, choices=[1024, 2048], help="DTW hop length (default 2048 = ~8x faster; 1024 = finer)")
+    ap.add_argument("--hop", type=int, default=DEFAULT_DTW_HOP, choices=[1024, 2048], help="DTW hop length (default 2048 = fast & validated; 1024 = finer)")
+    ap.add_argument("--dtw-mode", default="convex", choices=["convex", "standard"], help="DTW step pattern (default convex = strictly-convex Müller slopes; standard = legacy 1,1/1,0/0,1)")
+    ap.add_argument("--feature-mode", default="dlnco_mfcc", choices=["dlnco_mfcc", "chroma_onset10"], help="Feature stack (default dlnco_mfcc = L2 chroma + local onset + DLNCO + MFCC)")
     ap.add_argument("--workers", type=int, default=None, help="Parallel worker threads")
     ap.add_argument("--mfcc", action="store_true", help="Force MFCC cross-feature pass (auto-enabled for 1 ref, skipped by default for 2+ refs)")
     ap.add_argument("--no-mfcc", action="store_true", help="Force-disable MFCC cross-feature pass")
@@ -1979,6 +2109,8 @@ def main():
         from_prod=args.from_prod,
         include_dtw=args.include_dtw,
         dtw_hop=args.hop,
+        dtw_mode=args.dtw_mode,
+        feature_mode=args.feature_mode,
         workers=args.workers,
         run_mfcc=run_mfcc,
         skip_embed_check=args.skip_embed_check,

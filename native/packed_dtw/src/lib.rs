@@ -316,8 +316,251 @@ fn align_f32(a: &[f32], n: usize, b: &[f32], m: usize, dims: usize,
     align_f32_with(a, n, b, m, dims, window, budget, output, sq_dist_f32_scalar)
 }
 
+#[inline]
+fn put_dir4(trace: &mut [u8], cell: usize, dir: u8) {
+    let shift = (cell & 1) * 4;
+    trace[cell >> 1] |= (dir & 0x0F) << shift;
+}
+
+#[inline]
+fn dir4(trace: &[u8], cell: usize) -> u8 {
+    (trace[cell >> 1] >> ((cell & 1) * 4)) & 0x0F
+}
+
+fn layout_proportional(n: usize, m: usize, window: usize) -> Result<(Vec<Band>, usize), i32> {
+    let width = if window == 0 {
+        m
+    } else {
+        window.checked_mul(2).and_then(|v| v.checked_add(1)).ok_or(OVERFLOW)?.min(m)
+    };
+    let mut bands = Vec::new();
+    bands.try_reserve_exact(n).map_err(|_| ALLOCATION)?;
+    let mut cells = 0usize;
+    let denom = if n > 1 { (n - 1) as u128 } else { 1u128 };
+    let max_j = (m - 1) as u128;
+    for i in 0..n {
+        let start = if width >= m {
+            0
+        } else {
+            let jc = (((i as u128) * max_j + denom / 2) / denom) as usize;
+            jc.saturating_sub(window).min(m - width)
+        };
+        let end = start + width;
+        bands.push(Band { start, end, offset: cells });
+        cells = cells.checked_add(width).ok_or(OVERFLOW)?;
+    }
+    Ok((bands, cells))
+}
+
+/// Strictly-convex Müller/slope-constrained banded DTW in f32 (AVX2+FMA) with f64 DP costs.
+/// Step set:
+///   0: (1, 1)  weight 2.0
+///   3: (2, 1)  weight 3.15 (midpoint averaged)
+///   4: (1, 2)  weight 3.15 (midpoint averaged)
+///   5: (3, 2)  weight 5.05 (two midpoints averaged)
+///   6: (2, 3)  weight 5.05 (two midpoints averaged)
+///   1: (1, 0)  weight 3.5  (high-cost escape for >2x fermatas/pauses)
+///   2: (0, 1)  weight 3.5  (high-cost escape for >2x fermatas/pauses)
+fn align_convex_f32_with<F>(
+    a: &[f32], n: usize, b: &[f32], m: usize, dims: usize,
+    window: usize, budget: usize, output: &mut [usize], dist_fn: F,
+) -> Result<Stats, i32>
+where
+    F: Fn(&[f32], &[f32]) -> f32,
+{
+    if n == 0 || m == 0 || dims == 0 || a.len() != n.checked_mul(dims).ok_or(OVERFLOW)?
+        || b.len() != m.checked_mul(dims).ok_or(OVERFLOW)?
+        || output.len() < n.checked_add(m).and_then(|v| v.checked_mul(2)).ok_or(OVERFLOW)?
+        || a.iter().chain(b).any(|v| !v.is_finite()) {
+        return Err(INVALID);
+    }
+    let metadata_bytes = n.checked_mul(size_of::<Band>()).ok_or(OVERFLOW)?;
+    if budget != 0 && metadata_bytes > budget { return Err(BUDGET); }
+    let (bands, cells) = layout_proportional(n, m, window)?;
+    let trace_bytes = cells.checked_add(1).ok_or(OVERFLOW)? / 2;
+    let ring_bytes = m.checked_mul(8 * size_of::<f64>()).ok_or(OVERFLOW)?;
+    let workspace_bytes = ring_bytes
+        .checked_add(metadata_bytes)
+        .and_then(|v| v.checked_add(trace_bytes)).ok_or(OVERFLOW)?;
+    if budget != 0 && workspace_bytes > budget { return Err(BUDGET); }
+
+    let mut trace = filled(trace_bytes, 0u8)?;
+    let mut dp = [
+        filled(m, f64::INFINITY)?,
+        filled(m, f64::INFINITY)?,
+        filled(m, f64::INFINITY)?,
+        filled(m, f64::INFINITY)?,
+    ];
+    let mut lc = [
+        filled(m, f64::INFINITY)?,
+        filled(m, f64::INFINITY)?,
+        filled(m, f64::INFINITY)?,
+        filled(m, f64::INFINITY)?,
+    ];
+    let mut row_start = [0usize; 4];
+    let mut row_end = [0usize; 4];
+
+    const W11: f64 = 2.0;
+    const W21_HALF: f64 = 3.15 * 0.5;
+    const W32_THIRD: f64 = 5.05 / 3.0;
+    const W_ESC: f64 = 3.5;
+
+    for (i, band) in bands.iter().enumerate() {
+        let arow = &a[i * dims..(i + 1) * dims];
+        let r0 = i & 3;
+        let r1 = i.wrapping_sub(1) & 3;
+        let r2 = i.wrapping_sub(2) & 3;
+        let r3 = i.wrapping_sub(3) & 3;
+        let (s1, e1) = if i >= 1 { (row_start[r1], row_end[r1]) } else { (0, 0) };
+        let (s2, e2) = if i >= 2 { (row_start[r2], row_end[r2]) } else { (0, 0) };
+        let (s3, e3) = if i >= 3 { (row_start[r3], row_end[r3]) } else { (0, 0) };
+
+        for j in band.start..band.end {
+            let brow = &b[j * dims..(j + 1) * dims];
+            let dist = dist_fn(arow, brow) as f64;
+            lc[r0][j] = dist;
+
+            if i == 0 && j == 0 {
+                dp[r0][0] = dist;
+                put_dir4(&mut trace, band.offset, 0);
+                continue;
+            }
+
+            let mut best = f64::INFINITY;
+            let mut bdir: u8 = 7;
+
+            // 0: (1, 1)
+            if i >= 1 && j >= 1 && j - 1 >= s1 && j - 1 < e1 {
+                let v = dp[r1][j - 1] + W11 * dist;
+                if v < best { best = v; bdir = 0; }
+            }
+            // 3: (2, 1) from (i-2, j-1) via (i-1, j)
+            if i >= 2 && j >= 1 && j - 1 >= s2 && j - 1 < e2 && j >= s1 && j < e1 {
+                let v = dp[r2][j - 1] + W21_HALF * (lc[r1][j] + dist);
+                if v < best { best = v; bdir = 3; }
+            }
+            // 4: (1, 2) from (i-1, j-2) via (i, j-1)
+            if i >= 1 && j >= 2 && j > band.start && j - 2 >= s1 && j - 2 < e1 {
+                let v = dp[r1][j - 2] + W21_HALF * (lc[r0][j - 1] + dist);
+                if v < best { best = v; bdir = 4; }
+            }
+            // 5: (3, 2) from (i-3, j-2) via (i-2, j-1), (i-1, j)
+            if i >= 3 && j >= 2
+                && j - 2 >= s3 && j - 2 < e3
+                && j - 1 >= s2 && j - 1 < e2
+                && j >= s1 && j < e1
+            {
+                let v = dp[r3][j - 2] + W32_THIRD * (lc[r2][j - 1] + lc[r1][j] + dist);
+                if v < best { best = v; bdir = 5; }
+            }
+            // 6: (2, 3) from (i-2, j-3) via (i-1, j-2), (i, j-1)
+            if i >= 2 && j >= 3 && j > band.start
+                && j - 3 >= s2 && j - 3 < e2
+                && j - 2 >= s1 && j - 2 < e1
+            {
+                let v = dp[r2][j - 3] + W32_THIRD * (lc[r1][j - 2] + lc[r0][j - 1] + dist);
+                if v < best { best = v; bdir = 6; }
+            }
+            // 1: (1, 0) escape
+            if i >= 1 && j >= s1 && j < e1 {
+                let v = dp[r1][j] + W_ESC * dist;
+                if v < best { best = v; bdir = 1; }
+            }
+            // 2: (0, 1) escape
+            if j > band.start {
+                let v = dp[r0][j - 1] + W_ESC * dist;
+                if v < best { best = v; bdir = 2; }
+            }
+
+            dp[r0][j] = best;
+            put_dir4(&mut trace, band.offset + j - band.start, if best.is_finite() { bdir } else { 7 });
+        }
+        row_start[r0] = band.start;
+        row_end[r0] = band.end;
+    }
+
+    let last_r = (n - 1) & 3;
+    let last_band = bands[n - 1];
+    if m - 1 < last_band.start || m - 1 >= last_band.end {
+        return Err(UNREACHABLE);
+    }
+    let objective_squared = dp[last_r][m - 1];
+    if !objective_squared.is_finite() { return Err(UNREACHABLE); }
+
+    let (mut i, mut j, mut length) = (n - 1, m - 1, 0usize);
+    loop {
+        output[2 * length] = i;
+        output[2 * length + 1] = j;
+        length += 1;
+        if i == 0 && j == 0 { break; }
+        let band = bands[i];
+        if j < band.start || j >= band.end { return Err(UNREACHABLE); }
+        match dir4(&trace, band.offset + j - band.start) {
+            0 if i >= 1 && j >= 1 => { i -= 1; j -= 1; }
+            1 if i >= 1 => { i -= 1; }
+            2 if j >= 1 => { j -= 1; }
+            3 if i >= 2 && j >= 1 => { i -= 2; j -= 1; }
+            4 if i >= 1 && j >= 2 => { i -= 1; j -= 2; }
+            5 if i >= 3 && j >= 2 => { i -= 3; j -= 2; }
+            6 if i >= 2 && j >= 3 => { i -= 2; j -= 3; }
+            _ => return Err(UNREACHABLE),
+        }
+    }
+    for k in 0..length / 2 {
+        output.swap(2 * k, 2 * (length - 1 - k));
+        output.swap(2 * k + 1, 2 * (length - 1 - k) + 1);
+    }
+    Ok(Stats { path_len: length, cells, trace_bytes, workspace_bytes, objective_squared })
+}
+
+fn align_convex_f32(
+    a: &[f32], n: usize, b: &[f32], m: usize, dims: usize,
+    window: usize, budget: usize, output: &mut [usize],
+) -> Result<Stats, i32> {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
+            return align_convex_f32_with(a, n, b, m, dims, window, budget, output, |x, y| unsafe {
+                sq_dist_f32_avx2(x, y)
+            });
+        }
+    }
+    align_convex_f32_with(a, n, b, m, dims, window, budget, output, sq_dist_f32_scalar)
+}
+
 #[no_mangle]
 pub extern "C" fn mw_dtw_abi_version() -> u32 { 1 }
+
+/// # Safety
+/// Same safety contract as mw_dtw_path_f32, using strictly-convex slope step weights
+/// ((1,1), (3,2)/(2,3), (2,1)/(1,2) + high-cost (1,0)/(0,1) escape) with AVX2+FMA.
+#[no_mangle]
+pub unsafe extern "C" fn mw_dtw_path_convex_f32(a: *const f32, n: usize, b: *const f32, m: usize,
+    dims: usize, window: usize, budget: usize, output: *mut usize, capacity: usize,
+    stats: *mut Stats) -> i32 {
+    if a.is_null() || b.is_null() || output.is_null() || stats.is_null()
+        || (a as usize) % align_of::<f32>() != 0 || (b as usize) % align_of::<f32>() != 0
+        || (output as usize) % align_of::<usize>() != 0 || (stats as usize) % align_of::<Stats>() != 0 {
+        return INVALID;
+    }
+    *stats = Stats::default();
+    let checked_len = |x: usize, y: usize, size: usize| {
+        x.checked_mul(y).filter(|v| *v <= isize::MAX as usize / size).ok_or(OVERFLOW)
+    };
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        let alen = checked_len(n, dims, size_of::<f32>())?;
+        let blen = checked_len(m, dims, size_of::<f32>())?;
+        let olen = checked_len(capacity, 2, size_of::<usize>())?;
+        align_convex_f32(std::slice::from_raw_parts(a, alen), n,
+                         std::slice::from_raw_parts(b, blen), m, dims, window, budget,
+                         std::slice::from_raw_parts_mut(output, olen))
+    }));
+    match result {
+        Ok(Ok(value)) => { *stats = value; 0 }
+        Ok(Err(code)) => code,
+        Err(_) => 99,
+    }
+}
 
 /// # Safety
 /// Same safety contract as mw_dtw_path, using f32 feature arrays with AVX2+FMA acceleration
@@ -425,5 +668,29 @@ mod tests {
         assert_eq!(align(&[0.0; 4], 4, &[0.0; 4], 4, 1, 0, 1, &mut output).unwrap_err(), BUDGET);
         assert_eq!(align(&[f64::NAN], 1, &[0.0], 1, 1, 0, 0, &mut output).unwrap_err(), INVALID);
         assert_eq!(align(&[f64::MAX], 1, &[-f64::MAX], 1, 1, 0, 0, &mut output).unwrap_err(), UNREACHABLE);
+    }
+    #[test]
+    fn convex_f32_flat_region_avoids_stalls_and_stays_proportional() {
+        // Constant-cost 21x26 grid (1.25x held whole-note tie): convex DTW must avoid
+        // horizontal/vertical stalls and distribute progress smoothly via (1,1)/(2,3) steps.
+        let a = vec![1.0f32; 21];
+        let b = vec![2.0f32; 26];
+        let mut output = vec![0usize; 2 * (21 + 26)];
+        let stats = align_convex_f32(&a, 21, &b, 26, 1, 10, 1024 * 1024, &mut output).unwrap();
+        assert_eq!((output[0], output[1]), (0, 0));
+        assert_eq!((output[2 * (stats.path_len - 1)], output[2 * (stats.path_len - 1) + 1]), (20, 25));
+        for k in 1..stats.path_len {
+            let di = output[2 * k] - output[2 * (k - 1)];
+            let dj = output[2 * k + 1] - output[2 * (k - 1) + 1];
+            assert!(di >= 1 && dj >= 1, "unexpected stall step ({}, {}) in flat region", di, dj);
+        }
+    }
+    #[test]
+    fn convex_f32_handles_extreme_pause_via_escape_steps() {
+        // 1x5 grid requires (0,1) escape steps; must still connect (0,0) -> (0,4).
+        let mut output = vec![0usize; 12];
+        let stats = align_convex_f32(&[0.0f32], 1, &[0.0f32; 5], 5, 1, 0, 1024 * 1024, &mut output).unwrap();
+        assert_eq!(stats.path_len, 5);
+        assert_eq!(&output[..10], &[0,0, 0,1, 0,2, 0,3, 0,4]);
     }
 }
