@@ -1197,7 +1197,7 @@ function updateSystemAlignment(measureBox, scroller) {
         document.getElementById('align-tall-systems-bottom')?.checked;
     setRollijnVisible(!scroller.classList.contains('two-up') && !alignBottom);
     if (!alignBottom) return null;
-    const padding = 16;
+    const padding = 100;
     return measureBox.y + measureBox.h - viewportHeight + padding;
 }
 

@@ -166,6 +166,11 @@ test('clicks while playing briefly reveal the shader even when playback never pa
     assert.equal(classes.contains('score-playing'), false);
 });
 
+function bottomGap({ scroller, context }) {
+    const measure = context.deMaten$$module$synpdf[context.demix$$module$synpdf];
+    return scroller.scrollTop + scroller.clientHeight - (measure.y + measure.h);
+}
+
 for (const twoUp of [false, true]) {
     test(`tall systems switch alignment immediately and retain padding on resize in ${twoUp ? 'two-up' : 'one-up'}`, () => {
         const storage = new Map();
@@ -178,13 +183,13 @@ for (const twoUp of [false, true]) {
         const left = h.scroller.scrollLeft;
         h.checkbox.checked = true;
         h.checkbox.change();
-        assert.equal(h.scroller.scrollTop, 716);
+        assert.equal(bottomGap(h), 100);
         assert.equal(h.scroller.scrollLeft, left);
         assert.equal(h.guide.style.visibility, 'hidden');
         assert.equal(setup({ storage }).checkbox.checked, true);
         h.scroller.clientHeight = 400;
         h.cursor.setTmargin();
-        assert.equal(h.scroller.scrollTop, 816);
+        assert.equal(bottomGap(h), 100);
         h.checkbox.checked = false;
         h.checkbox.change();
         assert.equal(h.scroller.scrollTop, 500);
@@ -207,7 +212,7 @@ test('bottom alignment follows new systems, preserves manual scrolling and leave
     assert.equal(h.calls.length, 0, 'changing the setting on a fitting row keeps its position');
     h.cursor.time2x(0);
     h.finish();
-    assert.equal(h.scroller.scrollTop, 716);
+    assert.equal(bottomGap(h), 100);
     h.scroller.scrollTop = 610;
     h.finish();
     h.cursor.time2x(2, true);
@@ -215,7 +220,7 @@ test('bottom alignment follows new systems, preserves manual scrolling and leave
     assert.equal(h.scroller.scrollTop, 610);
     h.cursor.time2x(4, true);
     h.finish();
-    assert.equal(h.scroller.scrollTop, 1416);
+    assert.equal(bottomGap(h), 100);
     h.cursor.time2x(6, true);
     h.finish();
     assert.equal(h.scroller.scrollTop, 2000, 'an exact fit has no padding');
