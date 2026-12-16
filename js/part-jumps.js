@@ -32,33 +32,59 @@
     function inspect(metrics) {
         const data = layout(metrics), saved = metadata(metrics);
         const jumps = saved?.jumps || [];
-        if (saved && saved.version !== 1) {
+        const version = saved ? saved.version : 2;
+        if (saved && version !== 1 && version !== 2) {
             throw Error('Saved Jump / Repeat marks are invalid.');
         }
         if (saved && (saved.shape !== data.shape || !Array.isArray(saved.jumps))) {
             throw Error('Barlines changed. Remove and mark the Jump / Repeat pairs again.');
         }
-        const bySource = new Map();
-        for (const jump of jumps) {
-            if (!Number.isInteger(jump.jmp) || !Number.isInteger(jump.dst) || jump.dst < 0 ||
-                jump.dst > jump.jmp || jump.jmp >= data.measures.length || bySource.has(jump.jmp)) {
-                throw Error('Each Jump needs the same or an earlier Repeat measure and a unique Jump measure.');
+        const order = [];
+        if (version === 1) {
+            const bySource = new Map();
+            for (const jump of jumps) {
+                if (!Number.isInteger(jump.jmp) || !Number.isInteger(jump.dst) || jump.dst < 0 ||
+                    jump.dst > jump.jmp || jump.jmp >= data.measures.length || bySource.has(jump.jmp)) {
+                    throw Error('Each Jump needs the same or an earlier Repeat measure and a unique Jump measure.');
+                }
+                bySource.set(jump.jmp, jump);
             }
-            bySource.set(jump.jmp, jump);
+            const used = new Set();
+            for (let i = 0; i < data.measures.length;) {
+                if (order.length >= 100000) throw Error('Too many repeated measures.');
+                order.push(i);
+                const jump = bySource.get(i);
+                if (jump && !used.has(i)) { used.add(i); i = jump.dst; }
+                else i++;
+            }
+        } else {
+            for (const jump of jumps) {
+                if (!Number.isInteger(jump.jmp) || !Number.isInteger(jump.dst) ||
+                    jump.jmp < 0 || jump.jmp >= data.measures.length ||
+                    jump.dst < 0 || jump.dst >= data.measures.length) {
+                    throw Error('Each Jump needs valid Jump and destination measures.');
+                }
+            }
+            let nextJump = 0;
+            for (let i = 0; i < data.measures.length;) {
+                if (order.length >= 100000) throw Error('Too many repeated measures.');
+                order.push(i);
+                if (nextJump < jumps.length && i === jumps[nextJump].jmp) {
+                    i = jumps[nextJump].dst;
+                    nextJump++;
+                } else {
+                    i++;
+                }
+            }
+            if (nextJump < jumps.length) {
+                throw Error(`Jump_${nextJump + 1} is never reached. Mark jumps in playback order.`);
+            }
         }
-        const order = [], used = new Set();
-        for (let i = 0; i < data.measures.length;) {
-            if (order.length >= 100000) throw Error('Too many repeated measures.');
-            order.push(i);
-            const jump = bySource.get(i);
-            if (jump && !used.has(i)) { used.add(i); i = jump.dst; }
-            else i++;
-        }
-        return { ...data, jumps, order, printed: data.measures.length, added: order.length - data.measures.length };
+        return { ...data, version, jumps, order, printed: data.measures.length, added: order.length - data.measures.length };
     }
-    function save(metrics, jumps) {
+    function save(metrics, jumps, { version = 2 } = {}) {
         const data = layout(metrics);
-        const candidate = { version: 1, shape: data.shape, jumps: jumps.map(jump => ({ jmp: jump.jmp, dst: jump.dst })) };
+        const candidate = { version, shape: data.shape, jumps: jumps.map(jump => ({ jmp: jump.jmp, dst: jump.dst })) };
         const previous = metadata(metrics);
         metrics[1].partJumps = candidate;
         try { inspect(metrics); }
@@ -124,7 +150,7 @@
         if (!metadata(before)) return after;
         const previous = inspect(before), next = layout(after);
         if (!verifyBoundaries && previous.shape === next.shape) {
-            save(after, previous.jumps);
+            save(after, previous.jumps, { version: previous.version });
             return after;
         }
         function locate(printed, atEnd) {
@@ -132,7 +158,7 @@
             if (matched === null) throw Error('This edit removes or changes a Jump / Repeat boundary. The edit was cancelled to preserve your jumps.');
             return matched;
         }
-        save(after, previous.jumps.map(jump => ({ jmp: locate(jump.jmp, true), dst: locate(jump.dst, false) })));
+        save(after, previous.jumps.map(jump => ({ jmp: locate(jump.jmp, true), dst: locate(jump.dst, false) })), { version: previous.version });
         return after;
     }
     // Stage the whole scan, including page one's jump metadata. A failed

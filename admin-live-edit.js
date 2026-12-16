@@ -284,8 +284,8 @@
             const metrics = window.deMetriek$$module$synpdf, saved = metrics?.[1]?.partJumps;
             if (!saved) return;
             try {
-                window.SynpdfPartJumps.inspect(metrics);
-                window.SynpdfPartJumps.save(metrics, saved.jumps.slice(0, -1));
+                const info = window.SynpdfPartJumps.inspect(metrics);
+                window.SynpdfPartJumps.save(metrics, saved.jumps.slice(0, -1), { version: info.version });
             } catch (_error) { delete metrics[1].partJumps; }
             refreshPlayer();
         }
@@ -304,32 +304,43 @@
         const marks = info ? info.jumps.map(jump => ({ ...jump })) : [];
         if (pendingJump) marks.push({ jmp: pendingJump.jmp });
         const placements = [];
+        const stackCounts = new Map();
         marks.forEach((jump, index) => {
             const jmpSegment = info.segments.filter(s => s.printed === jump.jmp).at(-1);
             const dstSegment = jump.dst === undefined ? null : info.measures[jump.dst];
             const sameSegment = Boolean(dstSegment && jmpSegment === dstSegment);
-            for (const [field, label, color, fraction] of [['jmp','Jump_','blue',.75], ['dst','Repeat_','red',0]]) {
+            const dstLabel = jump.dst !== undefined && jump.dst > jump.jmp ? 'To_' : 'Repeat_';
+            const sameKey = sameSegment && jmpSegment ? `${jmpSegment.page}:${jmpSegment.system}:${jmpSegment.bar}` : null;
+            const sameBase = sameKey ? (stackCounts.get(sameKey) || 0) : 0;
+            for (const [field, label, color, fraction] of [['jmp','Jump_','blue',.75], ['dst',dstLabel,'red',0]]) {
                 if (jump[field] === undefined) continue;
                 const segment = field === 'jmp' ? jmpSegment : dstSegment;
                 const canvas = document.getElementById('canvas' + segment.page);
                 if (!canvas) continue;
+                const key = `${segment.page}:${segment.system}:${segment.bar}`;
+                const level = sameSegment ? (field === 'jmp' ? sameBase + 1 : sameBase) : (stackCounts.get(key) || 0);
+                if (!sameSegment) stackCounts.set(key, level + 1);
                 const page = metrics[segment.page], bars = page.bxs[segment.system];
                 const x = Math.abs(bars[segment.bar]) + fraction * (Math.abs(bars[segment.bar + 1]) - Math.abs(bars[segment.bar]));
                 const bounds = getSystemHitBounds(page.cxs[segment.system], x);
                 const scale = canvas.getBoundingClientRect().width / metrics[0];
                 placements.push({ text: label + (index + 1), color,
                     left: (canvas.offsetLeft || 0) + x * scale,
-                    top: (canvas.offsetTop || 0) + bounds.top * scale - 25 - index * 15 - (sameSegment && field === 'jmp' ? 15 : 0) });
+                    top: (canvas.offsetTop || 0) + bounds.top * scale - 25 - level * 15 });
             }
+            if (sameKey && document.getElementById('canvas' + jmpSegment.page)) stackCounts.set(sameKey, sameBase + 2);
         });
         const signature = JSON.stringify([liveEditActive, partIdentity(), placements, metrics?.[1]?.partJumps, pendingJump?.jmp]);
         if (signature === markSignature) return;
         markSignature = signature;
         repeatTokens.forEach(token => token.remove?.()); repeatTokens = [];
         if (!liveEditActive) return;
-        if (info) jumpStatus.textContent = pendingJump ? `Jump_${info.jumps.length + 1}: long click the same or an earlier Repeat_${info.jumps.length + 1} measure.`
-            : info.jumps.length ? `${info.jumps.length} Jump / Repeat pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed + ${info.added} repeated = ${info.order.length} measures.`
-                : 'Long click the Jump measure, then long click the same or an earlier Repeat measure. G removes repeat marks.';
+        if (info) {
+            const deltaText = info.added < 0 ? `- ${Math.abs(info.added)} skipped` : `+ ${info.added} repeated`;
+            jumpStatus.textContent = pendingJump ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
+                : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
+                    : 'Long click the Jump measure, then long click the destination measure (in playback order). G removes jump marks.';
+        }
         const container = document.getElementById('notation-scroll') || notation;
         placements.forEach(placement => {
             const token = document.createElement('div');
@@ -734,7 +745,7 @@
     function saveToDatabase() {
         if (pendingJump && (pendingJump.metrics !== window.deMetriek$$module$synpdf || pendingJump.part !== partIdentity())) pendingJump = null;
         if (pendingJump) {
-            alert('Add the Repeat mark or press G to remove the pending Jump before saving.');
+            alert('Add the destination mark or press G to remove the pending Jump before saving.');
             return;
         }
         const metricArr = window.deMetriek$$module$synpdf;

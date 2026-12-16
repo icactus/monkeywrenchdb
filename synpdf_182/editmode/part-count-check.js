@@ -141,7 +141,8 @@
         if (!count) { show('unavailable', 'No measures found in the current part yet.'); return; }
         const difference = count - saved.count;
         const ref = `${saved.label || 'Saved part'} (${saved.filename})`;
-        const jumpText = jumpInfo ? ` ${jumpInfo.printed} printed + ${jumpInfo.added} repeated = ${jumpInfo.order.length} measures.` : '';
+        const jumpDelta = jumpInfo ? (jumpInfo.added < 0 ? `- ${Math.abs(jumpInfo.added)} skipped` : `+ ${jumpInfo.added} repeated`) : '';
+        const jumpText = jumpInfo ? ` ${jumpInfo.printed} printed ${jumpDelta} = ${jumpInfo.order.length} measures.` : '';
         show(difference ? 'mismatch' : 'match', (difference
             ? `Current: ${count} detix values · saved: ${saved.count} · ${Math.abs(difference)} ${difference > 0 ? 'more' : 'fewer'}. Reference: ${ref}.`
             : `Counts match: ${count} detix values. Reference: ${ref}.`) + jumpText);

@@ -56,16 +56,79 @@ test('a same-measure Jump / Repeat pair duplicates that measure once without loo
     assert.deepEqual(split[1].partJumps.jumps, [{ jmp: 4, dst: 3 }]);
 });
 
-test('forward, duplicate, fractional and out-of-bounds jumps are rejected atomically', () => {
+test('fractional, out-of-bounds, and out-of-order jumps are rejected atomically', () => {
     const metrics = fixture();
     jumps.save(metrics, [{ jmp: 7, dst: 4 }]);
     const original = JSON.stringify(metrics);
-    for (const pair of [{jmp:3,dst:5}, {jmp:12,dst:0}, {jmp:3,dst:-1}, {jmp:3.5,dst:0}]) {
+    for (const pair of [{jmp:12,dst:0}, {jmp:3,dst:12}, {jmp:3,dst:-1}, {jmp:3.5,dst:0}]) {
         assert.throws(() => jumps.save(metrics, [pair]));
         assert.equal(JSON.stringify(metrics), original);
     }
-    assert.throws(() => jumps.save(metrics, [{jmp:7,dst:4},{jmp:7,dst:2}]));
+    // Jump_2 at measure 1 is never reached after Jump_1 jumps 7 -> 4.
+    assert.throws(() => jumps.save(metrics, [{jmp:7,dst:4},{jmp:1,dst:0}]), /Jump_2 is never reached/);
     assert.equal(JSON.stringify(metrics), original);
+    // Two jumps from the same measure where the second isn't revisited is also rejected.
+    assert.throws(() => jumps.save(metrics, [{jmp:7,dst:8},{jmp:7,dst:2}]), /Jump_2 is never reached/);
+    assert.equal(JSON.stringify(metrics), original);
+});
+
+test('sequential Da Capo al Fine and two-Trio Scherzo jumps expand cleanly in playback order', () => {
+    // Minuet (0..3), Trio (4..7), Finale (8..11) -> Minuet, Trio, Minuet, Finale
+    const minuet = fixture();
+    jumps.save(minuet, [{ jmp: 7, dst: 0 }, { jmp: 3, dst: 8 }]);
+    const dcInfo = jumps.inspect(minuet);
+    assert.equal(dcInfo.version, 2);
+    assert.deepEqual(dcInfo.order, [0,1,2,3, 4,5,6,7, 0,1,2,3, 8,9,10,11]);
+    assert.equal(dcInfo.added, 4);
+    assert.equal(countDetixValues(minuet), 17);
+
+    // Adding a barline inside Minuet (m.1) shifts Trio end, Fine, and Finale start anchors.
+    const edited = structuredClone(minuet);
+    edited[1].bxs[0].splice(2, 0, 150);
+    jumps.rebase(minuet, edited);
+    assert.deepEqual(edited[1].partJumps.jumps, [{ jmp: 8, dst: 0 }, { jmp: 4, dst: 9 }]);
+    assert.equal(jumps.inspect(edited).order.length, 18);
+
+    // Deleting the Finale start barline (Jump_2 dst boundary) is rejected.
+    const broken = structuredClone(minuet);
+    broken[1].bxs[0].splice(8, 1);
+    assert.throws(() => jumps.rebase(minuet, broken), /preserve your jumps/);
+
+    // Schumann 1 style: Scherzo (0..3), Trio I (4..6), Trio II (7..9), Coda (10..11).
+    // Reuses both jmp=3 (Scherzo end) and dst=0 (Scherzo start).
+    const scherzo = fixture();
+    jumps.save(scherzo, [
+        { jmp: 6, dst: 0 },
+        { jmp: 3, dst: 7 },
+        { jmp: 9, dst: 0 },
+        { jmp: 3, dst: 10 }
+    ]);
+    const sInfo = jumps.inspect(scherzo);
+    assert.deepEqual(sInfo.order, [0,1,2,3, 4,5,6, 0,1,2,3, 7,8,9, 0,1,2,3, 10,11]);
+    assert.equal(sInfo.added, 8);
+    assert.equal(countDetixValues(scherzo), 21);
+
+    // Pure forward skip reduces expanded measure count cleanly.
+    const skip = fixture();
+    jumps.save(skip, [{ jmp: 2, dst: 7 }]);
+    assert.deepEqual(jumps.inspect(skip).order, [0,1,2, 7,8,9,10,11]);
+    assert.equal(jumps.inspect(skip).added, -4);
+});
+
+test('legacy version 1 unordered backward jumps remain compatible through inspect and rebase', () => {
+    const metrics = fixture();
+    const shape = jumps.layout(metrics).shape;
+    metrics[1].partJumps = { version: 1, shape, jumps: [{ jmp: 8, dst: 6 }, { jmp: 3, dst: 1 }] };
+    const info = jumps.inspect(metrics);
+    assert.equal(info.version, 1);
+    assert.deepEqual(info.order, [0,1,2,3,1,2,3,4,5,6,7,8,6,7,8,9,10,11]);
+
+    const shifted = structuredClone(metrics);
+    shifted[1].bxs[0].splice(1, 0, 50);
+    jumps.rebase(metrics, shifted);
+    assert.equal(shifted[1].partJumps.version, 1);
+    assert.deepEqual(shifted[1].partJumps.jumps, [{ jmp: 9, dst: 7 }, { jmp: 4, dst: 2 }]);
+    assert.equal(jumps.inspect(shifted).order.length, 19);
 });
 
 test('wrapped measures count once, including a jump spanning pages', () => {

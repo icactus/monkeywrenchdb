@@ -607,7 +607,7 @@ if ($hasInitialRecordingTarget) {
     <script src="js/history-manager.js?v=6"></script>
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
-    <script src="js/part-jumps.js?v=8"></script>
+    <script src="js/part-jumps.js?v=9"></script>
     <script src="stripped-synpdf.js?v=362"></script>
     <script src="js/library-data.js?v=2"></script>
     <script src="stripped-synpdf-extras.js?v=296"></script>

@@ -106,12 +106,36 @@ test('G removes pending and completed pairs; an incomplete Jump cannot be saved'
     h.key('g');assert.equal(h.metrics[1].partJumps,undefined);assert.equal(h.tokens().length,0);
 });
 
-test('touch long presses work, forward jumps are rejected and G allows a retry',()=>{
+test('touch long presses support forward jumps, reject unreachable jumps, and G allows a retry',()=>{
     const h=setup();
     h.press(1,100,120,600,true); h.press(2,500,120,600,true);
-    assert.match(h.status(),/earlier Repeat/);assert.equal(h.metrics[1].partJumps,undefined);
-    h.key('g'); h.press(2,500,120,600,true);h.press(1,500,120,600,true);
+    assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:0,dst:7}]);
+    assert.deepEqual(h.tokens().map(node=>node.textContent),['Jump_1','To_1']);
+    assert.match(h.status(),/10 printed - 6 skipped = 4/);
+    // Measure 2 was skipped by 0 -> 7, so marking a Jump_2 on measure 2 is rejected atomically.
+    h.press(1,500,120,600,true); h.press(1,100,120,600,true);
+    assert.match(h.status(),/Jump_2 is never reached/);
+    assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:0,dst:7}]);
+    // G clears the pending/failed Jump_2, then clears Jump_1, letting us add a backward jump.
+    h.key('g'); h.key('g');
+    assert.equal(h.metrics[1].partJumps,undefined);
+    h.press(2,500,120,600,true);h.press(1,500,120,600,true);
     assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:7,dst:2}]);
+});
+
+test('Da Capo al Fine (backward + forward jump) renders Repeat_1 and To_2 and saves version 2',async()=>{
+    const h=setup();
+    // Minuet (0..2), Trio (3..6), Finale (7..9)
+    h.press(2,300,120); h.press(1,100,120); // Jump_1: m.6 -> m.0
+    h.press(1,500,120); h.press(2,500,120); // Jump_2: m.2 -> m.7
+    assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:6,dst:0},{jmp:2,dst:7}]);
+    assert.equal(h.metrics[1].partJumps.version,2);
+    assert.deepEqual(h.tokens().map(node=>node.textContent),['Jump_1','Repeat_1','Jump_2','To_2']);
+    assert.match(h.status(),/10 printed \+ 3 repeated = 13/);
+    await h.save();
+    const saved=JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps;
+    assert.equal(saved.version,2);
+    assert.deepEqual(saved.jumps,[{jmp:6,dst:0},{jmp:2,dst:7}]);
 });
 
 test('short clicks edit barlines on release while drags, scrolls and part switches cancel gestures',()=>{

@@ -446,3 +446,66 @@ test('Exception Review add, rest split, remove, boundary protection, and undo ke
     assert.deepEqual(clone(metrics), withNewRepeat);
     assert.equal(ctx.__erTest.state.undoStack.length, undoDepth);
 });
+
+test('Jump / Repeat token font size and stacking offsets scale with metric width so they stay readable under notation zoom', () => {
+    for (const width of [1000, 2000, 3000, 4000]) {
+        const unit = width / 1000;
+        const h = createHarness([
+            {
+                cxs: [{ cs: [100 * unit, 132 * unit], xs: { x1: 50 * unit, x2: 950 * unit } }],
+                bxs: [[50 * unit, 500 * unit, 950 * unit]]
+            }
+        ]);
+        h.c.deMetriek$$module$synpdf[0] = width;
+        h.c.MetricStore.setMetricData(h.c.deMetriek$$module$synpdf, { clone: false });
+        // Same-measure Jump_1 / Repeat_1 pair so both tokens stack cleanly.
+        assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 250 * unit, yInNotation: 116 * unit }), true);
+        assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 250 * unit, yInNotation: 116 * unit }), true);
+        const tokens = h.tokens();
+        assert.equal(tokens.length, 2);
+        const jumpToken = tokens.find(t => t.text === 'Jump_1');
+        const repeatToken = tokens.find(t => t.text === 'Repeat_1');
+        assert.equal(jumpToken.fontSize, `${16 * unit}px`);
+        assert.equal(repeatToken.fontSize, `${16 * unit}px`);
+        // Rendered size at default 50% zoom (scale = 0.5 * 2000 / width) stays 16px on screen at every width.
+        const defaultScale = 0.5 * 2000 / width;
+        assert.equal(parseFloat(jumpToken.fontSize) * defaultScale, 16);
+        assert.equal(parseFloat(repeatToken.top) - parseFloat(jumpToken.top), 22 * unit);
+    }
+});
+
+test('Da Capo and multi-Trio forward/backward jumps label To_n vs Repeat_n and stack per measure', () => {
+    // 6 measures: Scherzo (0..1), Trio I (2), Trio II (3), Coda (4..5).
+    const h = createHarness([
+        { cxs: [makeStaff(120)], bxs: [[50, 200, 350, 500, 650, 800, 950]] }
+    ]);
+    // Jump_1: Trio I (m.2) -> Scherzo (m.0)
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 420, yInNotation: 136 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 120, yInNotation: 136 }), true);
+    // Jump_2: Scherzo end (m.1) -> Trio II (m.3) [forward]
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 270, yInNotation: 136 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 570, yInNotation: 136 }), true);
+    // Jump_3: Trio II (m.3) -> Scherzo (m.0)
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 570, yInNotation: 136 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 120, yInNotation: 136 }), true);
+    // Jump_4: Scherzo end (m.1) -> Coda (m.4) [forward, reuses m.1]
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 270, yInNotation: 136 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 720, yInNotation: 136 }), true);
+
+    assert.deepEqual(h.jumps(), [
+        { jmp: 2, dst: 0 },
+        { jmp: 1, dst: 3 },
+        { jmp: 3, dst: 0 },
+        { jmp: 1, dst: 4 }
+    ]);
+    assert.deepEqual(partJumps.inspect(h.c.deMetriek$$module$synpdf).order, [0,1, 2, 0,1, 3, 0,1, 4,5]);
+
+    const tokens = h.tokens();
+    assert.deepEqual(tokens.map(t => t.text), ['Jump_1', 'Repeat_1', 'Jump_2', 'To_2', 'Jump_3', 'Repeat_3', 'Jump_4', 'To_4']);
+    // Shared measure m.1 stacks Jump_2 and Jump_4 22px apart; shared m.0 stacks Repeat_1 and Repeat_3 22px apart.
+    const byText = Object.fromEntries(tokens.map(t => [t.text, parseFloat(t.top)]));
+    assert.equal(byText.Jump_2 - byText.Jump_4, 22);
+    assert.equal(byText.Repeat_1 - byText.Repeat_3, 22);
+    // Unshared measure m.4 (To_4) sits at the base offset right above the staff, not pushed up by global index.
+    assert.equal(byText.To_4, byText.Jump_1);
+});

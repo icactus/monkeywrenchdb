@@ -17,7 +17,7 @@
             const jumps = api.metadata(metrics())?.jumps || [];
             if (!jumps.length) return;
             // After structural edits all old anchors need review, not renumbering.
-            try { api.inspect(metrics()); api.save(metrics(), jumps.slice(0, -1)); }
+            try { const info = api.inspect(metrics()); api.save(metrics(), jumps.slice(0, -1), { version: info.version }); }
             catch (_error) {
                 if (!window.confirm('The saved repeats no longer match the barlines. Remove all Jump / Repeat pairs from this part?')) return;
                 delete metrics()[1].partJumps;
@@ -48,30 +48,53 @@
         catch (error) { status.textContent = error.message; undo.disabled = !api.metadata(data); return; }
         syncPending(data, info);
         signature = JSON.stringify([documentKey(), data?.[0], data?.[1]?.partJumps, pageNumber, page?.bxs, page?.cxs, pending, pending ? info.shape : null]);
+        const unit = (Number(data?.[0]) > 0 ? Number(data[0]) : 1000) / 1000;
         const marks = info.jumps.map(jump => ({ ...jump }));
         if (pending) marks.push({ jmp: pending.jmp });
+        const stackCounts = new Map();
         marks.forEach((jump, index) => {
             const jmpAnchor = info.segments.filter(s => s.printed === jump.jmp).at(-1);
             const dstAnchor = jump.dst === undefined ? null : info.measures[jump.dst];
             const sameSegment = Boolean(dstAnchor && jmpAnchor === dstAnchor);
-            for (const [field, label, color, fraction] of [['jmp', 'Jump_', 'blue', .75], ['dst', 'Repeat_', 'red', 0]]) {
+            const dstLabel = jump.dst !== undefined && jump.dst > jump.jmp ? 'To_' : 'Repeat_';
+            const sameKey = sameSegment && jmpAnchor ? `${jmpAnchor.page}:${jmpAnchor.system}:${jmpAnchor.bar}` : null;
+            const sameBase = sameKey ? (stackCounts.get(sameKey) || 0) : 0;
+            for (const [field, label, color, fraction] of [['jmp', 'Jump_', 'blue', .75], ['dst', dstLabel, 'red', 0]]) {
                 if (jump[field] === undefined) continue;
                 // A Jump belongs at the end of a wrapped measure.
                 const anchor = field === 'jmp' ? jmpAnchor : dstAnchor;
                 if (!anchor || anchor.page !== pageNumber) continue;
+                const key = `${anchor.page}:${anchor.system}:${anchor.bar}`;
+                const level = sameSegment ? (field === 'jmp' ? sameBase + 1 : sameBase) : (stackCounts.get(key) || 0);
+                if (!sameSegment) stackCounts.set(key, level + 1);
                 const system = page.cxs[anchor.system], bars = page.bxs[anchor.system];
                 const token = document.createElement('div');
                 token.className = 'part-repeat-token';
                 token.textContent = label + (index + 1);
-                Object.assign(token.style, { position: 'absolute', pointerEvents: 'none', color,
+                const top = Math.max(0, Math.min(...system.cs) - (26 + level * 22) * unit);
+                Object.assign(token.style, {
+                    position: 'absolute',
+                    pointerEvents: 'none',
+                    zIndex: '5',
+                    color,
+                    fontSize: Math.round(16 * unit) + 'px',
+                    fontWeight: '700',
+                    lineHeight: '1.15',
+                    whiteSpace: 'nowrap',
+                    background: 'rgba(255, 255, 255, 0.85)',
+                    padding: `${Math.round(1 * unit)}px ${Math.round(4 * unit)}px`,
+                    borderRadius: `${Math.round(3 * unit)}px`,
                     left: (Math.abs(bars[anchor.bar]) + fraction * (Math.abs(bars[anchor.bar + 1]) - Math.abs(bars[anchor.bar]))) + 'px',
-                    top: (Math.min(...system.cs) - 25 - index * 15 - (sameSegment && field === 'jmp' ? 15 : 0)) + 'px' });
+                    top: top + 'px'
+                });
                 notation.appendChild(token);
             }
+            if (sameKey && jmpAnchor.page === pageNumber) stackCounts.set(sameKey, sameBase + 2);
         });
-        status.textContent = pending ? `Jump_${info.jumps.length + 1}: long click the same or an earlier measure to add Repeat_${info.jumps.length + 1}.`
-            : info.jumps.length ? `${info.jumps.length} Jump / Repeat pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed + ${info.added} repeated = ${info.order.length} measures.`
-                : 'Long click the Jump measure, then long click the same or an earlier Repeat measure. G removes a pair of repeat marks.';
+        const deltaText = info.added < 0 ? `- ${Math.abs(info.added)} skipped` : `+ ${info.added} repeated`;
+        status.textContent = pending ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
+            : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
+                : 'Long click the Jump measure, then long click the destination measure (in playback order). G removes a pair of jump marks.';
         undo.disabled = !pending && !info.jumps.length;
     }
     function handleLongClick(point) {
@@ -106,7 +129,7 @@
         return true;
     }
     function validateSubmission() {
-        if (pending?.document === documentKey()) throw Error('Add the Repeat mark or remove the pending Jump before submitting the part.');
+        if (pending?.document === documentKey()) throw Error('Add the destination mark or remove the pending Jump before submitting the part.');
         if (api.metadata(metrics())) api.inspect(metrics());
     }
     window.SynpdfPartJumpEditor = { handleLongClick, refresh, validateSubmission };
