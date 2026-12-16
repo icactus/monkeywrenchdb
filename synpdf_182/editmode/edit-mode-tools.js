@@ -1063,6 +1063,21 @@ function handleSplitMark(event) {
     var x = point.x;
     var y = Math.round(point.y);
 
+    let clickingWrappedBarline = false;
+    for (let j = 0; j < cxsBxsData[pagenum].cxs.length; j++) {
+        let hitBounds = getSystemHitBounds(pagenum, j, cxsBxsData[pagenum].cxs[j].cs, x);
+        if (y >= hitBounds.top && y <= hitBounds.bottom) {
+            if (cxsBxsData[pagenum].bxs[j].some(bar => bar < 0 && Math.abs(x - Math.abs(bar)) <= 10)) {
+                clickingWrappedBarline = true;
+            }
+            break;
+        }
+    }
+    if (!clickingWrappedBarline && typeof window !== 'undefined' &&
+        window.SynpdfPartJumpEditor?.handleAltClick?.({ xInNotation: x, yInNotation: y })) {
+        return;
+    }
+
     for (let j = 0; j < cxsBxsData[pagenum].cxs.length; j++) {
         let cs_group = cxsBxsData[pagenum].cxs[j].cs;
         let hitBounds = getSystemHitBounds(pagenum, j, cs_group, x);

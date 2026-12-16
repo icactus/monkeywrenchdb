@@ -509,3 +509,29 @@ test('Da Capo and multi-Trio forward/backward jumps label To_n vs Repeat_n and s
     // Unshared measure m.4 (To_4) sits at the base offset right above the staff, not pushed up by global index.
     assert.equal(byText.To_4, byText.Jump_1);
 });
+
+test('Alt-click on a jump measure in Edit Mode toggles joining the two partial measures across the jump', () => {
+    const h = createHarness([
+        { cxs: [makeStaff(120)], bxs: [[50, 200, 350, 500, 650, 800, 950]] }
+    ]);
+    // Set Jump_1: m.3 ([500,650]) -> m.0 ([50,200]) with two long clicks.
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 570, yInNotation: 136 }), true);
+    assert.equal(h.c.SynpdfPartJumpEditor.handleLongClick({ xInNotation: 120, yInNotation: 136 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 3, dst: 0 }]);
+    assert.equal(partJumps.inspect(h.c.deMetriek$$module$synpdf).order.length, 10);
+
+    // Alt-click on the destination measure (m.0) joins m.3 + m.0 into one bar!
+    h.c.handleSplitMark({ clientX: 120, clientY: 136 });
+    assert.deepEqual(h.jumps(), [{ jmp: 3, dst: 0, join: true }]);
+    assert.equal(partJumps.inspect(h.c.deMetriek$$module$synpdf).order.length, 9);
+    assert.deepEqual(h.tokens().map(t => t.text), ['Jump_1 (join)', 'Repeat_1 (join)']);
+
+    // Adding a barline inside m.1 preserves join: true while rebasing anchors.
+    assert.equal(h.c.addRemoveBxs$$module$synpdf({ clientX: 275, clientY: 136 }), true);
+    assert.deepEqual(h.jumps(), [{ jmp: 4, dst: 0, join: true }]);
+
+    // Alt-click on the Jump_1 measure (now m.4, [500,650]) unjoins cleanly.
+    h.c.handleSplitMark({ clientX: 570, clientY: 136 });
+    assert.deepEqual(h.jumps(), [{ jmp: 4, dst: 0 }]);
+    assert.deepEqual(h.tokens().map(t => t.text), ['Jump_1', 'Repeat_1']);
+});

@@ -310,9 +310,12 @@
             const dstSegment = jump.dst === undefined ? null : info.measures[jump.dst];
             const sameSegment = Boolean(dstSegment && jmpSegment === dstSegment);
             const dstLabel = jump.dst !== undefined && jump.dst > jump.jmp ? 'To_' : 'Repeat_';
+            const joinSuffix = jump.join ? ' (join)' : '';
+            const jmpColor = jump.join ? '#7c3aed' : 'blue';
+            const dstColor = jump.join ? '#7c3aed' : 'red';
             const sameKey = sameSegment && jmpSegment ? `${jmpSegment.page}:${jmpSegment.system}:${jmpSegment.bar}` : null;
             const sameBase = sameKey ? (stackCounts.get(sameKey) || 0) : 0;
-            for (const [field, label, color, fraction] of [['jmp','Jump_','blue',.75], ['dst',dstLabel,'red',0]]) {
+            for (const [field, label, color, fraction] of [['jmp','Jump_',jmpColor,.75], ['dst',dstLabel,dstColor,0]]) {
                 if (jump[field] === undefined) continue;
                 const segment = field === 'jmp' ? jmpSegment : dstSegment;
                 const canvas = document.getElementById('canvas' + segment.page);
@@ -324,7 +327,7 @@
                 const x = Math.abs(bars[segment.bar]) + fraction * (Math.abs(bars[segment.bar + 1]) - Math.abs(bars[segment.bar]));
                 const bounds = getSystemHitBounds(page.cxs[segment.system], x);
                 const scale = canvas.getBoundingClientRect().width / metrics[0];
-                placements.push({ text: label + (index + 1), color,
+                placements.push({ text: label + (index + 1) + joinSuffix, color,
                     left: (canvas.offsetLeft || 0) + x * scale,
                     top: (canvas.offsetTop || 0) + bounds.top * scale - 25 - level * 15 });
             }
@@ -337,9 +340,10 @@
         if (!liveEditActive) return;
         if (info) {
             const deltaText = info.added < 0 ? `- ${Math.abs(info.added)} skipped` : `+ ${info.added} repeated`;
+            const joinedText = info.joined ? ` (${info.joined} joined)` : '';
             jumpStatus.textContent = pendingJump ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
-                : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
-                    : 'Long click the Jump measure, then long click the destination measure (in playback order). G removes jump marks.';
+                : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'}${joinedText} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
+                    : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes jump marks.';
         }
         const container = document.getElementById('notation-scroll') || notation;
         placements.forEach(placement => {
@@ -561,6 +565,42 @@
         }
     }
 
+    function toggleJumpJoin(ctx, metrics) {
+        const api = window.SynpdfPartJumps;
+        if (!api || !api.metadata(metrics) || pendingJump) return false;
+        try {
+            const info = jumpInfo(metrics), page = metrics[ctx.pageIdx];
+            if (!info.jumps.length) return false;
+            const exactHits = new Set(), nearHits = new Set();
+            for (const segment of info.segments) {
+                if (segment.page !== ctx.pageIdx) continue;
+                const bars = page.bxs[segment.system], bounds = getSystemHitBounds(page.cxs[segment.system], ctx.x);
+                if (!bounds || ctx.y < bounds.top || ctx.y > bounds.bottom) continue;
+                const left = Math.abs(bars[segment.bar]), right = Math.abs(bars[segment.bar + 1]);
+                if (ctx.x >= left && ctx.x <= right) exactHits.add(segment.printed);
+                else if (ctx.x >= left - 10 && ctx.x <= right + 10) nearHits.add(segment.printed);
+            }
+            const hits = exactHits.size ? exactHits : nearHits;
+            if (!hits.size) return false;
+            let matchIndex = -1;
+            for (let i = info.jumps.length - 1; i >= 0; i--) {
+                if (hits.has(info.jumps[i].jmp) || hits.has(info.jumps[i].dst)) { matchIndex = i; break; }
+            }
+            if (matchIndex < 0) return false;
+            savedMetricArr = null;
+            const updated = info.jumps.map((jump, i) => i === matchIndex
+                ? (jump.join ? { jmp: jump.jmp, dst: jump.dst } : { jmp: jump.jmp, dst: jump.dst, join: true })
+                : { ...jump });
+            api.save(metrics, updated);
+            refreshPlayer();
+            drawRepeatMarks();
+            return true;
+        } catch (error) {
+            jumpStatus.textContent = error.message;
+            return true;
+        }
+    }
+
     function handleWrappedMeasureMark(event) {
         const ctx = getEventContext(event);
         if (!ctx) return;
@@ -573,18 +613,27 @@
             jumpStatus.textContent = 'Reload the page to link a wrapped measure.';
             return;
         }
+        let wrapEdit = null;
         for (let index = 0; index < pageData.cxs.length; index++) {
             const bounds = getSystemHitBounds(pageData.cxs[index], x);
             if (!bounds || y < bounds.top || y > bounds.bottom) continue;
-            const edit = link(metricArr, pageIdx, index, x);
-            if (!edit) continue;
-            edit.toggle();
+            wrapEdit = link(metricArr, pageIdx, index, x);
+            if (wrapEdit) break;
+        }
+        if (wrapEdit?.marked) {
+            wrapEdit.toggle();
+            if (refreshPlayer() !== false) jumpStatus.textContent = 'Measure unlinked.';
+            return;
+        }
+        if (toggleJumpJoin(ctx, metricArr)) return;
+        if (wrapEdit) {
+            wrapEdit.toggle();
             if (refreshPlayer() !== false) {
-                jumpStatus.textContent = edit.marked ? 'Measure unlinked.' : 'Measure linked across lines.';
+                jumpStatus.textContent = wrapEdit.marked ? 'Measure unlinked.' : 'Measure linked across lines.';
             }
             return;
         }
-        jumpStatus.textContent = 'Alt-click the last barline on a line with a following staff.';
+        jumpStatus.textContent = 'Alt-click a jump measure to join halves across it, or the last barline on a line to link across lines.';
     }
 
     function getSystemSortTop(system) {

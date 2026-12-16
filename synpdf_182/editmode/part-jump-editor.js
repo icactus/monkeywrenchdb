@@ -57,9 +57,12 @@
             const dstAnchor = jump.dst === undefined ? null : info.measures[jump.dst];
             const sameSegment = Boolean(dstAnchor && jmpAnchor === dstAnchor);
             const dstLabel = jump.dst !== undefined && jump.dst > jump.jmp ? 'To_' : 'Repeat_';
+            const joinSuffix = jump.join ? ' (join)' : '';
+            const jmpColor = jump.join ? '#7c3aed' : 'blue';
+            const dstColor = jump.join ? '#7c3aed' : 'red';
             const sameKey = sameSegment && jmpAnchor ? `${jmpAnchor.page}:${jmpAnchor.system}:${jmpAnchor.bar}` : null;
             const sameBase = sameKey ? (stackCounts.get(sameKey) || 0) : 0;
-            for (const [field, label, color, fraction] of [['jmp', 'Jump_', 'blue', .75], ['dst', dstLabel, 'red', 0]]) {
+            for (const [field, label, color, fraction] of [['jmp', 'Jump_', jmpColor, .75], ['dst', dstLabel, dstColor, 0]]) {
                 if (jump[field] === undefined) continue;
                 // A Jump belongs at the end of a wrapped measure.
                 const anchor = field === 'jmp' ? jmpAnchor : dstAnchor;
@@ -70,7 +73,7 @@
                 const system = page.cxs[anchor.system], bars = page.bxs[anchor.system];
                 const token = document.createElement('div');
                 token.className = 'part-repeat-token';
-                token.textContent = label + (index + 1);
+                token.textContent = label + (index + 1) + joinSuffix;
                 const top = Math.max(0, Math.min(...system.cs) - (26 + level * 22) * unit);
                 Object.assign(token.style, {
                     position: 'absolute',
@@ -92,9 +95,10 @@
             if (sameKey && jmpAnchor.page === pageNumber) stackCounts.set(sameKey, sameBase + 2);
         });
         const deltaText = info.added < 0 ? `- ${Math.abs(info.added)} skipped` : `+ ${info.added} repeated`;
+        const joinedText = info.joined ? ` (${info.joined} joined)` : '';
         status.textContent = pending ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
-            : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
-                : 'Long click the Jump measure, then long click the destination measure (in playback order). G removes a pair of jump marks.';
+            : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'}${joinedText} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
+                : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes the last pair.';
         undo.disabled = !pending && !info.jumps.length;
     }
     function handleLongClick(point) {
@@ -128,11 +132,49 @@
         } catch (error) { if (status) status.textContent = error.message; }
         return true;
     }
+    function handleAltClick(point) {
+        if (window.opt$$module$synpdf?.synbox || window.WisActive || window.SisActive || window.YisActive || window.GeometryModeActive || window.NisActive) return false;
+        if (pending?.document === documentKey()) return false;
+        if (!api.metadata(metrics())) return false;
+        try {
+            if (window.rendering$$module$synpdf || window.metricPrecomputeInProgress$$module$synpdf || window.SynpdfAutoBarlines?.running ||
+                metrics()?.length !== window.pdfDoc$$module$synpdf?.numPages + 1) return false;
+            const info = api.inspect(metrics());
+            if (!info.jumps.length) return false;
+            const pageNumber = Number(window.opt$$module$synpdf.pagenum), page = metrics()[pageNumber];
+            const exactHits = new Set(), nearHits = new Set();
+            for (const segment of info.segments) {
+                if (segment.page !== pageNumber) continue;
+                const bars = page.bxs[segment.system], system = page.cxs[segment.system];
+                const bounds = getSystemHitBounds(pageNumber, segment.system, system.cs, point.xInNotation);
+                if (point.yInNotation < bounds.top || point.yInNotation > bounds.bottom) continue;
+                const left = Math.abs(bars[segment.bar]), right = Math.abs(bars[segment.bar + 1]);
+                if (point.xInNotation >= left && point.xInNotation <= right) exactHits.add(segment.printed);
+                else if (point.xInNotation >= left - 10 && point.xInNotation <= right + 10) nearHits.add(segment.printed);
+            }
+            const hits = exactHits.size ? exactHits : nearHits;
+            if (!hits.size) return false;
+            let matchIndex = -1;
+            for (let i = info.jumps.length - 1; i >= 0; i--) {
+                if (hits.has(info.jumps[i].jmp) || hits.has(info.jumps[i].dst)) { matchIndex = i; break; }
+            }
+            if (matchIndex < 0) return false;
+            const updated = info.jumps.map((jump, i) => i === matchIndex
+                ? (jump.join ? { jmp: jump.jmp, dst: jump.dst } : { jmp: jump.jmp, dst: jump.dst, join: true })
+                : { ...jump });
+            api.save(metrics(), updated);
+            changed();
+            return true;
+        } catch (error) {
+            if (status) status.textContent = error.message;
+            return true;
+        }
+    }
     function validateSubmission() {
         if (pending?.document === documentKey()) throw Error('Add the destination mark or remove the pending Jump before submitting the part.');
         if (api.metadata(metrics())) api.inspect(metrics());
     }
-    window.SynpdfPartJumpEditor = { handleLongClick, refresh, validateSubmission };
+    window.SynpdfPartJumpEditor = { handleLongClick, handleAltClick, refresh, validateSubmission };
     document.addEventListener('DOMContentLoaded', function () {
         notation = document.getElementById('notation');
         if (!notation) return;

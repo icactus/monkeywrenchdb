@@ -1305,7 +1305,8 @@ Wijzer$$module$synpdf.prototype.x2time = function (clickX, clickY, isLongPress, 
                     h: linkedBox.h,
                     y: (typeof linkedBox.relativeY !== 'undefined')
                         ? (linkedPageTop + linkedBox.relativeY)
-                        : linkedBox.y
+                        : linkedBox.y,
+                    printedMeasure: linkedBox.printedMeasure
                 };
 
                 if (isClickInBox(adjustedBox, clickX, clickY, linkedPageOffset)) {
@@ -1341,10 +1342,15 @@ Wijzer$$module$synpdf.prototype.x2time = function (clickX, clickY, isLongPress, 
             // Find the matching time entry - if shiftKey, find LAST occurrence (for repeats)
             var timeIndex = -1;
             var matchCount = 0;
+            var clickedPrinted = clickedBox?.printedMeasure;
             for (var searchIdx = 0; searchIdx < deTijden$$module$synpdf.length; ++searchIdx) {
-                if (measureIndex == deTijden$$module$synpdf[searchIdx].mix ||
-                    (typeof SynpdfPartJumps !== 'undefined' && SynpdfPartJumps.samePrintedMeasure(
-                        deMaten$$module$synpdf, measureIndex, deTijden$$module$synpdf[searchIdx].mix))) {
+                var candidateMix = deTijden$$module$synpdf[searchIdx].mix;
+                if (measureIndex == candidateMix ||
+                    (typeof SynpdfPartJumps !== 'undefined' && (
+                        (clickedPrinted !== undefined && SynpdfPartJumps.containsPrintedMeasure)
+                            ? SynpdfPartJumps.containsPrintedMeasure(deMaten$$module$synpdf[candidateMix], clickedPrinted)
+                            : SynpdfPartJumps.samePrintedMeasure(deMaten$$module$synpdf, measureIndex, candidateMix)
+                    ))) {
                     matchCount++;
                     if (shiftKey) {
                         timeIndex = searchIdx; // Keep updating to get the last one
@@ -1837,6 +1843,7 @@ function knip$$module$synpdf(canvas, pageMetricArray, cumulativeHeight, pageNum)
                 x: (measureLeftBarline * geometryScale),
                 y: (boxTop * geometryScale),
                 scrollY: (staffTopLine * geometryScale),
+                relativeY: ((boxTop - cumulativeHeight) * geometryScale),
                 w: ((measureRightBarline - measureLeftBarline) * geometryScale),
                 h: ((boxBottom - boxTop) * geometryScale),
                 ytl: (topLeft * geometryScale),

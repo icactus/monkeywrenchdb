@@ -131,6 +131,87 @@ test('legacy version 1 unordered backward jumps remain compatible through inspec
     assert.equal(jumps.inspect(shifted).order.length, 19);
 });
 
+test('joined jumps merge partial measures across repeats into linkedBoxes, rebase cleanly, and seek accurately', () => {
+    // Minuet pickup (0), body (1..2), end (3), Trio (4..6), Trio end (7), Finale pickup (8), body (9..11).
+    // Pass 1: m.3 (beats 1-2) joins Trio pickup m.4 (beat 3).
+    // Trio end m.7 (beats 1-2) joins Minuet pickup m.0 (beat 3).
+    // Pass 2: m.3 (beats 1-2) joins Finale pickup m.8 (beat 3).
+    const metrics = fixture();
+    jumps.save(metrics, [
+        { jmp: 3, dst: 4, join: true },
+        { jmp: 7, dst: 0, join: true },
+        { jmp: 3, dst: 8, join: true }
+    ]);
+    const info = jumps.inspect(metrics);
+    assert.equal(info.joined, 3);
+    assert.deepEqual(info.slots, [[0],[1],[2],[3,4],[5],[6],[7,0],[1],[2],[3,8],[9],[10],[11]]);
+    assert.deepEqual(info.order, [0,1,2,3,5,6,7,1,2,3,9,10,11]);
+    assert.equal(countDetixValues(metrics), 14); // 13 expanded measures + stop marker
+
+    // Reject joining a measure with itself.
+    assert.throws(() => jumps.save(metrics, [{ jmp: 3, dst: 3, join: true }]), /Cannot join a measure with itself/);
+    assert.equal(metrics[1].partJumps.jumps.length, 3);
+
+    // Rebasing preserves join: true across barline edits.
+    const edited = structuredClone(metrics);
+    edited[1].bxs[0].splice(2, 0, 150);
+    jumps.rebase(metrics, edited);
+    assert.deepEqual(edited[1].partJumps.jumps, [
+        { jmp: 4, dst: 5, join: true },
+        { jmp: 8, dst: 0, join: true },
+        { jmp: 4, dst: 9, join: true }
+    ]);
+
+    // PHP save normalization preserves join: true.
+    const php = read('update_monkeywrench_metric_arr.php');
+    const conversion = php.slice(php.indexOf('function normalizeMetricDataForStorage('), php.indexOf('\ntry {'));
+    const saved = JSON.parse(execFileSync('php', ['-r', conversion + '\necho normalizeMetricDataForStorage(stream_get_contents(STDIN));'],
+        { input: JSON.stringify(metrics), encoding: 'utf8' }));
+    assert.deepEqual(saved[1].partJumps, metrics[1].partJumps);
+
+    // Real player expansion + click / Shift-click seeking across joined halves.
+    const boxes = Array.from({ length: 12 }, (_, i) => ({ x: i * 100, y: 100, relativeY: 100, w: 100, h: 40, page: 1 }));
+    const expanded = jumps.expandBoxes(metrics, boxes);
+    assert.equal(expanded.length, 13);
+    assert.equal(expanded[6].printedMeasure, 7);
+    assert.deepEqual(expanded[6].printedMeasures, [7, 0]);
+    assert.equal(expanded[6].split, true);
+    assert.equal(expanded[6].linkedBoxes.length, 1);
+    assert.equal(expanded[6].linkedBoxes[0].printedMeasure, 0);
+    assert.equal(expanded[9].linkedBoxes[0].printedMeasure, 8);
+
+    // Verify x2time in stripped-synpdf.js: clicking m.0 seeks pass 1 (mix 0), Shift-click seeks pass 2 (mix 6);
+    // clicking m.8 (linkedBox of mix 9) seeks mix 9 (never mix 3!).
+    const source = read('stripped-synpdf.js');
+    const start = source.indexOf('Wijzer$$module$synpdf.prototype.x2time = function');
+    const end = source.indexOf('\n};', start) + 3;
+    const times = Array.from({ length: 14 }, (_, mix) => ({ t: mix * 3, mix }));
+    const seeks = [];
+    const c = vm.createContext({
+        SynpdfPartJumps: jumps,
+        Wijzer$$module$synpdf: function () {},
+        deMaten$$module$synpdf: expanded,
+        deTijden$$module$synpdf: times,
+        opt$$module$synpdf: { synbox: false },
+        pageLeftInNotation: () => 0,
+        pageTopInNotation: () => 0,
+        offset$$module$synpdf: 0,
+        TOFF$$module$synpdf: 0.01,
+        elmed$$module$synpdf: { getPlayerState: () => 1 },
+        previewClickedMeasure: () => {},
+        playPause2$$module$synpdf: (_playing, time) => seeks.push(time),
+        window: {}
+    });
+    vm.runInContext(source.slice(start, end), c);
+    const cursor = new c.Wijzer$$module$synpdf();
+    cursor.x2time(50, 120, false, false);  // click m.0 -> pass 1 (mix 0, t=0)
+    cursor.x2time(50, 120, false, true);   // Shift-click m.0 -> pass 2 (mix 6, t=18)
+    cursor.x2time(850, 120, false, false); // click m.8 (linked half of [3,8]) -> mix 9 (t=27)
+    cursor.x2time(350, 120, false, false); // click m.3 -> pass 1 (mix 3, t=9)
+    cursor.x2time(350, 120, false, true);  // Shift-click m.3 -> pass 2 (mix 9, t=27)
+    assert.deepEqual(seeks, [0.01, 18.01, 27.01, 9.01, 27.01]);
+});
+
 test('wrapped measures count once, including a jump spanning pages', () => {
     const metrics = [1000, page([[50,400,-950]]), page([[-50,400,600,950]])];
     jumps.save(metrics, [{ jmp: 3, dst: 1 }]);

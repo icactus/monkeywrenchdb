@@ -39,11 +39,12 @@
         if (saved && (saved.shape !== data.shape || !Array.isArray(saved.jumps))) {
             throw Error('Barlines changed. Remove and mark the Jump / Repeat pairs again.');
         }
-        const order = [];
+        const order = [], slots = [];
+        let joined = 0;
         if (version === 1) {
             const bySource = new Map();
             for (const jump of jumps) {
-                if (!Number.isInteger(jump.jmp) || !Number.isInteger(jump.dst) || jump.dst < 0 ||
+                if (jump.join || !Number.isInteger(jump.jmp) || !Number.isInteger(jump.dst) || jump.dst < 0 ||
                     jump.dst > jump.jmp || jump.jmp >= data.measures.length || bySource.has(jump.jmp)) {
                     throw Error('Each Jump needs the same or an earlier Repeat measure and a unique Jump measure.');
                 }
@@ -53,6 +54,7 @@
             for (let i = 0; i < data.measures.length;) {
                 if (order.length >= 100000) throw Error('Too many repeated measures.');
                 order.push(i);
+                slots.push([i]);
                 const jump = bySource.get(i);
                 if (jump && !used.has(i)) { used.add(i); i = jump.dst; }
                 else i++;
@@ -64,27 +66,45 @@
                     jump.dst < 0 || jump.dst >= data.measures.length) {
                     throw Error('Each Jump needs valid Jump and destination measures.');
                 }
+                if (jump.join && jump.jmp === jump.dst) {
+                    throw Error('Cannot join a measure with itself.');
+                }
             }
             let nextJump = 0;
             for (let i = 0; i < data.measures.length;) {
-                if (order.length >= 100000) throw Error('Too many repeated measures.');
-                order.push(i);
-                if (nextJump < jumps.length && i === jumps[nextJump].jmp) {
-                    i = jumps[nextJump].dst;
-                    nextJump++;
-                } else {
-                    i++;
+                if (slots.length >= 100000) throw Error('Too many repeated measures.');
+                const group = [i];
+                let jumped = false;
+                while (nextJump < jumps.length && i === jumps[nextJump].jmp) {
+                    const jump = jumps[nextJump++];
+                    if (jump.join) {
+                        if (group.length >= 16) throw Error('Too many joined measures in one bar.');
+                        joined++;
+                        i = jump.dst;
+                        group.push(i);
+                    } else {
+                        i = jump.dst;
+                        jumped = true;
+                        break;
+                    }
                 }
+                slots.push(group);
+                order.push(group[0]);
+                if (!jumped) i++;
             }
             if (nextJump < jumps.length) {
                 throw Error(`Jump_${nextJump + 1} is never reached. Mark jumps in playback order.`);
             }
         }
-        return { ...data, version, jumps, order, printed: data.measures.length, added: order.length - data.measures.length };
+        return { ...data, version, jumps, order, slots, joined, printed: data.measures.length, added: order.length - data.measures.length };
     }
     function save(metrics, jumps, { version = 2 } = {}) {
         const data = layout(metrics);
-        const candidate = { version, shape: data.shape, jumps: jumps.map(jump => ({ jmp: jump.jmp, dst: jump.dst })) };
+        const candidate = {
+            version,
+            shape: data.shape,
+            jumps: jumps.map(jump => (jump.join ? { jmp: jump.jmp, dst: jump.dst, join: true } : { jmp: jump.jmp, dst: jump.dst }))
+        };
         const previous = metadata(metrics);
         metrics[1].partJumps = candidate;
         try { inspect(metrics); }
@@ -101,8 +121,35 @@
         const data = forEditing(metrics);
         if (!data.jumps.length) return boxes;
         if (boxes.length !== data.printed) throw Error('Part geometry does not match its saved jumps.');
-        return data.order.map(printed => ({ ...JSON.parse(JSON.stringify(boxes[printed])),
-            page: boxes[printed].page || data.measures[printed].page, printedMeasure: printed }));
+        return data.slots.map(group => {
+            const primary = JSON.parse(JSON.stringify(boxes[group[0]]));
+            primary.page = primary.page || data.measures[group[0]].page;
+            primary.printedMeasure = group[0];
+            if (Array.isArray(primary.linkedBoxes)) {
+                for (const box of primary.linkedBoxes) {
+                    if (box.printedMeasure === undefined) box.printedMeasure = group[0];
+                }
+            }
+            if (group.length > 1) {
+                primary.printedMeasures = group.slice();
+                primary.split = true;
+                const linked = Array.isArray(primary.linkedBoxes) ? primary.linkedBoxes : [];
+                for (let g = 1; g < group.length; g++) {
+                    const part = JSON.parse(JSON.stringify(boxes[group[g]]));
+                    const nested = Array.isArray(part.linkedBoxes) ? part.linkedBoxes : [];
+                    delete part.linkedBoxes;
+                    part.page = part.page || data.measures[group[g]].page;
+                    part.printedMeasure = group[g];
+                    for (const box of nested) {
+                        box.page = box.page || part.page;
+                        if (box.printedMeasure === undefined) box.printedMeasure = group[g];
+                    }
+                    linked.push(part, ...nested);
+                }
+                primary.linkedBoxes = linked;
+            }
+            return primary;
+        });
     }
     function forEditing(metrics) {
         try { return inspect(metrics); }
@@ -158,7 +205,11 @@
             if (matched === null) throw Error('This edit removes or changes a Jump / Repeat boundary. The edit was cancelled to preserve your jumps.');
             return matched;
         }
-        save(after, previous.jumps.map(jump => ({ jmp: locate(jump.jmp, true), dst: locate(jump.dst, false) })), { version: previous.version });
+        save(after, previous.jumps.map(jump => ({
+            jmp: locate(jump.jmp, true),
+            dst: locate(jump.dst, false),
+            ...(jump.join ? { join: true } : {})
+        })), { version: previous.version });
         return after;
     }
     // Stage the whole scan, including page one's jump metadata. A failed
@@ -173,9 +224,15 @@
         for (const [page] of replacements) metrics[page] = candidate[page];
         metrics[1] = candidate[1];
     }
+    function containsPrintedMeasure(box, printed) {
+        if (!box || printed === undefined) return false;
+        if (Array.isArray(box.printedMeasures)) return box.printedMeasures.includes(printed);
+        return box.printedMeasure === printed;
+    }
     function samePrintedMeasure(boxes, first, second) {
         if (first === second) return true;
-        return boxes[first]?.printedMeasure !== undefined && boxes[first].printedMeasure === boxes[second]?.printedMeasure;
+        const printed = boxes[first]?.printedMeasure;
+        return printed !== undefined && containsPrintedMeasure(boxes[second], printed);
     }
 
     function wrappedMeasureLink(metrics, pageNumber, systemIndex, x) {
@@ -211,5 +268,5 @@
         return null;
     }
 
-    return { applyDetectedPages, layout, metadata, inspect, save, expandBoxes, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink, hasValidJumps, measureAnchor, locateAnchor };
+    return { applyDetectedPages, layout, metadata, inspect, save, expandBoxes, containsPrintedMeasure, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink, hasValidJumps, measureAnchor, locateAnchor };
 });

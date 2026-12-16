@@ -138,6 +138,24 @@ test('Da Capo al Fine (backward + forward jump) renders Repeat_1 and To_2 and sa
     assert.deepEqual(saved.jumps,[{jmp:6,dst:0},{jmp:2,dst:7}]);
 });
 
+test('Alt-click on a jump measure in Live Edit joins and unjoins partial measures across the jump',async()=>{
+    const h=setup();
+    // Long-click Jump_1: m.6 (page 2, [200,400]) -> m.0 (page 1, [0,200])
+    h.press(2,300,120); h.press(1,100,120);
+    assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:6,dst:0}]);
+    // Alt-click right on m.0 (where the cursor already is!) to join m.6 + m.0.
+    h.down(1,100,120,false,{altKey:true});
+    assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:6,dst:0,join:true}]);
+    assert.deepEqual(h.tokens().map(node=>node.textContent),['Jump_1 (join)','Repeat_1 (join)']);
+    assert.match(h.status(),/\(1 joined\) · 10 printed \+ 6 repeated = 16/);
+    await h.save();
+    assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.jumps,[{jmp:6,dst:0,join:true}]);
+    // Alt-click on m.6 unjoins it back to a normal repeat.
+    h.down(2,300,120,false,{altKey:true});
+    assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:6,dst:0}]);
+    assert.deepEqual(h.tokens().map(node=>node.textContent),['Jump_1','Repeat_1']);
+});
+
 test('short clicks edit barlines on release while drags, scrolls and part switches cancel gestures',()=>{
     const h=setup(),before=copy(h.metrics);
     h.down(1,400,120);assert.deepEqual(copy(h.metrics),before);
