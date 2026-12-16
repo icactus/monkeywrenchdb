@@ -18,7 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from improved_audio_sync import AudioSync
 
 
-def run_pipeline_custom(url1, url2, offset1, end1, offset2, end2, timestamps_list, max_duration=None, timestamps_list_rec2=None, rec1_timestamps_offset=0.0, rec2_timestamps_offset=0.0, stream_file=None, feature_mode="chroma_onset20", hop_length=2048):
+def run_pipeline_custom(url1, url2, offset1, end1, offset2, end2, timestamps_list, max_duration=None, timestamps_list_rec2=None, rec1_timestamps_offset=0.0, rec2_timestamps_offset=0.0, stream_file=None, feature_mode="chroma_onset20", hop_length=2048, dtw_backend="c"):
     """
     Run the DTW sync pipeline with custom parameters.
     
@@ -60,7 +60,7 @@ def run_pipeline_custom(url1, url2, offset1, end1, offset2, end2, timestamps_lis
         print(f"  Rec1: offset={offset1}s, end={end1 or 'full'}")
         print(f"  Rec2: offset={offset2}s, end={end2 or 'full'}")
         
-        syncer = AudioSync(hop_length=hop_length)  # Initialize BEFORE calculation
+        syncer = AudioSync(hop_length=hop_length, dtw_backend=dtw_backend)
         
         def parse_time(t):
             if t is None: return None

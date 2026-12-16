@@ -3733,7 +3733,7 @@ async function onPlayerStateChange(event) {
         setPauseState$$module$synpdf(false);
     } else {
         dummyPlayer$$module$synpdf.clearKlok();
-        setPauseState$$module$synpdf(true);
+        setPauseState$$module$synpdf(true, event.data === YT.PlayerState.BUFFERING);
     }
 
     if (event.data == YT.PlayerState.PAUSED) {
@@ -3943,8 +3943,9 @@ function playPause2$$module$synpdf(play, time) {
     playPause$$module$synpdf(play, 0)
 }
 
-function setPauseState$$module$synpdf(isPaused) {
-    setShaderPlaying(!isPaused);
+function setPauseState$$module$synpdf(isPaused, buffering = false) {
+    // A seek may buffer between play events. Preserve the click preview timer.
+    if (!buffering) setShaderPlaying(!isPaused);
     msc_wz$$module$synpdf && (msc_wz$$module$synpdf.paused = isPaused, $("#knop").val(isPaused ? "Play" : "Pause"), $("#sync_out").css("background", isPaused ? "" : "#ff0"))
 }
 

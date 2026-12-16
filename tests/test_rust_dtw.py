@@ -9,7 +9,7 @@ from unittest.mock import patch
 import numpy as np
 from dtaidistance import dtw_cc, dtw_ndim
 
-from scripts.benchmark_dtw_versions import path_objective, validate_path
+from scripts.dtw_diagnostics import dtw_band_row_bounds
 from scripts.rust_dtw import _load, _Stats, library_path, warping_path, warping_path_convex_f32
 from scripts.improved_audio_sync import AudioSync
 
@@ -22,9 +22,15 @@ class RustDtwTests(unittest.TestCase):
         distance, matrix = dtw_ndim.warping_paths_fast(a64, b64, window=window, penalty=0, compact=True)
         expected = np.asarray(dtw_cc.best_path_compact(matrix, len(a), len(b), window=window, penalty=0))
         path, stats = warping_path(a, b, window=window)
-        validate_path(path, len(a), len(b), window)
+        np.testing.assert_array_equal(path[[0, -1]], [[0, 0], [len(a) - 1, len(b) - 1]])
+        steps = np.diff(path, axis=0)
+        self.assertTrue(np.all((steps >= 0) & (steps <= 1)) and np.all(steps.sum(axis=1) > 0))
+        for i, j in path:
+            band = dtw_band_row_bounds(i, len(a), len(b), window)
+            self.assertTrue(band["lower"] <= j <= band["upper"])
         np.testing.assert_array_equal(path, expected)
-        self.assertAlmostEqual(path_objective(path, a64, b64), distance ** 2, places=8)
+        cost = np.sum((a64[path[:, 0]] - b64[path[:, 1]]) ** 2)
+        self.assertAlmostEqual(cost, distance ** 2, places=8)
         self.assertAlmostEqual(stats["objective_squared"], distance ** 2, places=8)
         self.assertEqual(stats["trace_bytes"], (stats["cells"] + 3) // 4)
         tail = max(0, min(len(a), len(b)) - (window or max(len(a), len(b))))
@@ -141,6 +147,17 @@ class RustDtwTests(unittest.TestCase):
         self.assertEqual(lib.mw_dtw_path(None, 1, pointer, 1, 1, 0, 1024, out, 2, ctypes.byref(stats)), 1)
         self.assertEqual(lib.mw_dtw_path(pointer, np.iinfo(np.uintp).max, pointer, 1, 3, 0,
                                          1024, out, 2, ctypes.byref(stats)), 5)
+
+    def test_zero_cost_ties_between_distinct_anchors_progress_smoothly(self):
+        for n, m in [(60, 90), (90, 60)]:
+            a, b = np.ones((n, 4)), np.ones((m, 4))
+            a[0] = b[0] = 2
+            a[-1] = b[-1] = -2
+            path, stats = warping_path_convex_f32(a, b, window=30)
+            self.assertEqual(stats["objective_squared"], 0)
+            self.assertTrue(np.all(np.diff(path, axis=0) > 0))
+            pred = np.interp(np.arange(n), path[:, 0], path[:, 1])
+            np.testing.assert_allclose(pred, np.linspace(0, m - 1, n), atol=1)
 
     def test_convex_f32_matches_reference_dp_and_avoids_flat_stalls(self):
         rng = np.random.default_rng(2026)

@@ -157,7 +157,7 @@ def _merge_runs_sec(runs_sec, max_gap_sec=1.5):
     return [(s, e) for s, e in merged]
 
 
-def detect_outer_music_bounds(analysis):
+def detect_outer_music_bounds(analysis, *, final_movement_fraction=None):
     """Find (sym_start, sym_end) trimming leading intro/applause/silence and trailing applause/silence.
 
     Never relies on target timestamps. Merges nearby non-music clusters separated by <= 1.5s
@@ -192,6 +192,13 @@ def detect_outer_music_bounds(analysis):
     for cs, ce in reversed(clusters):
         if (dur - ce) > 60.0:
             break
+        # A long gap before a short finale looks like applause before credits.
+        # Compare the remaining audio (excluding any already-trimmed outro)
+        # with the expected finale length at this performance's tempo.
+        if final_movement_fraction and sym_end - ce > 2.5:
+            expected = (sym_end - sym_start) * final_movement_fraction
+            if 0.6 * expected <= sym_end - ce <= 1.6 * expected:
+                break
         if (dur - ce) <= 2.5 and (ce - cs) >= 2.0:
             sym_end = min(sym_end, cs)
         elif dur >= 60.0 and (dur - ce) <= 15.0 and (ce - cs) >= 6.0:
@@ -502,7 +509,9 @@ def slice_bundle_features(
             dlnco[1:] += 0.6 * dc[:-1]
         if len(chroma) > 2:
             dlnco[2:] += 0.3 * dc[:-2]
-        d_rms = np.sqrt(uniform_filter1d(np.sum(dlnco * dlnco, axis=1), size=win, mode="nearest"))
+        # The running sum can drift slightly below zero in silent windows.
+        power = uniform_filter1d(np.sum(dlnco * dlnco, axis=1), size=win, mode="nearest")
+        d_rms = np.sqrt(np.maximum(power, 0.0))
         d_flr = float(np.percentile(d_rms, 15)) + 1e-4
         dlnco = np.clip(dlnco / (d_rms[:, None] + d_flr), 0.0, 2.5) * 0.45
 
@@ -725,7 +734,18 @@ def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges, tgt_bundle=Non
     Returns list of dicts: {'name', 'mix_start', 'mix_end', 'crop_start', 'crop_end',
                             'sound_start', 'sound_end', 'is_final_block'}.
     """
-    sym_start, sym_end = detect_outer_music_bounds(analysis)
+    finale_fractions = []
+    if len(mvt_ranges) > 1:
+        finale_mix = mvt_ranges[-1][1]
+        for rec in ref_recs:
+            music = rec["rows"][:-1]  # Ignore the end sentinel.
+            start = next((float(r["t"]) for r in music if int(r["mix"]) == finale_mix), None)
+            if start is not None:
+                end = float(music[-1]["t"]) + 3.0
+                if float(music[0]["t"]) < start < end:
+                    finale_fractions.append((end - start) / (end - float(music[0]["t"])))
+    finale_fraction = float(np.median(finale_fractions)) if finale_fractions else None
+    sym_start, sym_end = detect_outer_music_bounds(analysis, final_movement_fraction=finale_fraction)
     sym_dur = sym_end - sym_start
     dur = analysis["duration"]
 
@@ -779,9 +799,10 @@ def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges, tgt_bundle=Non
     sr = analysis["sr"]
     rel_db = analysis["rel_db"]
     valleys = []
+    end_margin = min(30.0, 0.5 * sym_dur * finale_fraction) if finale_fraction else 30.0
     for s_f, e_f in _contiguous_runs(analysis["nonmusic"]):
         t0, t1 = s_f * hop / sr, e_f * hop / sr
-        if t0 > sym_start + 30.0 and t1 < sym_end - 30.0 and (t1 - t0) >= 0.25:
+        if t0 > sym_start + 30.0 and t1 < sym_end - end_margin and (t1 - t0) >= 0.25:
             min_db = float(np.min(rel_db[s_f:e_f]))
             valleys.append((t0, t1, t1 - t0, min_db))
     # Also include merged applause clusters (separated by <= 1.0s) as candidate breaks
@@ -1327,7 +1348,7 @@ def build_review_regions(
     merge_gap_bars=6,
     drop_single_bar_ref_disagree=True,
 ):
-    """Group bars needing review into concise regions using two complementary signals:
+    """Group bars needing review into concise regions using complementary signals:
       1. Cross-reference downbeat uncertainty around fused timestamp (`fused_mad >= ±250ms`),
          which catches when references disagree (while ignoring 1-of-4 outliers).
          Isolated single-bar `ref_disagree` hits (with no neighboring flagged bar within
@@ -1339,6 +1360,8 @@ def build_review_regions(
          movement block), which catches shared DTW slips where all references err together
          without false-alarming on real fermatas or meter changes (since `ref_dt` scales too).
          Always kept even on a single bar.
+      3. MFCC disagreement of at least 0.8s, or 0.6s alongside elevated MAD.
+         This independent check is also kept for isolated bars.
     """
     n = len(records)
     # Precompute reference-normalized bar duration anomalies within each movement block
@@ -1387,14 +1410,22 @@ def build_review_regions(
         mad = float(rec.get("fused_mad", 0.0))
         xf_d = float(rec.get("cross_feature_disagree", 0.0))
         dur_hit = dur_anomalies.get(detix)
+        combined_hit = mad >= 0.25 and xf_d >= 0.60
         is_low = (
             (mad >= mad_low)
-            or (mad >= 0.25 and xf_d >= 0.60)
+            or combined_hit
             or (xf_d >= 1.20)
             or (dur_hit is not None and (dur_hit[2] >= 1.65 or dur_hit[2] <= 0.58))
         )
         is_med = (not is_low) and ((mad >= mad_med) or (xf_d >= 0.80) or (dur_hit is not None))
         if is_low or is_med:
+            reasons = set()
+            if mad >= mad_med or mad >= mad_low or combined_hit:
+                reasons.add("ref_disagree")
+            if xf_d >= 0.80 or combined_hit:
+                reasons.add("cross_feature_disagree")
+            if dur_hit is not None:
+                reasons.add("bar_duration")
             raw_hits.append({
                 "t": rel_t,
                 "mix": int(rec["mix"]),
@@ -1406,12 +1437,7 @@ def build_review_regions(
                 "cross_feature_disagree": xf_d,
                 "reverse_disagree": float(rec.get("reverse_disagree", 0.0)),
                 "bar_ratio": dur_hit[2] if dur_hit is not None else 1.0,
-                "has_bar_duration": dur_hit is not None,
-                "reason": (
-                    "bar_duration+ref_disagree"
-                    if (dur_hit is not None and mad >= mad_med)
-                    else ("bar_duration" if dur_hit is not None else "ref_disagree")
-                ),
+                "reasons": reasons,
             })
 
     if not raw_hits:
@@ -1426,8 +1452,7 @@ def build_review_regions(
 
     regions = []
     for grp in groups:
-        has_dur = any(x["has_bar_duration"] for x in grp)
-        if drop_single_bar_ref_disagree and len(grp) == 1 and not has_dur:
+        if drop_single_bar_ref_disagree and len(grp) == 1 and grp[0]["reasons"] == {"ref_disagree"}:
             continue
         first = grp[0]
         last = grp[-1]
@@ -1436,7 +1461,7 @@ def build_review_regions(
         peak_xf = max(x["cross_feature_disagree"] for x in grp)
         peak_rev = max(x["reverse_disagree"] for x in grp)
         worst_ratio = max((x["bar_ratio"] for x in grp), key=lambda r: abs(np.log(max(r, 1e-3))))
-        reasons = sorted({part for x in grp for part in x["reason"].split("+")})
+        reasons = sorted({reason for x in grp for reason in x["reasons"]})
         conf = "LOW" if any(x["confidence"] == "LOW" for x in grp) else "MEDIUM"
         regions.append({
             "t": first["t"],

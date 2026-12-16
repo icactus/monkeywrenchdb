@@ -352,6 +352,54 @@ fn layout_proportional(n: usize, m: usize, window: usize) -> Result<(Vec<Band>, 
     Ok((bands, cells))
 }
 
+// Every step inside a rectangle of identical features costs zero, even escapes.
+// Break these ties after traceback so the local endpoints are known. Compact in
+// place and retain the original route if a new step would leave the band.
+fn spread_flat_ties(path: &mut [usize], a: &[f32], b: &[f32], dims: usize, bands: &[Band]) -> usize {
+    let mut read = 0;
+    let mut written = 0;
+    while read < path.len() {
+        let (i0, j0) = (path[read], path[read + 1]);
+        let value = &a[i0 * dims..(i0 + 1) * dims];
+        let mut end = read;
+        if value == &b[j0 * dims..(j0 + 1) * dims] {
+            while end + 2 < path.len() {
+                // Include frames skipped by compound steps, not just path vertices.
+                let same_a = (path[end] + 1..=path[end + 2]).all(|i| &a[i * dims..(i + 1) * dims] == value);
+                let same_b = (path[end + 1] + 1..=path[end + 3]).all(|j| &b[j * dims..(j + 1) * dims] == value);
+                if !same_a || !same_b { break; }
+                end += 2;
+            }
+        }
+        let (di, dj) = (path[end] - i0, path[end + 1] - j0);
+        // Use diagonal and 2:1 or 1:2 steps, adding escapes only beyond 2x.
+        let steps = di.min(dj).max(di.abs_diff(dj));
+        let point = |k: usize| {
+            let scale = |d: usize| ((k as u128 * d as u128 + (steps / 2) as u128) / steps as u128) as usize;
+            (i0 + scale(di), j0 + scale(dj))
+        };
+        let inside = |i: usize, j: usize| bands[i].start <= j && j < bands[i].end;
+        if steps > 0 && steps <= (end - read) / 2 && (1..=steps).all(|k| {
+            let (i, j) = point(k);
+            let (prev_i, prev_j) = point(k - 1);
+            inside(i, j) && (i - prev_i < 2 || inside(i - 1, j))
+                && (j - prev_j < 2 || inside(i, j - 1))
+        }) {
+            for k in 0..=steps {
+                let (i, j) = point(k);
+                path[written] = i;
+                path[written + 1] = j;
+                written += 2;
+            }
+        } else {
+            path.copy_within(read..end + 2, written);
+            written += end + 2 - read;
+        }
+        read = end + 2;
+    }
+    written / 2
+}
+
 /// Strictly-convex Müller/slope-constrained banded DTW in f32 (AVX2+FMA) with f64 DP costs.
 /// Step set:
 ///   0: (1, 1)  weight 2.0
@@ -510,6 +558,7 @@ where
         output.swap(2 * k, 2 * (length - 1 - k));
         output.swap(2 * k + 1, 2 * (length - 1 - k) + 1);
     }
+    let length = spread_flat_ties(&mut output[..2 * length], a, b, dims, &bands);
     Ok(Stats { path_len: length, cells, trace_bytes, workspace_bytes, objective_squared })
 }
 
@@ -683,6 +732,20 @@ mod tests {
             let di = output[2 * k] - output[2 * (k - 1)];
             let dj = output[2 * k + 1] - output[2 * (k - 1) + 1];
             assert!(di >= 1 && dj >= 1, "unexpected stall step ({}, {}) in flat region", di, dj);
+        }
+    }
+    #[test]
+    fn zero_cost_ties_follow_the_local_tempo_in_both_directions() {
+        for (n, m) in [(21, 26), (26, 21), (11, 41), (41, 11)] {
+            let mut output = vec![0usize; 2 * (n + m)];
+            let stats = align_convex_f32(&vec![0.0; n], n, &vec![0.0; m], m, 1, 4, 0, &mut output).unwrap();
+            assert_eq!(stats.objective_squared, 0.0);
+            let path = &output[..2 * stats.path_len];
+            assert_eq!(&path[..2], &[0, 0]);
+            assert_eq!(&path[path.len() - 2..], &[n - 1, m - 1]);
+            for p in path.chunks_exact(2) {
+                assert!((p[0] * (m - 1)).abs_diff(p[1] * (n - 1)) <= n.max(m) / 2);
+            }
         }
     }
     #[test]

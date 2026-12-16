@@ -166,6 +166,33 @@ test('clicks while playing briefly reveal the shader even when playback never pa
     assert.equal(classes.contains('score-playing'), false);
 });
 
+test('YouTube buffering during a seek preserves the original 500ms preview', async () => {
+    const h = setup();
+    const c = h.context;
+    const states = { PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 };
+    Object.assign(c, {
+        YT: { PlayerState: states }, bypassTickFlag: 0,
+        dummyPlayer$$module$synpdf: { setKlok() {}, clearKlok() {} },
+        updatePlayPauseButton() {}
+    });
+    vm.runInContext(section('async function onPlayerStateChange(event)', '// Global variable to track the latest seek request'), c);
+    h.shaderCheckbox.checked = true;
+    h.shaderCheckbox.change();
+    await c.onPlayerStateChange({ data: states.PLAYING });
+    h.cursor.x2time(150, 520, false, false);
+    const [preview] = [...h.timers].filter(fn => fn !== c.updatePlayPauseButton);
+    for (const data of [states.BUFFERING, states.PLAYING]) {
+        await c.onPlayerStateChange({ data });
+        assert.ok(h.timers.has(preview));
+        assert.ok(h.scroller.classList.contains('show-clicked-measure'));
+    }
+    preview();
+    assert.equal(h.scroller.classList.contains('show-clicked-measure'), false);
+    assert.ok(h.scroller.classList.contains('score-playing'));
+    await c.onPlayerStateChange({ data: states.PAUSED });
+    assert.equal(h.scroller.classList.contains('score-playing'), false);
+});
+
 function bottomGap({ scroller, context }) {
     const measure = context.deMaten$$module$synpdf[context.demix$$module$synpdf];
     return scroller.scrollTop + scroller.clientHeight - (measure.y + measure.h);

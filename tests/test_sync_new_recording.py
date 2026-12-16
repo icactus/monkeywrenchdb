@@ -299,6 +299,20 @@ def test_build_review_regions_uses_fused_mad_and_groups_nearby_bars():
     assert len(all_regions) == 3 and all_regions[1]["detix"] == 30
 
 
+def test_isolated_mfcc_warnings_survive_reference_only_filter():
+    records = [{"mix": i, "abs_t": float(i), "ref_dt": 1.0} for i in range(40)]
+    records[5]["cross_feature_disagree"] = 1.5
+    records[15]["cross_feature_disagree"] = 0.8
+    records[25].update(fused_mad=0.3, cross_feature_disagree=0.6)
+    records[35].update(fused_mad=0.5, cross_feature_disagree=0.1)
+    regions = build_review_regions(records, 0.0)
+    assert [(r["detix"], r["confidence"], r["reason"]) for r in regions] == [
+        (5, "LOW", "cross_feature_disagree"),
+        (15, "MEDIUM", "cross_feature_disagree"),
+        (25, "LOW", "cross_feature_disagree+ref_disagree"),
+    ]
+
+
 def test_build_review_regions_catches_shared_bar_duration_spike_but_ignores_real_fermata():
     # Steady 1.0s/bar references, target 1.05s/bar everywhere EXCEPT:
     # - detix 10: real fermata (both ref_dt=2.5s and target=2.6s) -> must NOT flag!
@@ -386,6 +400,30 @@ def test_slice_bundle_features_dlnco_mfcc_and_hop2048():
         np.testing.assert_allclose(norms, np.ones_like(norms), atol=1e-6)
 
 
+def test_silent_windows_do_not_propagate_nan_to_dlnco_features():
+    rng = np.random.default_rng(0)
+    chroma = rng.random((600, 12), dtype=np.float32)
+    chroma[250:400] = 0.0
+    bundle = dict(sr=22050, hop=1024, chroma=chroma, mfcc=rng.random((600, 38)),
+                  onset_raw=rng.random(600))
+    for hop in (1024, 2048):
+        with np.errstate(invalid="raise"):
+            base, _, _ = slice_bundle_features(bundle, 0, 27, target_hop=hop, feature_mode="dlnco_mfcc")
+        assert np.isfinite(base).all()
+
+
+def test_long_intermission_before_short_finale_is_not_a_promo():
+    for end in (575, 595):
+        nm = np.zeros(600, dtype=bool)
+        nm[530:555] = True
+        nm[end:] = True
+        analysis = dict(hop=1, sr=1, duration=600, nonmusic=nm, rel_db=np.where(nm, -60.0, -10.0))
+        rows = [{"mix": i, "t": t} for i, t in enumerate([0, 528, 555, end - 3, 9999])]
+        ranges = [("M1", 0, 1), ("M2", 2, 4)]
+        blocks = detect_target_movement_blocks(analysis, [{"rows": rows}], ranges)
+        assert [(b["sound_start"], b["sound_end"]) for b in blocks] == [(0, 530), (555, end)]
+
+
 def test_outer_bounds_trims_trailing_promo_and_ignores_tiny_end_silence():
     """Long >=20s applause followed by <=60s outro promo + tiny 0.5s end silence must still trim."""
     sr, hop, dur = 22050, 2048, 600.0
@@ -398,6 +436,11 @@ def test_outer_bounds_trims_trailing_promo_and_ignores_tiny_end_silence():
     s, e = detect_outer_music_bounds({"nonmusic": nm, "hop": hop, "sr": sr, "duration": dur})
     assert s == 0.0
     assert 529.0 <= e <= 531.0, f"Expected trim before 35s applause+promo at ~530s, got {e:.2f}s"
+    # A long reference finale is incompatible with a 35s tail.
+    _, e = detect_outer_music_bounds(
+        {"nonmusic": nm, "hop": hop, "sr": sr, "duration": dur}, final_movement_fraction=0.4
+    )
+    assert 529.0 <= e <= 531.0
 
 
 def test_convex_path_mapping_and_clearance():
