@@ -534,4 +534,11 @@ test('Alt-click on a jump measure in Edit Mode toggles joining the two partial m
     h.c.handleSplitMark({ clientX: 570, clientY: 136 });
     assert.deepEqual(h.jumps(), [{ jmp: 4, dst: 0 }]);
     assert.deepEqual(h.tokens().map(t => t.text), ['Jump_1', 'Repeat_1']);
+
+    // Clearing #notation (as Wijzer / page redraws do via $("#notation").empty()) must redraw tokens immediately.
+    h.notation.children.forEach(node => { node._parent = null; });
+    h.notation.children.length = 0;
+    assert.equal(h.tokens().length, 0);
+    h.c.SynpdfPartJumpEditor.refresh();
+    assert.deepEqual(h.tokens().map(t => t.text), ['Jump_1', 'Repeat_1']);
 });

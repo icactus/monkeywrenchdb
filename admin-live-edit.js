@@ -33,6 +33,17 @@
     indicator.style.cssText = "position: fixed; top: 10px; right: 20px; z-index: 10000; padding: 5px 10px; background: rgba(0,0,0,0.7); color: #0f0; font-family: monospace; border-radius: 4px; display: none; pointer-events: none;";
     document.body.appendChild(indicator);
 
+    const jumpNotice = document.createElement("div");
+    jumpNotice.id = "live-edit-jump-notice";
+    jumpNotice.style.cssText = "position: fixed; top: 44px; right: 20px; z-index: 10000; max-width: 340px; padding: 6px 10px; background: rgba(185,28,28,0.92); color: #fff; font: 12px/1.35 sans-serif; border-radius: 4px; display: none; pointer-events: none;";
+    document.body.appendChild(jumpNotice);
+
+    function showJumpError(message) {
+        if (message) jumpStatus.textContent = message;
+        jumpNotice.textContent = message || '';
+        jumpNotice.style.display = message && liveEditActive ? 'block' : 'none';
+    }
+
     const controlsHelp = document.createElement("section");
     controlsHelp.id = "live-edit-controls-help";
     controlsHelp.style.cssText = "margin-top: 16px; padding-top: 12px; border-top: 1px solid currentColor; font-size: 13px; line-height: 1.5; cursor: default;";
@@ -44,9 +55,9 @@
         '<li><b>W</b>: click two corners to draw a system.</li>' +
         '<li><b>Shift + W</b>: draw exact system boundaries.</li>' +
         '<li><b>Shift-click</b>: split a measure in barline mode.</li>' +
-        '<li><b>Alt-click in Q mode</b>: click the last barline on a line to link the measure to the next line. Repeat to unlink it.</li>' +
-        '<li><b>Long click</b>: mark Jump, then long click the earlier Repeat measure (Q mode).</li>' +
-        '<li><b>G</b>: remove a pair of repeat marks, or the pending Jump.</li></ul>' +
+        '<li><b>Alt-click in Q mode</b>: click a jump measure to join/unjoin halves across the jump, or click the last barline on a line to link across lines.</li>' +
+        '<li><b>Long click</b>: mark Jump, then long click the destination measure in playback order (Q mode).</li>' +
+        '<li><b>G</b>: remove the last jump pair, or the pending Jump.</li></ul>' +
         '<p style="margin: 0;">Press the current mode key again to stop editing. Use Save Changes to save your edits.</p>';
     const jumpStatus = document.createElement('div');
     jumpStatus.id = 'live-edit-jump-status';
@@ -138,6 +149,7 @@
             // The main player uses mousedown/touchstart on canvas. We will intercept.
         } else {
             indicator.style.display = "none";
+            jumpNotice.style.display = "none";
             saveBtn.style.display = "none";
             document.body.style.cursor = "default";
             document.getElementById("notation").style.cursor = "default";
@@ -261,7 +273,7 @@
             const hit = info.segments.find(segment => {
                 if (segment.page !== ctx.pageIdx) return false;
                 const bars = page.bxs[segment.system], bounds = getSystemHitBounds(page.cxs[segment.system], ctx.x);
-                return bounds && ctx.y >= bounds.top && ctx.y <= bounds.bottom &&
+                return bounds && ctx.y >= bounds.top - 10 && ctx.y <= bounds.bottom + 10 &&
                     ctx.x >= Math.abs(bars[segment.bar]) && ctx.x <= Math.abs(bars[segment.bar + 1]);
             });
             if (!hit) return;
@@ -272,13 +284,15 @@
                 pendingJump = null;
                 refreshPlayer();
             }
+            showJumpError('');
             drawRepeatMarks();
-        } catch (error) { jumpStatus.textContent = error.message; }
+        } catch (error) { showJumpError(error.message); }
     }
 
     function removeRepeatMarks() {
         barlinePress = null;
         savedMetricArr = null;
+        showJumpError('');
         if (pendingJump) pendingJump = null;
         else {
             const metrics = window.deMetriek$$module$synpdf, saved = metrics?.[1]?.partJumps;
@@ -327,14 +341,22 @@
                 const x = Math.abs(bars[segment.bar]) + fraction * (Math.abs(bars[segment.bar + 1]) - Math.abs(bars[segment.bar]));
                 const bounds = getSystemHitBounds(page.cxs[segment.system], x);
                 const scale = canvas.getBoundingClientRect().width / metrics[0];
+                if (!(scale > 0)) continue;
                 placements.push({ text: label + (index + 1) + joinSuffix, color,
                     left: (canvas.offsetLeft || 0) + x * scale,
                     top: (canvas.offsetTop || 0) + bounds.top * scale - 25 - level * 15 });
             }
             if (sameKey && document.getElementById('canvas' + jmpSegment.page)) stackCounts.set(sameKey, sameBase + 2);
         });
+        const container = document.getElementById('notation-scroll') || notation;
+        const tokensIntact = !liveEditActive || (
+            repeatTokens.length === placements.length &&
+            repeatTokens.every(token => typeof token.isConnected === 'boolean'
+                ? token.isConnected
+                : (container?.children ? container.children.includes(token) : true))
+        );
         const signature = JSON.stringify([liveEditActive, partIdentity(), placements, metrics?.[1]?.partJumps, pendingJump?.jmp]);
-        if (signature === markSignature) return;
+        if (signature === markSignature && tokensIntact) return;
         markSignature = signature;
         repeatTokens.forEach(token => token.remove?.()); repeatTokens = [];
         if (!liveEditActive) return;
@@ -345,7 +367,6 @@
                 : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'}${joinedText} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
                     : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes jump marks.';
         }
-        const container = document.getElementById('notation-scroll') || notation;
         placements.forEach(placement => {
             const token = document.createElement('div');
             token.className = 'live-edit-repeat-token'; token.textContent = placement.text;
@@ -363,6 +384,8 @@
             requestAnimationFrame(() => { scheduled = false; drawRepeatMarks(); });
         });
         observer.observe(notation, { childList:true, subtree:true, attributes:true, attributeFilter:['style'] });
+        const scroller = document.getElementById('notation-scroll');
+        if (scroller && scroller !== notation) observer.observe(scroller, { childList:true });
         window.addEventListener('resize', drawRepeatMarks);
     }
 
@@ -575,7 +598,7 @@
             for (const segment of info.segments) {
                 if (segment.page !== ctx.pageIdx) continue;
                 const bars = page.bxs[segment.system], bounds = getSystemHitBounds(page.cxs[segment.system], ctx.x);
-                if (!bounds || ctx.y < bounds.top || ctx.y > bounds.bottom) continue;
+                if (!bounds || ctx.y < bounds.top - 10 || ctx.y > bounds.bottom + 10) continue;
                 const left = Math.abs(bars[segment.bar]), right = Math.abs(bars[segment.bar + 1]);
                 if (ctx.x >= left && ctx.x <= right) exactHits.add(segment.printed);
                 else if (ctx.x >= left - 10 && ctx.x <= right + 10) nearHits.add(segment.printed);
@@ -592,11 +615,12 @@
                 ? (jump.join ? { jmp: jump.jmp, dst: jump.dst } : { jmp: jump.jmp, dst: jump.dst, join: true })
                 : { ...jump });
             api.save(metrics, updated);
+            showJumpError('');
             refreshPlayer();
             drawRepeatMarks();
             return true;
         } catch (error) {
-            jumpStatus.textContent = error.message;
+            showJumpError(error.message);
             return true;
         }
     }

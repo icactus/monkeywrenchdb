@@ -1,7 +1,7 @@
 /* The same Jump_n / Repeat_n gesture as synchronization, saved with the part. */
 (function () {
     'use strict';
-    let pending = null, suppressClick = false, signature = '', status, undo, notation, queued = false;
+    let pending = null, suppressClick = false, signature = '', renderedTokens = [], status, undo, notation, queued = false;
     const api = window.SynpdfPartJumps;
     const metrics = () => window.deMetriek$$module$synpdf;
     const documentKey = () => window.pdfFnm$$module$synpdf || window.scoreFnm$$module$synpdf || '';
@@ -40,9 +40,13 @@
         const page = data?.[pageNumber];
         const pendingShape = pending ? (() => { try { return api.layout(data).shape; } catch (_error) { return null; } })() : null;
         const next = JSON.stringify([documentKey(), data?.[0], data?.[1]?.partJumps, pageNumber, page?.bxs, page?.cxs, pending, pendingShape]);
-        if (signature === next) return;
+        const currentTokens = notation.querySelectorAll('.part-repeat-token');
+        const tokensIntact = renderedTokens.length === currentTokens.length &&
+            renderedTokens.every(node => node.parentNode === notation || node._parent === notation);
+        if (signature === next && tokensIntact) return;
         signature = next;
-        notation.querySelectorAll('.part-repeat-token').forEach(node => node.remove());
+        currentTokens.forEach(node => node.remove());
+        renderedTokens = [];
         let info;
         try { info = api.inspect(data); }
         catch (error) { status.textContent = error.message; undo.disabled = !api.metadata(data); return; }
@@ -91,6 +95,7 @@
                     top: top + 'px'
                 });
                 notation.appendChild(token);
+                renderedTokens.push(token);
             }
             if (sameKey && jmpAnchor.page === pageNumber) stackCounts.set(sameKey, sameBase + 2);
         });

@@ -25,6 +25,9 @@ function setup(scale = 1) {
     const timeline = Array.from({length:17},(_,mix)=>({mix,t:mix*2}));
     const context = vm.createContext({
         console:{log(){},warn(){},error(){}}, Date:class extends Date {static now(){return clock;}},
+        MutationObserver:class {constructor(cb){this.cb=cb;listeners.mutate=cb;} observe(){}},
+        requestAnimationFrame:cb=>cb(),
+        addEventListener:(type,cb)=>{listeners['win:'+type]=cb;},
         document:{body:element(),createElement:element,getElementById:id=>nodes.get(id),addEventListener:(type,callback)=>{listeners[type]=callback;}},
         deMetriek$$module$synpdf:metrics, metric_arr$$module$synpdf:metrics, SynpdfPartJumps:jumps,
         currentMetricArrGlobal:837, deTijden$$module$synpdf:timeline,
@@ -153,6 +156,11 @@ test('Alt-click on a jump measure in Live Edit joins and unjoins partial measure
     // Alt-click on m.6 unjoins it back to a normal repeat.
     h.down(2,300,120,false,{altKey:true});
     assert.deepEqual(copy(h.metrics[1].partJumps.jumps),[{jmp:6,dst:0}]);
+    assert.deepEqual(h.tokens().map(node=>node.textContent),['Jump_1','Repeat_1']);
+    // If the container clears its children while live edit stays active, MutationObserver redraws even with the same signature.
+    h.tokens().forEach(node => node.remove());
+    assert.equal(h.tokens().length, 0);
+    h.listeners.mutate();
     assert.deepEqual(h.tokens().map(node=>node.textContent),['Jump_1','Repeat_1']);
 });
 
