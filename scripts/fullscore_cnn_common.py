@@ -92,6 +92,75 @@ def _max_filter_1d(arr, size):
     return out
 
 
+def verify_staff_lines(gray, st):
+    """Verify a candidate 5-line staff actually has continuous parallel horizontal staff lines
+    with bright inter-line spaces, rejecting titles, footers, prose paragraphs, and decorative boxes.
+    """
+    H, W = gray.shape
+    x1 = max(0, int(round(float(st["x1"]))))
+    x2 = min(W - 1, int(round(float(st["x2"]))))
+    sp = max(2.0, float(st["sp"]))
+    step = 2 if W >= 1200 else 1
+    xs = np.arange(x1, x2 + 1, step, dtype=np.int32)
+    n = len(xs)
+    if n < 10:
+        return False
+    dx = max(1.0, float(st["x2"]) - float(st["x1"]))
+    t = (xs - float(st["x1"])) / dx
+    y_top = float(st["ltop"]) + t * (float(st["rtop"]) - float(st["ltop"]))
+    tol = max(1, min(3, int(round(0.28 * sp))))
+
+    line_runs = []
+    line_inks = []
+    all_dark = np.zeros(n, dtype=np.int32)
+    for k in range(5):
+        yk = np.rint(y_top + k * sp).astype(np.int32)
+        min_g = np.full(n, 255, dtype=np.uint8)
+        for dy in range(-tol, tol + 1):
+            yy = np.clip(yk + dy, 0, H - 1)
+            min_g = np.minimum(min_g, gray[yy, xs])
+        dark = (min_g <= 220)
+        all_dark += dark.astype(np.int32)
+        line_inks.append(float(((255.0 - min_g) / 255.0).mean()))
+        best_r = 0
+        cur_r = 0
+        gap = 0
+        for d in dark:
+            if d:
+                cur_r += 1
+                gap = 0
+                if cur_r > best_r:
+                    best_r = cur_r
+            else:
+                gap += 1
+                if gap <= 1 and cur_r > 0:
+                    cur_r += 1
+                else:
+                    cur_r = 0
+        line_runs.append((best_r * step) / sp)
+
+    space_inks = []
+    for k in range(4):
+        ys = np.clip(np.rint(y_top + (k + 0.5) * sp).astype(np.int32), 0, H - 1)
+        space_inks.append(float(((255.0 - gray[ys, xs]) / 255.0).mean()))
+
+    sorted_runs = sorted(line_runs)
+    second_min_run = sorted_runs[1]
+    med_run = sorted_runs[2]
+    frac4 = float((all_dark >= 4).mean())
+    contrast = float(np.mean(line_inks) - np.mean(space_inks))
+
+    span_sp = max(1.0, (x2 - x1) / sp)
+    min_med_run = min(10.0, max(5.5, span_sp * 0.55))
+    min_smin_run = min(6.5, max(4.5, span_sp * 0.42))
+    return (
+        med_run >= min_med_run
+        and second_min_run >= min_smin_run
+        and frac4 >= 0.35
+        and contrast >= 0.12
+    )
+
+
 def _fit_staff_horizontal_bounds(gray, y_mid_top, sp, slope):
     """Find accurate [x1, x2] and endpoint (ltop, rtop, lbot, rbot) for a 5-line staff."""
     H, W = gray.shape
@@ -146,7 +215,7 @@ def _fit_staff_horizontal_bounds(gray, y_mid_top, sp, slope):
     rtop = y_mid_top + (x2 - cx) * slope
     lbot = ltop + 4.0 * sp
     rbot = rtop + 4.0 * sp
-    return {
+    st = {
         "x1": float(x1),
         "x2": float(x2),
         "ltop": float(ltop),
@@ -155,6 +224,9 @@ def _fit_staff_horizontal_bounds(gray, y_mid_top, sp, slope):
         "rbot": float(rbot),
         "sp": float(sp),
     }
+    if not verify_staff_lines(gray, st):
+        return None
+    return st
 
 
 def _detect_staves_at_sp(band_prof, band_xc, W, H, sp, thresh=0.085):

@@ -494,3 +494,88 @@ test('Exception Review full-score split replaces merged system signals, purges s
     assert.equal(queue[0].systemIndex, 1);
     assert.equal(queue[0].x, 780);
 });
+
+test('discoverFullScoreStaves rejects multi-line printed text / titles while keeping real 5-line staves', () => {
+    const mod = loadFullScoreModule();
+    const gw = 1200, gh = 900, sp = 10;
+    const gray = new Uint8Array(gw * gh).fill(255);
+
+    // Draw 5 rows of choppy simulated title/prose text at y = 120, 130, 140, 150, 160 (sp=10 apart, letter blocks + spaces!)
+    for (let row = 0; row < 5; row++) {
+        const y0 = 120 + row * sp;
+        for (let x = 220; x <= 980; x++) {
+            // Simulate letters (4px strokes, 3px letter gaps, 18px word spaces)
+            const inWord = (x % 62) < 44;
+            const inStroke = (x % 7) < 3;
+            if (inWord && inStroke) {
+                for (let dy = 0; dy <= 2; dy++) gray[(y0 + dy) * gw + x] = 25;
+            }
+        }
+    }
+
+    // Draw a real 2-staff system below (continuous 5-line staves at y=400 and y=520)
+    for (const top of [400, 520]) {
+        for (let k = 0; k < 5; k++) {
+            const y = top + k * sp;
+            for (let x = 150; x <= 1050; x++) gray[y * gw + x] = 20;
+        }
+    }
+    const staves = mod.discoverFullScoreStaves(gray, gw, gh);
+    assert.equal(staves.length, 2, `expected only the 2 real staves (no text block), got ${staves.length}`);
+    assert(staves.every(st => st.ltop > 350), `text block above y=350 should be rejected: ${JSON.stringify(staves.map(s => s.ltop))}`);
+});
+
+test('Exception Review merge and delete helpers handle falsely split systems and false text systems', () => {
+    const mod = loadFullScoreModule();
+    const er = require(path.join(__dirname, '..', 'synpdf_182/editmode/exception-review.js'));
+    const mkStaff = top => ({ cs: [top, top + 10, top + 20, top + 30, top + 40], xs: { x1: 150, x2: 1850 } });
+    const sysA = {
+        cs: [100, 240],
+        xs: { x1: 150, x2: 1850 },
+        autoFullScore: { width: 2000, cnn: true, sp: 10, systemConf: 0.62, uncertainReason: 'bottom_break', staves: [mkStaff(100), mkStaff(200)] }
+    };
+    const sysB = {
+        cs: [320, 360],
+        xs: { x1: 150, x2: 1850 },
+        autoFullScore: { width: 2000, cnn: true, sp: 10, systemConf: 0.62, uncertainReason: 'top_break', staves: [mkStaff(320)] }
+    };
+    const sysC = {
+        cs: [600, 740],
+        xs: { x1: 150, x2: 1850 },
+        autoFullScore: { width: 2000, cnn: true, sp: 10, systemConf: 0.99, staves: [mkStaff(600), mkStaff(700)] }
+    };
+
+    const combined = mod.mergeMemberStaves(sysA, sysB, 2000);
+    assert.equal(combined.length, 3, 'mergeMemberStaves combines upper + lower staves in top-to-bottom order');
+
+    const metrics = [2000, {
+        cxs: [sysA, sysB, sysC],
+        bxs: [[150, 900, 1850], [150, 900, 1850], [150, 1000, 1850]],
+        reviewSignals: [
+            { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 0.62, uncertainReason: 'bottom_break', acc: [], rej: [], nms: [] },
+            { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 0.62, uncertainReason: 'top_break', acc: [], rej: [], nms: [] },
+            { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 0.99, acc: [{ x: 1000, s: 0.70 }], rej: [], nms: [] }
+        ]
+    }];
+
+    const mergedCx = { cs: [100, 360], xs: { x1: 150, x2: 1850 }, autoFullScore: { width: 2000, cnn: true, sp: 10, systemConf: 1.0, staves: [mkStaff(100), mkStaff(200), mkStaff(320)] } };
+    const mergedRes = er.applyFullScoreMergeToMetrics(
+        metrics, 1, 0, mergedCx, [150, 900, 1850],
+        { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 1.0, acc: [{ x: 900, s: 0.99 }], rej: [], nms: [] }
+    );
+    assert.ok(mergedRes);
+    assert.equal(metrics[1].cxs.length, 2);
+    assert.equal(metrics[1].bxs.length, 2);
+    assert.equal(metrics[1].reviewSignals.length, 2);
+
+    const remapped = er.remapDismissedAfterSystemReplace(new Set(['p1:s0:fullscore_system_check', 'p1:s1:fullscore_system_check', 'p1:s2:low_accept:1000']), 1, 0, -1, 2);
+    assert.equal(remapped.has('p1:s0:fullscore_system_check'), false);
+    assert.equal(remapped.has('p1:s1:low_accept:1000'), true, 'system index 2 shifts down to index 1 after merging 0+1');
+
+    // Delete false system helper
+    const delRes = er.deleteSystemFromMetrics(metrics, 1, 1);
+    assert.ok(delRes);
+    assert.equal(metrics[1].cxs.length, 1);
+    assert.equal(metrics[1].bxs.length, 1);
+    assert.equal(metrics[1].reviewSignals.length, 1);
+});

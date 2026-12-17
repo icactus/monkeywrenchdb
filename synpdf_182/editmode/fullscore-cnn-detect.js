@@ -218,6 +218,87 @@
     // Stage 0: Multi-band 5-line Comb Staff Discovery
     // -------------------------------------------------------------------------
 
+    function verifyStaffLines(gray, gw, gh, st) {
+        var x1 = Math.max(0, Math.round(st.x1));
+        var x2 = Math.min(gw - 1, Math.round(st.x2));
+        var sp = Math.max(2.0, st.sp);
+        var step = gw >= 1200 ? 2 : 1;
+        var n = Math.floor((x2 - x1) / step) + 1;
+        if (n < 10) return false;
+        var dx = Math.max(1.0, st.x2 - st.x1);
+        var tol = Math.max(1, Math.min(3, Math.round(0.28 * sp)));
+        var inv255 = 1.0 / 255.0;
+
+        var lineRuns = new Array(5);
+        var lineInkSum = 0.0;
+        var allDark = new Uint8Array(n);
+
+        for (var k = 0; k < 5; k++) {
+            var kOff = k * sp;
+            var bestR = 0, curR = 0, gap = 0;
+            var inkSumK = 0.0;
+            for (var i = 0; i < n; i++) {
+                var x = x1 + i * step;
+                var t = (x - st.x1) / dx;
+                var yk = Math.round(st.ltop + t * (st.rtop - st.ltop) + kOff);
+                var yLo = yk - tol;
+                var yHi = yk + tol;
+                if (yLo < 0) yLo = 0;
+                if (yHi >= gh) yHi = gh - 1;
+                var minG = 255;
+                for (var yy = yLo; yy <= yHi; yy++) {
+                    var gv = gray[yy * gw + x];
+                    if (gv < minG) minG = gv;
+                }
+                inkSumK += (255 - minG) * inv255;
+                if (minG <= 220) {
+                    allDark[i]++;
+                    curR++;
+                    gap = 0;
+                    if (curR > bestR) bestR = curR;
+                } else {
+                    gap++;
+                    if (gap <= 1 && curR > 0) {
+                        curR++;
+                    } else {
+                        curR = 0;
+                    }
+                }
+            }
+            lineInkSum += inkSumK / n;
+            lineRuns[k] = (bestR * step) / sp;
+        }
+
+        var spaceInkSum = 0.0;
+        for (var s = 0; s < 4; s++) {
+            var sOff = (s + 0.5) * sp;
+            var sInk = 0.0;
+            for (var i2 = 0; i2 < n; i2++) {
+                var x2s = x1 + i2 * step;
+                var t2 = (x2s - st.x1) / dx;
+                var ys = Math.round(st.ltop + t2 * (st.rtop - st.ltop) + sOff);
+                if (ys < 0) ys = 0; else if (ys >= gh) ys = gh - 1;
+                sInk += (255 - gray[ys * gw + x2s]) * inv255;
+            }
+            spaceInkSum += sInk / n;
+        }
+
+        var sortedRuns = lineRuns.slice().sort(function (a, b) { return a - b; });
+        var secondMinRun = sortedRuns[1];
+        var medRun = sortedRuns[2];
+        var cnt4 = 0;
+        for (var j = 0; j < n; j++) {
+            if (allDark[j] >= 4) cnt4++;
+        }
+        var frac4 = cnt4 / n;
+        var contrast = (lineInkSum * 0.2) - (spaceInkSum * 0.25);
+
+        var spanSp = Math.max(1.0, (x2 - x1) / sp);
+        var minMedRun = Math.min(10.0, Math.max(5.5, spanSp * 0.55));
+        var minSminRun = Math.min(6.5, Math.max(4.5, spanSp * 0.42));
+        return medRun >= minMedRun && secondMinRun >= minSminRun && frac4 >= 0.35 && contrast >= 0.12;
+    }
+
     function fitStaffHorizontalBounds(gray, gw, gh, yMidTop, sp, slope) {
         var cx = gw * 0.5;
         var tol = Math.max(2, Math.min(5, Math.round(0.35 * sp)));
@@ -288,7 +369,7 @@
 
         var ltop = yMidTop + (x1 - cx) * slope;
         var rtop = yMidTop + (x2 - cx) * slope;
-        return {
+        var st = {
             x1: x1,
             x2: x2,
             ltop: ltop,
@@ -297,6 +378,8 @@
             rbot: rtop + 4.0 * sp,
             sp: sp
         };
+        if (!verifyStaffLines(gray, gw, gh, st)) return null;
+        return st;
     }
 
     function detectStavesAtSp(bandProf, bandXc, gw, gh, sp, thresh) {
@@ -1517,6 +1600,30 @@
         return [upper, lower];
     }
 
+    function mergeMemberStaves(upperSys, lowerSys, targetWidth) {
+        function extractStaves(sys) {
+            if (!sys) return [];
+            var refW = Number(sys.autoFullScore && sys.autoFullScore.width) || targetWidth || 1;
+            var ratio = (targetWidth > 0 && refW > 0) ? (targetWidth / refW) : 1.0;
+            var out = [];
+            if (sys.autoFullScore && Array.isArray(sys.autoFullScore.staves) && sys.autoFullScore.staves.length > 0) {
+                for (var i = 0; i < sys.autoFullScore.staves.length; i++) {
+                    var g = memberStaffToGeom(sys.autoFullScore.staves[i], ratio);
+                    if (g) out.push(g);
+                }
+            } else {
+                var single = memberStaffToGeom(sys, 1.0);
+                if (single) out.push(single);
+            }
+            return out;
+        }
+        var combined = extractStaves(upperSys).concat(extractStaves(lowerSys));
+        combined.sort(function (a, b) {
+            return 0.25 * (a.ltop + a.rtop + a.lbot + a.rbot) - 0.25 * (b.ltop + b.rtop + b.lbot + b.rbot);
+        });
+        return combined.length >= 2 ? combined : null;
+    }
+
     function getMemberStaffGaps(system, targetWidth) {
         if (!system || !system.autoFullScore || !Array.isArray(system.autoFullScore.staves) || system.autoFullScore.staves.length < 2) {
             return [];
@@ -1720,6 +1827,7 @@
         estimateStavesSlope: estimateStavesSlope,
         bilinearSampleInk: bilinearSampleInk,
         discoverFullScoreStaves: discoverFullScoreStaves,
+        verifyStaffLines: verifyStaffLines,
         extractBreakCrop: extractBreakCrop,
         measureGapSpine: measureGapSpine,
         applyGapSpineGate: applyGapSpineGate,
@@ -1734,6 +1842,7 @@
         predictBreaksAsync: predictBreaksAsync,
         predictBarlinesAsync: predictBarlinesAsync,
         splitMemberStavesAtY: splitMemberStavesAtY,
+        mergeMemberStaves: mergeMemberStaves,
         getMemberStaffGaps: getMemberStaffGaps,
         detectFullScoreGroupsAsync: detectFullScoreGroupsAsync,
         detectFullScorePageAsync: detectFullScorePageAsync
