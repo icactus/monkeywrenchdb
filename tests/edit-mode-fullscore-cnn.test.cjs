@@ -242,4 +242,17 @@ test('Exception Review includes full-score CNN systems and surfaces uncertain sy
     assert(kinds.includes('fullscore_system_check'), `missing fullscore_system_check in ${JSON.stringify(kinds)}`);
     assert(kinds.includes('low_accept'), `missing low_accept in ${JSON.stringify(kinds)}`);
     assert(kinds.includes('borderline_reject'), `missing borderline_reject in ${JSON.stringify(kinds)}`);
+
+    // Tall full-score system preview must stay zoomed to readable scale and scrollable (never crushed to 340px!)
+    const fsSys = metrics[1].cxs[0];
+    const fsSig = metrics[1].reviewSignals[0];
+    const fsLayout = ctx.SynpdfExceptionReview.computeStripDisplayLayout(1040, 2100, { kind: 'low_accept', spatium: 11 }, fsSys, fsSig);
+    assert.equal(fsLayout.scrollable, true);
+    assert(fsLayout.destScale >= 0.85, `expected zoomed full-score scale >= 0.85, got ${fsLayout.destScale}`);
+    assert(fsLayout.dw >= 900 && fsLayout.dh >= 1700, `expected readable canvas size, got ${fsLayout.dw}x${fsLayout.dh}`);
+
+    // Normal single staff stays un-scrolled and fitted within 340px height
+    const singleLayout = ctx.SynpdfExceptionReview.computeStripDisplayLayout(900, 140, { kind: 'low_accept', spatium: 12 }, { cs: [100, 148] }, null);
+    assert.equal(singleLayout.scrollable, false);
+    assert(singleLayout.dh <= 340);
 });

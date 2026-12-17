@@ -1014,6 +1014,33 @@
         ctx.restore();
     }
 
+    function computeStripDisplayLayout(sw, sh, item, system, sig) {
+        const maxDisplayW = 980;
+        const singleMaxH = 340;
+        const maxCanvasDim = 4096;
+        const fitWidthScale = Math.min(maxDisplayW / Math.max(1, sw), 1.35);
+        const naturalH = sh * fitWidthScale;
+        const isTallSystem = isFullScoreCnnSystem(system, sig) || naturalH > singleMaxH * 1.15;
+
+        let destScale;
+        if (!isTallSystem) {
+            destScale = Math.min(maxDisplayW / Math.max(1, sw), singleMaxH / Math.max(1, sh), 1.35);
+        } else {
+            const sp = Math.max(4, Number(item?.spatium) || 10);
+            const targetSpPx = item?.kind === 'fullscore_system_check' ? 8.0 : 10.5;
+            const minReadableScale = targetSpPx / sp;
+            const desiredScale = item?.kind === 'fullscore_system_check'
+                ? Math.min(1.2, Math.max(maxDisplayW / Math.max(1, sw), minReadableScale))
+                : Math.max(Math.min(maxDisplayW / Math.max(1, sw), 1.2), Math.min(minReadableScale, 1.15));
+            destScale = Math.min(desiredScale, maxCanvasDim / Math.max(1, sw, sh), 1.35);
+        }
+
+        const dw = Math.max(1, Math.round(sw * destScale));
+        const dh = Math.max(1, Math.round(sh * destScale));
+        const scrollable = isTallSystem && (dh > singleMaxH + 20 || dw > maxDisplayW + 4);
+        return { destScale, dw, dh, scrollable, isTallSystem };
+    }
+
     async function renderCurrentCardCanvas(item) {
         const seq = ++state.renderSeq;
         if (!stripCanvas) return;
@@ -1022,6 +1049,7 @@
         const page = metrics?.[item.page];
         const system = page?.cxs?.[item.systemIndex];
         if (!system) return;
+        const sig = Array.isArray(page?.reviewSignals) ? page.reviewSignals[item.systemIndex] : null;
 
         loadingEl.hidden = false;
         try {
@@ -1049,11 +1077,8 @@
             }
             const sw = Math.max(40, ex - sx);
 
-            const maxDisplayW = 980;
-            const maxDisplayH = 340;
-            const destScale = Math.min(maxDisplayW / sw, maxDisplayH / sh, 1.35);
-            const dw = Math.max(1, Math.round(sw * destScale));
-            const dh = Math.max(1, Math.round(sh * destScale));
+            const layout = computeStripDisplayLayout(sw, sh, item, system, sig);
+            const { destScale, dw, dh, scrollable } = layout;
 
             stripCanvas.width = dw;
             stripCanvas.height = dh;
@@ -1064,6 +1089,27 @@
 
             state.lastCropInfo = { sx, sy, sw, sh, destScale, item };
             drawStripOverlays(ctx, item, pageCanvas, state.lastCropInfo);
+
+            const frame = stripCanvas.parentElement;
+            if (frame && frame.classList) {
+                frame.classList.toggle('is-scrollable', scrollable);
+                if (scrollable) {
+                    const targetX = item.kind === 'nms_conflict' && Number.isFinite(item.altX)
+                        ? 0.5 * (item.x + item.altX)
+                        : (Number.isFinite(item.x) ? item.x : (sx + sw * 0.5));
+                    const targetDx = (targetX - sx) * destScale;
+                    frame.scrollLeft = Math.max(0, Math.round(targetDx - (frame.clientWidth || 980) / 2));
+                    const reason = item.uncertainReason || sig?.uncertainReason || system?.autoFullScore?.uncertainReason || '';
+                    if (item.kind === 'fullscore_system_check' && reason === 'bottom_break') {
+                        frame.scrollTop = Math.max(0, frame.scrollHeight - (frame.clientHeight || 480));
+                    } else {
+                        frame.scrollTop = 0;
+                    }
+                } else {
+                    frame.scrollTop = 0;
+                    frame.scrollLeft = 0;
+                }
+            }
         } finally {
             if (seq === state.renderSeq) loadingEl.hidden = true;
         }
@@ -1547,8 +1593,7 @@
                 );
             } else if (item.kind === 'fullscore_system_check') {
                 leftGroup.append(
-                    makeBtn('System looks right', 'A', 'er-btn-primary', actConfirm),
-                    makeBtn('Edit on page (Y)', 'E', '', actJumpAndClose)
+                    makeBtn('System looks right', 'A', 'er-btn-primary', actConfirm)
                 );
             } else if (item.kind === 'divisi_pair_check') {
                 leftGroup.append(
@@ -1815,7 +1860,9 @@
                 : (item.kind === 'low_accept' || item.kind === 'borderline_reject'
                     ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
                     : 'Click directly on the staff strip to toggle a barline at any position.'));
-        canvasHint.innerHTML = `<span>${hcNote}</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>`;
+        const isTallScoreCard = isFullScoreCnnSystem(metrics?.[item.page]?.cxs?.[item.systemIndex], metrics?.[item.page]?.reviewSignals?.[item.systemIndex]);
+        const scrollNote = isTallScoreCard ? 'Scroll preview (wheel or ↑/↓) to inspect all staves · ' : '';
+        canvasHint.innerHTML = `<span>${scrollNote}${hcNote}</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>`;
         buildActionButtons(item);
         renderCurrentCardCanvas(item);
     }
@@ -2050,6 +2097,15 @@
             event.stopImmediatePropagation();
             state.hideOverlays = !state.hideOverlays;
             renderDialog();
+        } else if (key === 'ArrowDown' || key === 'ArrowUp' || key === 'PageDown' || key === 'PageUp') {
+            const frame = stripCanvas?.parentElement;
+            if (frame && frame.classList?.contains('is-scrollable')) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                const delta = (key === 'PageDown' || key === 'PageUp') ? 360 : 140;
+                const dir = (key === 'ArrowDown' || key === 'PageDown') ? 1 : -1;
+                frame.scrollBy({ top: dir * delta, behavior: 'smooth' });
+            }
         } else if (key === 'ArrowRight' || key === ' ') {
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -2074,6 +2130,7 @@
         PRESETS,
         hasReviewSignals,
         buildExceptionQueue,
+        computeStripDisplayLayout,
         recordHardCaseInMetrics,
         open: openDialog,
         close: closeDialog,

@@ -220,7 +220,9 @@
 }
 
 .er-kind-badge[data-kind="gap_staff"],
-.er-kind-badge[data-kind="trimmed_end"] {
+.er-kind-badge[data-kind="trimmed_end"],
+.er-kind-badge[data-kind="fullscore_system_check"],
+.er-kind-badge[data-kind="divisi_pair_check"] {
     background: #dcfce7;
     color: #166534;
 }
@@ -272,11 +274,25 @@
     justify-content: center;
 }
 
+.er-canvas-frame.is-scrollable {
+    display: block;
+    overflow: auto;
+    max-height: min(56vh, 520px);
+    align-items: initial;
+    justify-content: initial;
+    text-align: center;
+}
+
 #er-strip-canvas {
     display: block;
     max-width: 100%;
     height: auto;
     cursor: crosshair;
+}
+
+.er-canvas-frame.is-scrollable #er-strip-canvas {
+    max-width: none;
+    margin: 0 auto;
 }
 
 .er-canvas-loading {
