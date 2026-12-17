@@ -92,6 +92,19 @@ function usePlayerGeometry(h) {
     }
 }
 
+test('corrections ignore unpainted pages until the bitmap is ready', () => {
+    const h = setup();
+    h.key('q');
+    for (const state of ['pending', 'failed']) {
+        h.canvas.dataset.pdfState = state;
+        h.click(300, 120);
+        assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].bxs[0]), [50, 500, 950]);
+    }
+    h.canvas.dataset.pdfState = 'ready';
+    h.click(300, 120);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].bxs[0]), [50, 300, 500, 950]);
+});
+
 test('Q mouse clicks immediately update the loaded array and split the current player highlight', () => {
     const h = setup(), before = h.snapshot(); usePlayerGeometry(h);
     const loaded = h.c.deMetriek$$module$synpdf;

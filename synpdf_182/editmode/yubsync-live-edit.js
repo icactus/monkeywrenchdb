@@ -306,7 +306,7 @@
             const rect = c.getBoundingClientRect();
             return point.clientX >= rect.left && point.clientX <= rect.right && point.clientY >= rect.top && point.clientY <= rect.bottom;
         });
-        if (!canvas) return null;
+        if (!canvas || (canvas.dataset.pdfState && canvas.dataset.pdfState !== 'ready')) return null;
         const rect = canvas.getBoundingClientRect();
         const scale = Number(draft[0]) / rect.width;
         return { page: Number(canvas.dataset.pdfPage), canvas,
@@ -490,6 +490,7 @@
         if (!gesture || gesture.pointerId !== event.pointerId || busy) return;
         const start = gesture; gesture = null;
         const end = context(event, start.canvas);
+        if (!end) return;
         const moved = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 5;
         if (!moved) { act(start, event); return; }
         const page = draft[start.page], source = hit(page, start.x, start.y);

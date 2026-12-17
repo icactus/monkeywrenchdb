@@ -1136,6 +1136,7 @@ function knip$$module$synpdf(a, b, c) {
                     prevMeasure.linkedBoxes = [];
                 }
                 prevMeasure.linkedBoxes.push({
+                    page: Number(a.dataset?.pdfPage),
                     x: n,
                     y: g,
                     w: l - n,
@@ -1148,6 +1149,7 @@ function knip$$module$synpdf(a, b, c) {
             // Normal measure - create new entry
             var isSplit = m[f + 1] < 0;
             deMaten$$module$synpdf.push({
+                page: Number(a.dataset?.pdfPage),
                 x: n,
                 y: g,
                 w: l - n,
@@ -1184,6 +1186,7 @@ function addDummySys$$module$synpdf() {
     }
     a = deMaten$$module$synpdf[deMaten$$module$synpdf.length - 1];
     deMaten$$module$synpdf.push({
+        page: a.page,
         x: a.x + a.w,
         y: a.y,
         w: 2,
@@ -1201,7 +1204,7 @@ function addDummySys$$module$synpdf() {
         startSyncOnLoad$$module$synpdf = false;
         pauseer$$module$synpdf();
         msc_wz$$module$synpdf.paused = true;
-        // Render completion is the first point where all score boxes exist.
+        // The complete score geometry is ready, including jumps and the stop marker.
         lastSynced$$module$synpdf = -1;
         opt$$module$synpdf.synbox = 1;
         $("#synbox").prop("checked", true);
@@ -1253,11 +1256,15 @@ function readPdfdoc$$module$synpdf() {
     msc_wz$$module$synpdf = null;
     skipn$$module$synpdf = parseInt(opt$$module$synpdf.skipn);
     rendering$$module$synpdf = 1;
-    $("#render").html("rendering ...").toggle(!0);
-    pdfDoc$$module$synpdf.src ? setTimeout(function () {  // tries jpeg first, then reads as pdf
-        goJpeg$$module$synpdf(0)
-    },
-        100) : goPage$$module$synpdf(1, 0)
+    $("#render").html("Preparing score…").toggle(true);
+    if (pdfDoc$$module$synpdf.src) {
+        const image = pdfDoc$$module$synpdf;
+        setTimeout(function () {
+            if (image === pdfDoc$$module$synpdf) goJpeg$$module$synpdf(0);
+        }, 100);
+    } else {
+        goPage$$module$synpdf();
+    }
 }
 
 // --- load button spinner helpers -----------------
@@ -1286,9 +1293,16 @@ function setBtnLoading(state, ids = ['loadBtn']) {
 }
 
 var pdfLoadGeneration$$module$synpdf = 0;
+var pdfLoadTask$$module$synpdf = null;
+var pdfView$$module$synpdf = null;
 
 function readPdf$$module$synpdf(a, b) {
     const loadGeneration = ++pdfLoadGeneration$$module$synpdf;
+    pdfView$$module$synpdf?.stop();
+    pdfView$$module$synpdf = null;
+    // Release the old PDF.js worker and any outstanding range requests.
+    pdfLoadTask$$module$synpdf?.destroy?.()?.catch(error => console.warn('YubSync PDF cleanup failed', error));
+    pdfLoadTask$$module$synpdf = null;
     initGlobals$$module$synpdf();
 
     // TURN SPINNER ON immediately when we start fetching
@@ -1319,6 +1333,7 @@ function readPdf$$module$synpdf(a, b) {
     } else {
         // PDF path (URL or binary) — use onProgress for a proper percentage
         const task = pdfjsLib.getDocument(a);
+        pdfLoadTask$$module$synpdf = task;
         let downloadFinished = false;
         updateNotationLoader(0, "Starting download…");
 
@@ -1358,44 +1373,188 @@ function readPdf$$module$synpdf(a, b) {
     }
 }
 
-function goPage$$module$synpdf(a, b) {
-    opt$$module$synpdf.advncd && (a = 1 * opt$$module$synpdf.pagenum);  // If advanced mode is on, set the page number to the predefined value
-    pdfDoc$$module$synpdf.getPage(a).then(function (page) {
-        $("#render").html("rendering page: " + a + "/" + pdfDoc$$module$synpdf._pdfInfo.numPages);  // Update the HTML element with id='render' with the page number
-        var d = page.getViewport({ scale: (deMetriek$$module$synpdf[0] / page._pageInfo.view[2]) });
-        var e = document.createElement("canvas");  // Create a canvas element
-        var f = e.getContext("2d");
-        e.height = d.height;  // Set the dimensions of the canvas to match the page size
-        e.width = d.width;
-        page.render({  // Render the PDF page into the canvas
-            canvasContext: f,
-            viewport: d
-        }).promise.then(function () {  // After rendering, proceed to further process the page
-            e = compPage$$module$synpdf(e, a, b);
-            if (opt$$module$synpdf.advncd) {  // Continue based on global condition variables
-                rendering$$module$synpdf = 0;
-                addDummySys$$module$synpdf();
-            } else {
-                if (doresize$$module$synpdf) {
-                    resizePdf$$module$synpdf();
-                } else {
-                    if (a < pdfDoc$$module$synpdf.numPages) {
-                        goPage$$module$synpdf(a + 1, b + e.height);
-                    } else {
-                        rendering$$module$synpdf = 0;
-                        addDummySys$$module$synpdf();
-                    }
-                }
+// A database score already has the measure coordinates. Build the full timeline
+// once, while keeping bitmaps only for the visible pages and their neighbors.
+function goPage$$module$synpdf() {
+    pdfView$$module$synpdf?.stop();
+    const doc = pdfDoc$$module$synpdf;
+    const width = deMetriek$$module$synpdf[0];
+    const advanced = opt$$module$synpdf.advncd;
+    const pages = Array.from({ length: doc.numPages }, (_, i) => i + 1);
+    const saved = !advanced && pages.every(number => {
+        const metrics = deMetriek$$module$synpdf[number];
+        return Array.isArray(metrics?.cxs) && Array.isArray(metrics.bxs) &&
+            metrics.cxs.length === metrics.bxs.length;
+    });
+    const canvases = new Map();
+    const tasks = new Map();
+    const visible = new Set();
+    let wanted = new Set();
+    let observer, stopped = false;
+    pdfView$$module$synpdf = {
+        stop() {
+            stopped = true;
+            observer?.disconnect();
+            for (const task of tasks.values()) task?.cancel();
+        }
+    };
+
+    function adjustHeight(number, canvas, height) {
+        // Use the opening page's height until each page is visited. Different
+        // scan sizes shift subsequent positions, never timings or measure IDs.
+        const previousHeight = parseInt(canvas.style.height, 10);
+        const delta = height - previousHeight;
+        if (!delta) return;
+        const scale = getPdfViewScale$$module$synpdf();
+        const top = deNot$$module$synpdf.scrollTop;
+        const above = (Number(canvas.dataset.pageOffset) + previousHeight) * scale <= top;
+        canvas.style.height = height + 'px';
+        for (let i = number + 1; i <= doc.numPages; ++i) {
+            const data = canvases.get(i).dataset;
+            data.pageOffset = Number(data.pageOffset) + delta;
+        }
+        for (const box of deMaten$$module$synpdf) {
+            if (box.page > number) box.y += delta;
+            for (const linked of box.linkedBoxes || []) {
+                if (linked.page > number) linked.y += delta;
             }
-        })
-    })
+        }
+        const current = deMaten$$module$synpdf[demix$$module$synpdf];
+        if (current?.page > number) {
+            msc_wz$$module$synpdf.maatloper[0].style.top = current.y + 'px';
+            ycurprev$$module$synpdf = current.y;
+        }
+        if (repMaten$$module$synpdf.length) msc_wz$$module$synpdf.drawRepTokens();
+        if (above) deNot$$module$synpdf.scrollTop = top + delta * scale;
+    }
+
+    async function draw(number, canvas) {
+        const page = await doc.getPage(number);
+        if (stopped || (observer && !wanted.has(number))) return;
+        const viewport = page.getViewport({ scale: width / page.getViewport({ scale: 1 }).width });
+        if (canvas.style.height) adjustHeight(number, canvas, Math.floor(viewport.height));
+        canvas.width = width;
+        canvas.height = viewport.height;
+        const task = page.render({ canvasContext: canvas.getContext('2d'), viewport });
+        tasks.set(number, task);
+        try {
+            await task.promise;
+            if (!stopped) canvas.dataset.pdfState = 'ready';
+        } finally {
+            page.cleanup?.();
+        }
+    }
+
+    function release(canvas) {
+        canvas.width = canvas.height = 1;
+        canvas.dataset.pdfState = 'pending';
+    }
+
+    function pump() {
+        if (stopped) return;
+        for (const number of wanted) {
+            if (tasks.size >= 2) break;
+            const canvas = canvases.get(number);
+            if (tasks.has(number) || canvas.dataset.pdfState !== 'pending') continue;
+            tasks.set(number, null); // Reserve a slot while getPage is pending.
+            draw(number, canvas).catch(error => {
+                if (stopped || error.name === 'RenderingCancelledException') return;
+                console.error('YubSync failed to draw page', number, error);
+                canvas.dataset.pdfState = 'failed';
+                canvas.width = width;
+                canvas.height = parseInt(canvas.style.height, 10);
+                const ctx = canvas.getContext('2d');
+                ctx.font = '18px sans-serif';
+                ctx.fillText('Could not load page ' + number + '. Click to retry.', 20, 40);
+            }).finally(() => {
+                tasks.delete(number);
+                if (!wanted.has(number)) release(canvas);
+                pump();
+            });
+        }
+    }
+
+    function schedule(entries) {
+        if (stopped) return;
+        for (const entry of entries) {
+            const number = Number(entry.target.dataset.pdfPage);
+            if (entry.isIntersecting) visible.add(number);
+            else visible.delete(number);
+        }
+        const next = new Set(visible);
+        for (const number of visible) {
+            for (const neighbor of [number + 1, number - 1, number + 2]) {
+                if (canvases.has(neighbor)) next.add(neighbor);
+            }
+        }
+        for (const number of wanted) {
+            if (next.has(number)) continue;
+            if (tasks.has(number)) tasks.get(number)?.cancel();
+            else release(canvases.get(number));
+        }
+        wanted = next;
+        pump();
+    }
+
+    async function start() {
+        // Imported scores without saved geometry need pixel detection. Advanced
+        // mode also needs a real canvas for the selected page.
+        if (!saved || typeof IntersectionObserver === 'undefined') {
+            let offset = 0;
+            for (const number of advanced ? [Number(opt$$module$synpdf.pagenum)] : pages) {
+                const canvas = document.createElement('canvas');
+                await draw(number, canvas);
+                if (stopped) return;
+                tasks.delete(number);
+                offset += compPage$$module$synpdf(canvas, number, offset).height;
+                if (doresize$$module$synpdf) return resizePdf$$module$synpdf();
+            }
+        } else {
+            const first = pages.find(n => deMetriek$$module$synpdf[n].bxs.some(row => row.length > 1)) || 1;
+            const opening = document.createElement('canvas');
+            await draw(first, opening);
+            if (stopped) return;
+            tasks.delete(first);
+            if (doresize$$module$synpdf) {
+                doresize$$module$synpdf = 0;
+                return resizePdf$$module$synpdf();
+            }
+            observer = new IntersectionObserver(schedule, { root: deNot$$module$synpdf });
+            wanted.add(first);
+            for (const number of pages) {
+                const canvas = number === first ? opening : document.createElement('canvas');
+                if (number !== first) release(canvas);
+                canvas.style.width = width + 'px';
+                canvas.style.height = opening.height + 'px';
+                canvases.set(number, canvas);
+                compPage$$module$synpdf(canvas, number, (number - 1) * opening.height, true);
+                canvas.addEventListener('click', () => {
+                    if (canvas.dataset.pdfState !== 'failed') return;
+                    release(canvas);
+                    pump();
+                });
+                observer.observe(canvas);
+            }
+        }
+        rendering$$module$synpdf = 0;
+        addDummySys$$module$synpdf();
+    }
+
+    return start().catch(error => {
+        if (stopped) return;
+        pdfView$$module$synpdf.stop();
+        rendering$$module$synpdf = 0;
+        $('#wait').hide();
+        $('#render').text('Could not prepare the score. Please load it again.').show();
+        console.error('YubSync failed to prepare the score', error);
+    });
 }
 //Check for disable scrolling at end of compPage. Otherwise this messes up the doeRol scrolling line.
 let disableScrollingCheck = 0;
 function disableScrolling() {
     window.scrollTo(0, initialScrollTop);
 }
-function compPage$$module$synpdf(a, b, c) {
+function compPage$$module$synpdf(a, b, c, layoutOnly = false) {
     var d = deMetriek$$module$synpdf[b];
     if (!d || opt$$module$synpdf.advncd && !pageNumChanged$$module$synpdf) {
         d = countPix$$module$synpdf(a, parseInt(opt$$module$synpdf.seln));
@@ -1413,6 +1572,7 @@ function compPage$$module$synpdf(a, b, c) {
     msc_wz$$module$synpdf || startIntf$$module$synpdf(a);
     $("#notation").append(a);
     $(a).on("mousedown touchstart", kliklang$$module$synpdf);
+    if (layoutOnly) return a;
     deMaten$$module$synpdf.length >= demix$$module$synpdf && msc_wz$$module$synpdf.cursorTime && msc_wz$$module$synpdf.time2x(msc_wz$$module$synpdf.cursorTime);
     maatStrepen$$module$synpdf();
     if (disableScrollingCheck === 1) disableScrolling();
@@ -1468,6 +1628,7 @@ function getNotationRelativeCoords(evt) {
 }
 
 function kliklang$$module$synpdf(evt) {
+    if (this.dataset.pdfState && this.dataset.pdfState !== 'ready') return;
     void 0 == touchDev$$module$synpdf && (touchDev$$module$synpdf = "touchstart" == evt.type);
     var $scope = touchDev$$module$synpdf ? $(this) : $("body");
     evt.stopPropagation();
