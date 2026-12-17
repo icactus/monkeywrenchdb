@@ -82,7 +82,7 @@ deployment:
     - /bin/cp synpdf_182/editmode/edit-mode-tools.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/part-count-check.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/part-jump-editor.js $DEPLOYPATH3
-    - /bin/cp synpdf_182/editmode/exception-review.js synpdf_182/editmode/exception-review.css synpdf_182/editmode/multimeasure-rest-detect.js synpdf_182/editmode/divisi-cnn-detect.js $DEPLOYPATH3
+    - /bin/cp synpdf_182/editmode/exception-review.js synpdf_182/editmode/exception-review.css synpdf_182/editmode/multimeasure-rest-detect.js synpdf_182/editmode/divisi-cnn-detect.js synpdf_182/editmode/fullscore-cnn-detect.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/synpdf-edit-mode.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/metric-store.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/correction-log-tools.js $DEPLOYPATH3

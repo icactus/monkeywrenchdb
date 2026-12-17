@@ -34,17 +34,35 @@
     };
     const rerun = document.getElementById('rerun-barline-detection');
     let generation = 0, running = false, preparation = 'idle', nextQueueDraft;
-    const scoreIds = new Set([39, 48, 50, 81, 82, 83, 84, 85, 88, 89, 90, 91]);
-    function exclusion(filename) {
+    const pianoIds = new Set([50, 83]);
+    const fullScoreIds = new Set([39, 48, 81, 82, 84, 85, 88, 89, 90, 91]);
+    function parseInstrumentInfo(filename) {
         const name = String(filename || '').split(/[\\/]/).pop().split(/[?#]/)[0];
         const match = /^(\d+)-(\d+)(?:[._-]|$)/.exec(name);
         if (match) {
             const id = Number(match[2]);
             const options = document.querySelector('#addnewmetricform [name=instrument_id]')?.options || [];
             const label = Array.from(options).find(option => Number(option.value) === id)?.textContent || '';
-            return scoreIds.has(id) || /piano|score|opera/i.test(label);
+            return { name, id, label };
         }
-        return /piano|score|opera/i.test(name);
+        return { name, id: null, label: '' };
+    }
+    function isFullScore(filename) {
+        const { name, id, label } = parseInstrumentInfo(filename);
+        if (id !== null) {
+            if (fullScoreIds.has(id)) return true;
+            if (pianoIds.has(id)) return false;
+            return /score|opera/i.test(label);
+        }
+        return /score|opera/i.test(name);
+    }
+    function exclusion(filename) {
+        if (isFullScore(filename)) return false;
+        const { name, id, label } = parseInstrumentInfo(filename);
+        if (id !== null) {
+            return pianoIds.has(id) || /piano/i.test(label);
+        }
+        return /piano/i.test(name);
     }
     function report(text) {
         if (running) {
@@ -96,7 +114,9 @@
             loading.hide('document');
         }
         setTimeout(documentReady, 0);
-        const excluded = exclusion(window.scoreFnm$$module$synpdf || window.pdfFnm$$module$synpdf);
+        const currentName = window.scoreFnm$$module$synpdf || window.pdfFnm$$module$synpdf;
+        const fullScore = isFullScore(currentName);
+        const excluded = exclusion(currentName);
         if (rerun) rerun.hidden = excluded;
         const progress = document.getElementById('barline-detection-progress');
         if (progress) progress.hidden = true;
@@ -108,7 +128,7 @@
         }
         if (excluded) {
             setPreparation('excluded');
-            report('Piano part or score: automatic barline detection is off.');
+            report('Piano part: automatic barline detection is off.');
             return;
         }
         setPreparation('running');
@@ -133,7 +153,8 @@
             report('');
             const isCurrent = () => ticket === generation && window.pdfDoc$$module$synpdf === doc;
             try {
-                const completed = await detector.runAllPages('cnn_only', { automatic: true, isCurrent });
+                const runMode = fullScore ? 'full_score' : 'cnn_only';
+                const completed = await detector.runAllPages(runMode, { automatic: true, isCurrent });
                 if (isCurrent()) {
                     setPreparation(completed === true ? 'complete' : 'failed');
                     if (completed !== true) {
@@ -158,7 +179,7 @@
         setTimeout(ready, 0);
     }
     window.SynpdfAutoBarlines = {
-        opened, exclusion, needsPreparation,
+        opened, exclusion, isFullScore, needsPreparation,
         setQueueDraft(draft) { nextQueueDraft = draft; },
         get running() { return running; },
         get preparation() { return preparation; },

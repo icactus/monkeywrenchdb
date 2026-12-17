@@ -33,7 +33,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=4">
     <script src="part-pdf-queue.js?v=23" defer></script>
-    <script src="auto-barline-detection.js?v=9" defer></script>
+    <script src="auto-barline-detection.js?v=10" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
@@ -45,6 +45,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $editModeToolsVer = file_exists('edit-mode-tools.js') ? filemtime('edit-mode-tools.js') : time();
     $barlineDetectVer = file_exists('barline-detect-v2.js') ? filemtime('barline-detect-v2.js') : time();
     $divisiCnnDetectVer = file_exists('divisi-cnn-detect.js') ? filemtime('divisi-cnn-detect.js') : time();
+    $fullScoreCnnDetectVer = file_exists('fullscore-cnn-detect.js') ? filemtime('fullscore-cnn-detect.js') : time();
     $barlineCnnBrowserJsVer = file_exists('../models/barline-patch-cnn-3x6-browser.js') ? filemtime('../models/barline-patch-cnn-3x6-browser.js') : time();
     $barlineCnnOnnxVer = file_exists('../models/barline-patch-cnn-3x6.onnx') ? filemtime('../models/barline-patch-cnn-3x6.onnx') : 0;
     $barlineCnnOnnxMetaVer = file_exists('../models/barline-patch-cnn-3x6.onnx.json') ? filemtime('../models/barline-patch-cnn-3x6.onnx.json') : 0;
@@ -58,6 +59,11 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $divisiBarlineMetaVer = file_exists('../models/divisi-barline-cnn.onnx.json') ? filemtime('../models/divisi-barline-cnn.onnx.json') : 0;
     $divisiMmrOnnxVer = file_exists('../models/divisi-mmr-presence-cnn.onnx') ? filemtime('../models/divisi-mmr-presence-cnn.onnx') : 0;
     $divisiCnnEnabled = $divisiBarlineOnnxVer > 0 && $divisiPairOnnxVer > 0;
+    $fullScoreBreakOnnxVer = file_exists('../models/fullscore-break-cnn.onnx') ? filemtime('../models/fullscore-break-cnn.onnx') : 0;
+    $fullScoreBreakMetaVer = file_exists('../models/fullscore-break-cnn.onnx.json') ? filemtime('../models/fullscore-break-cnn.onnx.json') : 0;
+    $fullScoreBarlineOnnxVer = file_exists('../models/fullscore-barline-cnn.onnx') ? filemtime('../models/fullscore-barline-cnn.onnx') : 0;
+    $fullScoreBarlineMetaVer = file_exists('../models/fullscore-barline-cnn.onnx.json') ? filemtime('../models/fullscore-barline-cnn.onnx.json') : 0;
+    $fullScoreCnnEnabled = $fullScoreBreakOnnxVer > 0 && $fullScoreBarlineOnnxVer > 0;
     $onnxWasmRoot = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/synpdf_182/editmode/synpdf-edit-mode.php'), '/\\') . '/vendor/onnxruntime/';
     $ortWasmScriptUrl = $onnxWasmRoot . 'ort.wasm.min.js?v=' . $ortJsVer;
     $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
@@ -88,17 +94,26 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
             mmrModelUrl: <?php echo $divisiMmrOnnxVer > 0 ? json_encode('../models/divisi-mmr-presence-cnn.onnx?v=' . $divisiMmrOnnxVer) : 'null'; ?>,
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>
         };
+        window.FullScoreCnnOnnxConfig = {
+            enabled: <?php echo $fullScoreCnnEnabled ? 'true' : 'false'; ?>,
+            breakModelUrl: <?php echo $fullScoreBreakOnnxVer > 0 ? json_encode('../models/fullscore-break-cnn.onnx?v=' . $fullScoreBreakOnnxVer) : 'null'; ?>,
+            breakMetaUrl: <?php echo $fullScoreBreakMetaVer > 0 ? json_encode('../models/fullscore-break-cnn.onnx.json?v=' . $fullScoreBreakMetaVer) : 'null'; ?>,
+            barlineModelUrl: <?php echo $fullScoreBarlineOnnxVer > 0 ? json_encode('../models/fullscore-barline-cnn.onnx?v=' . $fullScoreBarlineOnnxVer) : 'null'; ?>,
+            barlineMetaUrl: <?php echo $fullScoreBarlineMetaVer > 0 ? json_encode('../models/fullscore-barline-cnn.onnx.json?v=' . $fullScoreBarlineMetaVer) : 'null'; ?>,
+            wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>
+        };
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=10"></script>
     <script src="synpdf-edit-mode.js?v=121"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
+    <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
     <script src="multimeasure-rest-detect.js?v=5"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=7" defer></script>
     <script src="part-count-check.js?v=9" defer></script>
-    <script src="exception-review.js?v=15" defer></script>
+    <script src="exception-review.js?v=16" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>
@@ -1104,7 +1119,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                             <button id="run-piano-all-btn" type="button"
                                 data-idle-label="Regroup existing piano staves + heuristic barlines (all pages)">Regroup existing piano staves + heuristic barlines (all pages)</button>
                             <button id="run-fullscore-all-btn" type="button"
-                                data-idle-label="Regroup full score + heuristic barlines (all pages)">Regroup full score + heuristic barlines (all pages)</button>
+                                data-idle-label="Detect full score systems + barlines (all pages)">Detect full score systems + barlines (all pages)</button>
                         </div>
                         <p>Reviewed parts enter CNN training on submission. Use E to record a separate correction log.</p>
                         <button id="export-td-btn" type="button">Export training data JSON (expert)</button>

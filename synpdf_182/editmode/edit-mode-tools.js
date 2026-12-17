@@ -1390,6 +1390,11 @@ async function prepareBarlineDetectionModel() {
                     SynpdfDivisiCnn.isAvailable && SynpdfDivisiCnn.isAvailable()) {
                     tasks.push(SynpdfDivisiCnn.loadAsync().catch(function () {}));
                 }
+                if (typeof SynpdfFullScoreCnn !== 'undefined' &&
+                    typeof SynpdfFullScoreCnn.loadAsync === 'function' &&
+                    SynpdfFullScoreCnn.isAvailable && SynpdfFullScoreCnn.isAvailable()) {
+                    tasks.push(SynpdfFullScoreCnn.loadAsync().catch(function () {}));
+                }
                 return Promise.all(tasks);
             }).then(function () {
                 barlineModelPrepared = true;
@@ -1532,12 +1537,13 @@ function fitPageSystemsWithStandardGeometry(pageData, pageImageData, preserveRig
     });
 
     const systemRenderGeometry = fittedSystems.map(function (system) {
-        if (system.autoDivisi) return null;
+        if (system.autoDivisi || system.autoFullScore) return null;
         if (!systemSupportsRenderGeometryFit(system)) return null;
         return BarlineDetectV2.buildRenderGeometry(system, pixelData, stride, width);
     });
 
     pageData.cxs = fittedSystems.map(function (system, index) {
+        if (system.autoFullScore) return system;
         if (system.autoDivisi) {
             const staves = getDivisiSingleStaves(system, width);
             staves.forEach(function (staff) {
@@ -1566,7 +1572,7 @@ function fitPageSystemsWithStandardGeometry(pageData, pageImageData, preserveRig
 
 function removeDuplicateFittedStaves(pageData, seeds, diagnostics) {
     function sameStaff(a, b, seedA, seedB) {
-        if (a.autoDivisi || b.autoDivisi || !a.xs || !b.xs ||
+        if (a.autoDivisi || b.autoDivisi || a.autoFullScore || b.autoFullScore || !a.xs || !b.xs ||
             ![a.csl, a.csr, b.csl, b.csr].every(lines => Array.isArray(lines) && lines.length === 5)) return false;
 
         const left = Math.max(a.xs.x1, b.xs.x1), right = Math.min(a.xs.x2, b.xs.x2);
@@ -1835,7 +1841,9 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     var spatiumSource = (system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length >= 2)
         ? system.autoDivisi.staves[0]
         : system;
-    var spatium = typeof getSystemEstimatedSpatium === 'function' ? getSystemEstimatedSpatium(spatiumSource) : 0;
+    var spatium = (system && system.autoFullScore && Number.isFinite(system.autoFullScore.sp) && system.autoFullScore.sp > 0)
+        ? system.autoFullScore.sp
+        : (typeof getSystemEstimatedSpatium === 'function' ? getSystemEstimatedSpatium(spatiumSource) : 0);
     if (!Number.isFinite(spatium) || spatium <= 0) {
         var lines = system?.csl?.length >= 5 ? system.csl : (system?.cs || []);
         spatium = lines.length >= 2 ? Math.abs(lines[lines.length - 1] - lines[0]) / Math.max(1, lines.length - 1) : 7;
@@ -1930,12 +1938,13 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     nmsConflicts.sort(function (a, b) { return a.x - b.x; });
 
     var isDivisiCnn2 = !!(options.divisiCnn || (system && system.autoDivisi && system.autoDivisi.cnn === true && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === 2));
+    var isFullScoreCnn = !!(options.fullScoreCnn || (system && system.autoFullScore && system.autoFullScore.cnn === true));
     var sigOut = {
         t: round4(threshold),
         sp: Math.round(spatium * 100) / 100,
         gap: options.gapRecovered ? 1 : 0,
         trim: options.trimmedEnd ? 1 : 0,
-        divisi: (!isDivisiCnn2 && system && (system.autoDivisi || system.trainingDivisi)) ? 1 : 0,
+        divisi: (!isDivisiCnn2 && !isFullScoreCnn && system && (system.autoDivisi || system.trainingDivisi)) ? 1 : 0,
         acc: accepted,
         rej: rejected,
         nms: nmsConflicts
@@ -1943,6 +1952,17 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     if (isDivisiCnn2) {
         sigOut.divisiCnn = 1;
         if (Number.isFinite(options.pairProb)) sigOut.pairProb = round4(options.pairProb);
+    }
+    if (isFullScoreCnn) {
+        sigOut.fullScoreCnn = 1;
+        if (Number.isFinite(options.systemConf)) sigOut.systemConf = round4(options.systemConf);
+        else if (system && system.autoFullScore && Number.isFinite(system.autoFullScore.systemConf)) {
+            sigOut.systemConf = round4(system.autoFullScore.systemConf);
+        }
+        if (options.uncertainReason) sigOut.uncertainReason = options.uncertainReason;
+        else if (system && system.autoFullScore && system.autoFullScore.uncertainReason) {
+            sigOut.uncertainReason = system.autoFullScore.uncertainReason;
+        }
     }
     return sigOut;
 }
@@ -6743,12 +6763,18 @@ $(document).ready(function () {
                     var metaUrl = cfg.metadataUrl ? resolveUrl(cfg.metadataUrl) : null;
                     var divisiCfg = typeof window !== 'undefined' ? window.DivisiCnnOnnxConfig : null;
                     var divisiDetectUrl = findLoadedScriptUrl('divisi-cnn-detect.js');
+                    var fsCfg = typeof window !== 'undefined' ? window.FullScoreCnnOnnxConfig : null;
+                    var fsDetectUrl = findLoadedScriptUrl('fullscore-cnn-detect.js');
                     var mmrPresUrl = (mmrCfg && mmrCfg.enabled && mmrCfg.presenceModelUrl) ? resolveUrl(mmrCfg.presenceModelUrl) : null;
                     var mmrDigUrl = (mmrCfg && mmrCfg.enabled && mmrCfg.modelUrl) ? resolveUrl(mmrCfg.modelUrl) : null;
                     var divPairUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.pairModelUrl) ? resolveUrl(divisiCfg.pairModelUrl) : null;
                     var divBarUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.barlineModelUrl) ? resolveUrl(divisiCfg.barlineModelUrl) : null;
                     var divBarMetaUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.barlineMetaUrl) ? resolveUrl(divisiCfg.barlineMetaUrl) : null;
                     var divMmrUrl = (divisiCfg && divisiCfg.enabled && divisiCfg.mmrModelUrl) ? resolveUrl(divisiCfg.mmrModelUrl) : null;
+                    var fsBreakUrl = (fsCfg && fsCfg.enabled && fsCfg.breakModelUrl) ? resolveUrl(fsCfg.breakModelUrl) : null;
+                    var fsBreakMetaUrl = (fsCfg && fsCfg.enabled && fsCfg.breakMetaUrl) ? resolveUrl(fsCfg.breakMetaUrl) : null;
+                    var fsBarUrl = (fsCfg && fsCfg.enabled && fsCfg.barlineModelUrl) ? resolveUrl(fsCfg.barlineModelUrl) : null;
+                    var fsBarMetaUrl = (fsCfg && fsCfg.enabled && fsCfg.barlineMetaUrl) ? resolveUrl(fsCfg.barlineMetaUrl) : null;
 
                     var resps = await Promise.all([
                         fetch(synpdfUrl),
@@ -6761,7 +6787,11 @@ $(document).ready(function () {
                         divPairUrl ? fetch(divPairUrl).catch(function () { return null; }) : Promise.resolve(null),
                         divBarUrl ? fetch(divBarUrl).catch(function () { return null; }) : Promise.resolve(null),
                         divBarMetaUrl ? fetch(divBarMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null),
-                        divMmrUrl ? fetch(divMmrUrl).catch(function () { return null; }) : Promise.resolve(null)
+                        divMmrUrl ? fetch(divMmrUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        fsBreakUrl ? fetch(fsBreakUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        fsBreakMetaUrl ? fetch(fsBreakMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null),
+                        fsBarUrl ? fetch(fsBarUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        fsBarMetaUrl ? fetch(fsBarMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null)
                     ]);
                     if (!resps[0].ok || !resps[1].ok || !resps[2].ok) {
                         throw new Error('Failed to fetch page worker assets');
@@ -6778,6 +6808,10 @@ $(document).ready(function () {
                     var divBarBytes = (resps[8] && resps[8].ok) ? await resps[8].arrayBuffer() : null;
                     var divBarMeta = (resps[9] && resps[9].ok) ? await resps[9].json() : null;
                     var divMmrBytes = (resps[10] && resps[10].ok) ? await resps[10].arrayBuffer() : null;
+                    var fsBreakBytes = (resps[11] && resps[11].ok) ? await resps[11].arrayBuffer() : null;
+                    var fsBreakMeta = (resps[12] && resps[12].ok) ? await resps[12].json() : null;
+                    var fsBarBytes = (resps[13] && resps[13].ok) ? await resps[13].arrayBuffer() : null;
+                    var fsBarMeta = (resps[14] && resps[14].ok) ? await resps[14].json() : null;
 
                     var hc = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
                     var workerCount = Math.max(1, Math.min(Math.ceil(hc / 2), 6));
@@ -6798,6 +6832,10 @@ $(document).ready(function () {
                         'self._divBarSession = null;',
                         'self._divBarMeta = null;',
                         'self._divMmrSession = null;',
+                        'self._fsBreakSession = null;',
+                        'self._fsBreakMeta = null;',
+                        'self._fsBarSession = null;',
+                        'self._fsBarMeta = null;',
                         'self.onmessage = async function (event) {',
                         '  var msg = event.data;',
                         '  try {',
@@ -6806,6 +6844,7 @@ $(document).ready(function () {
                         '      importScripts(msg.runtimeUrl);',
                         '      importScripts(msg.barlineDetectUrl);',
                         '      if (msg.divisiDetectUrl) importScripts(msg.divisiDetectUrl);',
+                        '      if (msg.fsDetectUrl) importScripts(msg.fsDetectUrl);',
                         '      if (msg.mmrDetectUrl) importScripts(msg.mmrDetectUrl);',
                         '      (0, eval)(msg.editorDefs);',
                         '      if (self.ort && self.ort.env && self.ort.env.wasm) {',
@@ -6840,6 +6879,18 @@ $(document).ready(function () {
                         '      }',
                         '      if (msg.divMmrBuffer) {',
                         '        self._divMmrSession = await self.ort.InferenceSession.create(new Uint8Array(msg.divMmrBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '      }',
+                        '      self._fsBreakMeta = msg.fsBreakMeta || null;',
+                        '      self._fsBarMeta = msg.fsBarMeta || null;',
+                        '      if (msg.fsBreakBuffer) {',
+                        '        self._fsBreakSession = await self.ort.InferenceSession.create(new Uint8Array(msg.fsBreakBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '      }',
+                        '      if (msg.fsBarBuffer) {',
+                        '        self._fsBarSession = await self.ort.InferenceSession.create(new Uint8Array(msg.fsBarBuffer), {',
                         '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
                         '        });',
                         '      }',
@@ -6880,6 +6931,47 @@ $(document).ready(function () {
                         '      var tPage0 = performance.now();',
                         '      var pixelData = new Uint8ClampedArray(msg.buffer);',
                         '      var width = msg.width, height = msg.height, stride = msg.stride;',
+                        '      if (msg.mode === "full_score" && self.SynpdfFullScoreCnn && self._fsBreakSession && self._fsBarSession) {',
+                        '        var totalPx = width * height;',
+                        '        var grayBuf = new Uint8Array(totalPx);',
+                        '        for (var gp = 0, go = 0; gp < totalPx; gp++, go += 4) {',
+                        '          grayBuf[gp] = (pixelData[go] * 77 + pixelData[go + 1] * 150 + pixelData[go + 2] * 29) >> 8;',
+                        '        }',
+                        '        var fsOpts = {',
+                        '          breakPredictFn: async function (flatArr, count) {',
+                        '            var bs = self._fsBreakSession, bf = {};',
+                        '            bf[bs.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 96, 64, 1]);',
+                        '            var bo = await bs.run(bf, [bs.outputNames[0]]);',
+                        '            return bo[bs.outputNames[0]].data;',
+                        '          },',
+                        '          barlinePredictFn: async function (flatArr, count) {',
+                        '            var ls = self._fsBarSession, lf = {};',
+                        '            lf[ls.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 128, 32, 3]);',
+                        '            var lo = await ls.run(lf, [ls.outputNames[0]]);',
+                        '            return lo[ls.outputNames[0]].data;',
+                        '          }',
+                        '        };',
+                        '        if (self._fsBreakMeta && self._fsBreakMeta.crop_config && typeof self._fsBreakMeta.crop_config.threshold === "number") {',
+                        '          fsOpts.breakThreshold = self._fsBreakMeta.crop_config.threshold;',
+                        '        }',
+                        '        if (self._fsBarMeta && self._fsBarMeta.crop_config && typeof self._fsBarMeta.crop_config.threshold === "number") {',
+                        '          fsOpts.barlineThreshold = self._fsBarMeta.crop_config.threshold;',
+                        '        }',
+                        '        var fsRes = await self.SynpdfFullScoreCnn.detectFullScorePageAsync(grayBuf, width, height, fsOpts);',
+                        '        var fsPage = { cxs: fsRes.cxs || [], bxs: fsRes.bxs || [] };',
+                        '        if (msg.savedPartJumps) fsPage.partJumps = msg.savedPartJumps;',
+                        '        if (typeof buildSystemReviewSignals === "function" && fsPage.cxs.length) {',
+                        '          fsPage.reviewSignals = fsPage.cxs.map(function (sys, idx) {',
+                        '            return buildSystemReviewSignals(sys, fsPage.bxs[idx], (fsRes.diagnostics && fsRes.diagnostics[idx]) || [], {',
+                        '              threshold: fsRes.threshold,',
+                        '              fullScoreCnn: true',
+                        '            });',
+                        '          });',
+                        '        }',
+                        '        self.postMessage({ type: "result", id: msg.id, result: { ok: true, empty: fsPage.cxs.length === 0, pageData: fsPage, systemDiagnostics: fsRes.diagnostics || [], systemPerf: [], totalMs: performance.now() - tPage0 } });',
+                        '        pixelData = null; grayBuf = null;',
+                        '        return;',
+                        '      }',
                         '      self.opt$$module$synpdf = Object.assign({}, msg.opt, { onestf: 1 });',
                         '      self.skipn$$module$synpdf = parseInt(self.opt$$module$synpdf.skipn) || 0;',
                         '      self.witArr$$module$synpdf = [];',
@@ -7111,6 +7203,10 @@ $(document).ready(function () {
                             if (dbBuf) transfers.push(dbBuf);
                             var dmBuf = divMmrBytes ? (isLast ? divMmrBytes : divMmrBytes.slice(0)) : null;
                             if (dmBuf) transfers.push(dmBuf);
+                            var fsBrkBuf = fsBreakBytes ? (isLast ? fsBreakBytes : fsBreakBytes.slice(0)) : null;
+                            if (fsBrkBuf) transfers.push(fsBrkBuf);
+                            var fsBarBuf = fsBarBytes ? (isLast ? fsBarBytes : fsBarBytes.slice(0)) : null;
+                            if (fsBarBuf) transfers.push(fsBarBuf);
 
                             worker.postMessage({
                                 type: 'init',
@@ -7119,6 +7215,7 @@ $(document).ready(function () {
                                 runtimeUrl: runtimeUrl,
                                 barlineDetectUrl: barlineDetectUrl,
                                 divisiDetectUrl: divisiDetectUrl,
+                                fsDetectUrl: fsDetectUrl,
                                 mmrDetectUrl: mmrDetectUrl,
                                 editorDefs: editorDefs,
                                 barlineMeta: barlineMeta,
@@ -7129,7 +7226,11 @@ $(document).ready(function () {
                                 divPairBuffer: dpBuf,
                                 divBarBuffer: dbBuf,
                                 divBarMeta: divBarMeta,
-                                divMmrBuffer: dmBuf
+                                divMmrBuffer: dmBuf,
+                                fsBreakBuffer: fsBrkBuf,
+                                fsBreakMeta: fsBreakMeta,
+                                fsBarBuffer: fsBarBuf,
+                                fsBarMeta: fsBarMeta
                             }, transfers);
                         }));
                     }
@@ -7228,6 +7329,50 @@ $(document).ready(function () {
 
         let pageData = deMetriek$$module$synpdf[pagenum];
         if (pageData) pageData = JSON.parse(JSON.stringify(pageData));
+        if (runMode === 'full_score') {
+            if (typeof SynpdfFullScoreCnn === 'undefined' || !SynpdfFullScoreCnn.isAvailable()) {
+                return runCurrentPageFullScoreNormalize(options);
+            }
+            const fsPixelData = pageImageData.pixelData;
+            const fsWidth = pageImageData.width;
+            const fsHeight = pageImageData.height || Math.floor(fsPixelData.length / pageImageData.stride);
+            if (!fsPixelData || !fsPixelData.length) {
+                alert('Pixel data extraction failed. Please reload the page.');
+                return false;
+            }
+            if (!options.skipProgressYield) {
+                await updateBarlineDetectionProgress(pagenum, 0, 0);
+            }
+            if (options.isCurrent && !options.isCurrent()) return false;
+            const totalPx = fsWidth * fsHeight;
+            const gray = new Uint8Array(totalPx);
+            for (var gi = 0, go = 0; gi < totalPx; gi++, go += 4) {
+                gray[gi] = (fsPixelData[go] * 77 + fsPixelData[go + 1] * 150 + fsPixelData[go + 2] * 29) >> 8;
+            }
+            const fsRes = await SynpdfFullScoreCnn.detectFullScorePageAsync(gray, fsWidth, fsHeight);
+            if (options.isCurrent && !options.isCurrent()) return false;
+            const savedJumps = pageData && pageData.partJumps ? JSON.parse(JSON.stringify(pageData.partJumps)) : null;
+            const fsPage = { cxs: fsRes.cxs || [], bxs: fsRes.bxs || [] };
+            if (savedJumps) fsPage.partJumps = savedJumps;
+            if (typeof buildSystemReviewSignals === 'function' && fsPage.cxs.length) {
+                fsPage.reviewSignals = fsPage.cxs.map(function (sys, idx) {
+                    return buildSystemReviewSignals(sys, fsPage.bxs[idx], (fsRes.diagnostics && fsRes.diagnostics[idx]) || [], {
+                        threshold: fsRes.threshold,
+                        fullScoreCnn: true
+                    });
+                });
+            }
+            if (!acceptPage(fsPage, fsRes.diagnostics || [], [])) return false;
+            if (!options.skipPersist && !persistMetricData()) {
+                alert("Failed to save full-score barline data to storage.");
+                return false;
+            }
+            if (!options.suppressRefresh) {
+                requestRefresh({ preferLiveData: true });
+            }
+            return true;
+        }
+
         if (runMode === 'cnn_only') {
             const divisiSingles = pageData && pageData.divisiSingles;
             if (!options.skipProgressYield) {
@@ -7490,13 +7635,20 @@ $(document).ready(function () {
 
     async function runCurrentPageBarlineDetection() {
         if (batchDetectionInProgress || divisiSplitInProgress) return;
+        const currentName = (typeof scoreFnm$$module$synpdf === 'string' && scoreFnm$$module$synpdf) ||
+            (typeof pdfFnm$$module$synpdf === 'string' && pdfFnm$$module$synpdf) || '';
+        const useFullScore = !!(typeof window !== 'undefined' && window.SynpdfAutoBarlines &&
+            typeof window.SynpdfAutoBarlines.isFullScore === 'function' &&
+            window.SynpdfAutoBarlines.isFullScore(currentName) &&
+            typeof SynpdfFullScoreCnn !== 'undefined' && SynpdfFullScoreCnn.isAvailable());
+        const pageMode = useFullScore ? 'full_score' : 'cnn_only';
         batchDetectionInProgress = true;
         startBarlineDetectionProgress(1);
-        setBatchButtonState(true, getDisplayedPageNumber(), getDisplayedPageNumber(), 'cnn_page');
+        setBatchButtonState(true, getDisplayedPageNumber(), getDisplayedPageNumber(), useFullScore ? 'fullscore' : 'cnn_page');
         var error = null;
         try {
             await prepareBarlineDetectionModel();
-            if (!await runPageBarlineDetection('cnn_only')) error = 'Could not process the current page.';
+            if (!await runPageBarlineDetection(pageMode)) error = 'Could not process the current page.';
         } catch (err) {
             error = err.message;
             console.error('Current-page barline detection aborted:', err);
@@ -7511,7 +7663,8 @@ $(document).ready(function () {
         options = options || {};
         var isCurrent = options.isCurrent || function () { return true; };
         if (batchDetectionInProgress || divisiSplitInProgress) return;
-        if (runMode !== 'cnn_only') return;
+        if (runMode !== 'cnn_only' && runMode !== 'full_score') return;
+        var isFullScoreMode = runMode === 'full_score';
 
         var sourceDoc = (typeof pdfDoc$$module$synpdf !== 'undefined' && pdfDoc$$module$synpdf && typeof pdfDoc$$module$synpdf.getPage === 'function')
             ? pdfDoc$$module$synpdf
@@ -7564,7 +7717,7 @@ $(document).ready(function () {
                 await prepareBarlineDetectionModel();
                 for (var pageNum = 1; pageNum <= lastPage; pageNum++) {
                     if (!isCurrent()) return false;
-                    setBatchButtonState(true, pageNum, lastPage, 'cnn');
+                    setBatchButtonState(true, pageNum, lastPage, isFullScoreMode ? 'fullscore' : 'cnn');
                     await updateBarlineDetectionProgress(pageNum, 0, 0);
                     if (getDisplayedPageNumber() !== pageNum) {
                         await goToRenderedPage(pageNum, { forceRerender: true, isCurrent: isCurrent });
@@ -7573,7 +7726,7 @@ $(document).ready(function () {
                     // Navigation restores per-page options, including onestf. Apply
                     // single-staff mode on each page and rebuild immediately before
                     // inference, exactly as the current-page CNN button does.
-                    setSingleStaffMode(true);
+                    if (!isFullScoreMode) setSingleStaffMode(true);
                     var pageOptions = { suppressRefresh: true };
                     if (pendingPages) Object.assign(pageOptions, { pendingPages, skipPersist: true });
                     if (options.automatic) Object.assign(pageOptions, { allowEmptyPages: true, isCurrent: isCurrent });
@@ -7753,7 +7906,7 @@ $(document).ready(function () {
             }
             if (!isCurrent()) return false;
 
-            setSingleStaffMode(true);
+            if (!isFullScoreMode) setSingleStaffMode(true);
             var nextProcessPage = 1;
             var pipelineError = null;
             var pageConcurrency = pageWorkerPool
@@ -7763,14 +7916,14 @@ $(document).ready(function () {
             var scoreNameForGap = typeof scoreFnm$$module$synpdf === 'string' ? scoreFnm$$module$synpdf : '';
             var pdfNameForGap = typeof pdfFnm$$module$synpdf === 'string' ? pdfFnm$$module$synpdf : '';
             var partExclusionFn = typeof window !== 'undefined' && window.SynpdfAutoBarlines && window.SynpdfAutoBarlines.exclusion;
-            var allowGapRecovery = !!(partExclusionFn && !partExclusionFn(scoreNameForGap) && !partExclusionFn(pdfNameForGap));
+            var allowGapRecovery = !isFullScoreMode && !!(partExclusionFn && !partExclusionFn(scoreNameForGap) && !partExclusionFn(pdfNameForGap));
 
             async function runPagePipelineWorker() {
                 while (isCurrent() && !pipelineError && nextProcessPage <= lastPage) {
                     var pNum = nextProcessPage++;
                     var pageImageData = await takeRenderedPage(pNum);
                     if (!isCurrent() || pipelineError) break;
-                    setBatchButtonState(true, Math.min(lastPage, barlineDetectionProgress.completedPages + 1), lastPage, 'cnn');
+                    setBatchButtonState(true, Math.min(lastPage, barlineDetectionProgress.completedPages + 1), lastPage, isFullScoreMode ? 'fullscore' : 'cnn');
                     var ok = false;
                     if (pageWorkerPool) {
                         var existingPage = deMetriek$$module$synpdf[pNum];
@@ -7780,6 +7933,7 @@ $(document).ready(function () {
                         }
                         var workerRes = await pageWorkerPool.processPage({
                             pNum: pNum,
+                            mode: runMode,
                             width: pageImageData.width,
                             height: pageImageData.height || Math.floor(pageImageData.pixelData.length / pageImageData.stride),
                             stride: pageImageData.stride,
@@ -7789,7 +7943,7 @@ $(document).ready(function () {
                             divisiSingles: existingPage && existingPage.divisiSingles ? JSON.parse(JSON.stringify(existingPage.divisiSingles)) : null,
                             savedPartJumps: existingPage && existingPage.partJumps ? JSON.parse(JSON.stringify(existingPage.partJumps)) : null,
                             allowGapRecovery: allowGapRecovery,
-                            allowEmptyPages: !!options.automatic,
+                            allowEmptyPages: !!options.automatic || isFullScoreMode,
                             cnnThreshold: 0.534
                         });
                         pageImageData.pixelData = null;
@@ -8026,6 +8180,9 @@ $(document).ready(function () {
 
     async function runAllPagesFullScoreNormalize() {
         if (batchDetectionInProgress || divisiSplitInProgress) return;
+        if (typeof SynpdfFullScoreCnn !== 'undefined' && SynpdfFullScoreCnn.isAvailable()) {
+            return runAllPagesBarlineDetection('full_score');
+        }
         if (typeof deMetriek$$module$synpdf === 'undefined' || !deMetriek$$module$synpdf || deMetriek$$module$synpdf.length <= 1) {
             alert('No metric data loaded.');
             return;

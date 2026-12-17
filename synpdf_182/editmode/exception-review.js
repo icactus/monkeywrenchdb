@@ -37,6 +37,7 @@
 
     const KIND_ORDER = {
         divisi_pair_check: 0,
+        fullscore_system_check: 0,
         borderline_reject: 1,
         low_accept: 2,
         nms_conflict: 3,
@@ -51,6 +52,7 @@
 
     const KIND_GROUP_LABELS = {
         divisi_pair_check: 'Divisi pairs',
+        fullscore_system_check: 'Score systems',
         borderline_reject: 'Missed barlines',
         low_accept: 'Uncertain barlines',
         nms_conflict: 'Close barlines',
@@ -119,9 +121,14 @@
             system.autoDivisi.staves.length === 2 && (system.autoDivisi.cnn === true || sig?.divisiCnn === 1));
     }
 
+    function isFullScoreCnnSystem(system, sig) {
+        return !!(system && ((system.autoFullScore && system.autoFullScore.cnn === true) || sig?.fullScoreCnn === 1));
+    }
+
     function isDivisiSystem(system, sig, medianSingleHeight) {
         if (!system || typeof system !== 'object') return false;
         if (isTwoStaffCnnDivisi(system, sig)) return false;
+        if (isFullScoreCnnSystem(system, sig)) return false;
         if (system.autoDivisi || system.trainingDivisi || sig?.divisi) return true;
         const lines = Array.isArray(system.cs) ? system.cs : [];
         if (lines.length > 5) return true;
@@ -187,6 +194,31 @@
                             risk: 0.90 + (1 - pairProbVal) * 0.1,
                             label: 'Check divisi pair',
                             detail: `Paired as 2-staff divisi (edge confidence ${(pairProbVal * 100).toFixed(0)}%). Keep if these staves belong together, or click "Not a divisi" to split into 2 single staves without logging a barline hard case.`
+                        });
+                    }
+                }
+
+                // 0b. Borderline full-score multi-system boundary check
+                const isFsCnn = isFullScoreCnnSystem(system, sig);
+                const sysConfVal = Number.isFinite(sig?.systemConf) ? sig.systemConf
+                    : (Number.isFinite(system?.autoFullScore?.systemConf) ? system.autoFullScore.systemConf : null);
+                if (isFsCnn && sysConfVal !== null && sysConfVal < 0.85) {
+                    const id = `p${pageNumber}:s${systemIndex}:fullscore_system_check`;
+                    if (!dismissed.has(id)) {
+                        const reason = sig?.uncertainReason || system?.autoFullScore?.uncertainReason || '';
+                        items.push({
+                            id,
+                            kind: 'fullscore_system_check',
+                            page: pageNumber,
+                            systemIndex,
+                            x: (leftAbs + rightAbs) / 2,
+                            x0: leftAbs,
+                            x1: rightAbs,
+                            systemConf: sysConfVal,
+                            spatium,
+                            risk: 0.88 + (1 - sysConfVal) * 0.1,
+                            label: 'Check score system grouping',
+                            detail: `System grouping confidence ${(sysConfVal * 100).toFixed(0)}%${reason ? ` (${reason.replace('_', ' ')})` : ''}. Keep if grouped correctly, or jump to page and use Y to adjust.`
                         });
                     }
                 }
@@ -577,9 +609,12 @@
         const existingIdx = nextList.findIndex(ev =>
             ev && ev.page === pageNumber && Math.abs(ev.x - x1000) <= 2 && Math.abs(ev.y - y1000) <= 6);
         const isDivisi2 = isTwoStaffCnnDivisi(system, sig);
-        const entry = isDivisi2
-            ? { page: pageNumber, x: x1000, y: y1000, label, divisi: 1 }
-            : { page: pageNumber, x: x1000, y: y1000, label };
+        const isFullScore = isFullScoreCnnSystem(system, sig);
+        const entry = isFullScore
+            ? { page: pageNumber, x: x1000, y: y1000, label, fullScore: 1 }
+            : (isDivisi2
+                ? { page: pageNumber, x: x1000, y: y1000, label, divisi: 1 }
+                : { page: pageNumber, x: x1000, y: y1000, label });
         if (existingIdx >= 0) nextList[existingIdx] = entry;
         else nextList.push(entry);
         metrics[1].reviewHardCases = nextList;
@@ -1000,7 +1035,7 @@
             const sh = Math.max(20, ey - sy);
 
             let sx, ex;
-            if (item.kind === 'gap_staff' || item.kind === 'divisi_pair_check') {
+            if (item.kind === 'gap_staff' || item.kind === 'divisi_pair_check' || item.kind === 'fullscore_system_check') {
                 sx = Math.max(0, Math.floor((item.x0 || 0) - item.spatium * 3));
                 ex = Math.min(pageCanvas.width, Math.ceil((item.x1 || pageCanvas.width) + item.spatium * 3));
             } else if (item.kind === 'wide_measure' || MMR_KINDS.has(item.kind)) {
@@ -1509,6 +1544,11 @@
             if (state.pinnedItem) {
                 leftGroup.append(
                     makeBtn('Done / Next', 'A', 'er-btn-primary', actConfirm)
+                );
+            } else if (item.kind === 'fullscore_system_check') {
+                leftGroup.append(
+                    makeBtn('System looks right', 'A', 'er-btn-primary', actConfirm),
+                    makeBtn('Edit on page (Y)', 'E', '', actJumpAndClose)
                 );
             } else if (item.kind === 'divisi_pair_check') {
                 leftGroup.append(
