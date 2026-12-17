@@ -767,6 +767,7 @@
                     <input type="text" id="save-piece-display" style="width:100%;background:#f5f5f5" readonly value="${currentPieceName}">
                     <input type="hidden" id="save-piece-id" value="${currentPieceId}">
                 </div>
+                <p style="margin:0 0 12px;font-size:12px;color:#555">Fill in at least one of Conductor/Performer or Ensemble, plus Year.</p>
                 <div style="margin-bottom:10px">
                     <label style="display:block">Conductor/Performer:</label>
                     <input type="text" id="save-conductor" style="width:100%" placeholder="e.g. Karajan, 小澤征爾">
@@ -776,7 +777,7 @@
                     <input type="text" id="save-ensemble" style="width:100%" placeholder="e.g. Berlin Philharmonic">
                 </div>
                 <div style="margin-bottom:10px">
-                    <label style="display:block">Year:</label>
+                    <label style="display:block">Year: <span style="color:#c00">*</span></label>
                     <input type="text" id="save-year" style="width:100%" placeholder="YYYY">
                 </div>
                 <div style="text-align:right; margin-top:20px">
@@ -817,8 +818,14 @@
             alert("Error: No piece selected. Cannot save.");
             return;
         }
-        if (!conductor || !ensemble) {
-            alert("Please fill in Conductor and Ensemble.");
+        if (!conductor && !ensemble) {
+            alert("Please fill in either Conductor/Performer or Ensemble.");
+            return;
+        }
+        const maxYear = new Date().getFullYear();
+        const parsedYear = Number(year);
+        if (!/^\d{4}$/.test(year) || parsedYear < 1900 || parsedYear > maxYear) {
+            alert(`Please enter a valid 4-digit Year (1900–${maxYear}).`);
             return;
         }
 
