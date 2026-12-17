@@ -5530,6 +5530,87 @@ function getDivisiSingleStaves(system, width) {
     });
 }
 
+async function splitAutoFullScoreSystem(pageNumber, systemIndex, splitY, image) {
+    var detectButton = document.getElementById('run-cnn-btn');
+    if (divisiSplitInProgress || (detectButton && detectButton.disabled) ||
+        (typeof rendering$$module$synpdf !== 'undefined' && rendering$$module$synpdf)) return false;
+    if (typeof SynpdfFullScoreCnn === 'undefined' || typeof SynpdfFullScoreCnn.splitMemberStavesAtY !== 'function' ||
+        typeof SynpdfFullScoreCnn.detectFullScoreGroupsAsync !== 'function') return false;
+    var data = MetricStore.getMetricData(), page = data && data[pageNumber];
+    var system = page && page.cxs && page.cxs[systemIndex];
+    if (!system || !system.autoFullScore || !Array.isArray(system.autoFullScore.staves) || system.autoFullScore.staves.length < 2) {
+        return false;
+    }
+    var halves = SynpdfFullScoreCnn.splitMemberStavesAtY(system, splitY, image.width);
+    if (!halves) {
+        alert('Click in the gap between the upper and lower systems to split them.');
+        return false;
+    }
+    var originalPage = JSON.stringify(page), canvas = getCurrentPageCanvas();
+    divisiSplitInProgress = true;
+    startBarlineDetectionProgress(1);
+    setBatchButtonState(true, pageNumber, pageNumber, 'fullscore');
+    var error = null;
+    try {
+        if (typeof SynpdfFullScoreCnn.loadAsync === 'function') {
+            await SynpdfFullScoreCnn.loadAsync();
+        }
+        await updateBarlineDetectionProgress(pageNumber, 0, 2);
+        var fsHeight = image.height || Math.floor(image.pixelData.length / image.stride);
+        var totalPx = image.width * fsHeight;
+        var gray = new Uint8Array(totalPx);
+        for (var gp = 0, go = 0; gp < totalPx; gp++, go += 4) {
+            gray[gp] = (image.pixelData[go] * 77 + image.pixelData[go + 1] * 150 + image.pixelData[go + 2] * 29) >> 8;
+        }
+        var res = await SynpdfFullScoreCnn.detectFullScoreGroupsAsync(gray, image.width, fsHeight, halves);
+        if (!res || !Array.isArray(res.cxs) || res.cxs.length !== 2) {
+            throw new Error('Could not re-detect barlines for the split systems.');
+        }
+        var current = MetricStore.getMetricData();
+        if (getDisplayedPageNumber() !== pageNumber || getCurrentPageCanvas() !== canvas ||
+            !current || JSON.stringify(current[pageNumber]) !== originalPage) {
+            throw new Error('The page changed while splitting the system. Please try again.');
+        }
+        var beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && current[1]?.partJumps &&
+            (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(current) : true)
+            ? MetricStore.clone(current) : null;
+        page.cxs.splice.apply(page.cxs, [systemIndex, 1].concat(res.cxs));
+        page.bxs.splice.apply(page.bxs, [systemIndex, 1].concat(res.bxs));
+        if (Array.isArray(page.reviewSignals) && typeof buildSystemReviewSignals === 'function') {
+            var newSigs = res.cxs.map(function (sys, idx) {
+                return buildSystemReviewSignals(sys, res.bxs[idx], (res.diagnostics && res.diagnostics[idx]) || [], {
+                    threshold: res.threshold,
+                    fullScoreCnn: true
+                });
+            });
+            page.reviewSignals.splice.apply(page.reviewSignals, [systemIndex, 1].concat(newSigs));
+        }
+        current[pageNumber] = page;
+        if (beforePartJumps) {
+            SynpdfPartJumps.rebase(beforePartJumps, current);
+        }
+        if (!MetricStore.setMetricData(current, { clone: false })) throw new Error('Could not save the split full-score systems.');
+        if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+            document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
+        }
+        if (typeof SynpdfCorrectionTools !== 'undefined' && SynpdfCorrectionTools.replaceSystemBaselinesForPage) {
+            SynpdfCorrectionTools.replaceSystemBaselinesForPage(pageNumber, page, systemIndex, res.diagnostics || []);
+        }
+        requestRefresh({ preferLiveData: true });
+        await updateBarlineDetectionProgress(pageNumber, 2, 2);
+        return true;
+    } catch (err) {
+        error = err.message;
+        console.error('Full-score split failed:', err);
+        alert(error);
+        return false;
+    } finally {
+        divisiSplitInProgress = false;
+        setBatchButtonState(false);
+        finishBarlineDetectionProgress(error);
+    }
+}
+
 async function splitAutoDivisiSystem(pageNumber, systemIndex, image) {
     var detectButton = document.getElementById('run-cnn-btn');
     if (divisiSplitInProgress || (detectButton && detectButton.disabled) ||
@@ -5880,6 +5961,14 @@ function handleYCxs(event) {
     var systemIndex = findNearestSystemIndexForPoint(pageData[pagenum], pagenum, x, y);
     var system = systemIndex >= 0 ? pageData[pagenum].cxs[systemIndex] : null;
     var existingBarlines = systemIndex >= 0 && pageData[pagenum].bxs ? pageData[pagenum].bxs[systemIndex] : null;
+    if (system && system.autoFullScore && Array.isArray(system.autoFullScore.staves) && system.autoFullScore.staves.length >= 2 &&
+        x >= system.xs.x1 && x <= system.xs.x2) {
+        var fsBounds = getSystemTopBottomAtX(system, x);
+        if (y >= fsBounds.top && y <= fsBounds.bottom) {
+            splitAutoFullScoreSystem(pagenum, systemIndex, y, pageImageData);
+            return true;
+        }
+    }
     if (system && system.autoDivisi && x >= system.xs.x1 && x <= system.xs.x2) {
         var groupBounds = getSystemTopBottomAtX(system, x);
         if (y >= groupBounds.top && y <= groupBounds.bottom) {

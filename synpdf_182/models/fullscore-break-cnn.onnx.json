@@ -1,1 +1,1 @@
-{"input_shape":[96,64,1],"bands":[36,24,36],"crop_config":{"left_w":40,"right_w":24,"x_left_sp":3.2,"x_right_sp":1.8,"threshold":0.7}}
+{"input_shape":[96,64,1],"bands":[36,24,36],"crop_config":{"left_w":40,"right_w":24,"x_left_sp":3.2,"x_right_sp":1.8,"threshold":0.5}}

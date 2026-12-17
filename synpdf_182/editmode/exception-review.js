@@ -625,6 +625,10 @@
         return !!(system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length >= 2);
     }
 
+    function isSplittableAutoFullScore(system) {
+        return !!(system && system.autoFullScore && Array.isArray(system.autoFullScore.staves) && system.autoFullScore.staves.length >= 2);
+    }
+
     function purgeHardCasesForSystemInMetrics(metrics, pageNumber, system) {
         if (!Array.isArray(metrics) || !(metrics[0] > 0) || !metrics[1] || !Array.isArray(metrics[1].reviewHardCases)) {
             return null;
@@ -1329,6 +1333,125 @@
 
     let splitDivisiBusy = false;
 
+    function toggleFullScoreSplitMode(forceVal) {
+        const next = typeof forceVal === 'boolean' ? forceVal : !state.fullScoreSplitMode;
+        state.fullScoreSplitMode = next;
+        if (stripCanvas) stripCanvas.classList.toggle('is-split-mode', next);
+        if (noticeEl) {
+            if (next) {
+                noticeEl.textContent = 'Split mode: click the horizontal gap between the two merged systems in the preview to split them and re-detect barlines (press U or Esc to cancel).';
+                noticeEl.hidden = false;
+            } else {
+                noticeEl.hidden = true;
+            }
+        }
+        const item = getActiveItem();
+        if (item) buildActionButtons(item);
+    }
+
+    async function actSplitFullScoreAtY(splitY) {
+        const item = getActiveItem();
+        if (!item || splitDivisiBusy) return;
+        const metrics = getMetrics();
+        const page = metrics?.[item.page];
+        const system = page?.cxs?.[item.systemIndex];
+        if (!isSplittableAutoFullScore(system)) return;
+        const fsMod = window.SynpdfFullScoreCnn;
+        if (!fsMod || typeof fsMod.splitMemberStavesAtY !== 'function' || typeof fsMod.detectFullScoreGroupsAsync !== 'function') return;
+
+        const metricWidth = metrics[0] || 2000;
+        const halves = fsMod.splitMemberStavesAtY(system, splitY, metricWidth);
+        if (!halves) {
+            if (noticeEl) {
+                noticeEl.textContent = 'Click in the horizontal gap between the upper and lower systems so at least one staff is above and below the split.';
+                noticeEl.hidden = false;
+            }
+            return;
+        }
+
+        state.fullScoreSplitMode = false;
+        if (stripCanvas) stripCanvas.classList.remove('is-split-mode');
+        splitDivisiBusy = true;
+        if (loadingEl) {
+            loadingEl.textContent = 'Splitting systems and re-detecting barlines…';
+            loadingEl.hidden = false;
+        }
+        try {
+            const pageCanvas = await renderPdfPageOffscreen(item.page, metricWidth);
+            if (!pageCanvas) throw new Error('Could not render page for splitting systems.');
+            const ctx = pageCanvas.getContext('2d', { willReadFrequently: true });
+            const pixelData = ctx.getImageData(0, 0, pageCanvas.width, pageCanvas.height).data;
+            const totalPx = pageCanvas.width * pageCanvas.height;
+            const gray = new Uint8Array(totalPx);
+            for (let i = 0, o = 0; i < totalPx; i++, o += 4) {
+                gray[i] = (pixelData[o] * 77 + pixelData[o + 1] * 150 + pixelData[o + 2] * 29) >> 8;
+            }
+            if (typeof fsMod.loadAsync === 'function') {
+                try { await fsMod.loadAsync(); } catch (_e) { /* already loaded */ }
+            }
+            const res = await fsMod.detectFullScoreGroupsAsync(gray, pageCanvas.width, pageCanvas.height, halves);
+            if (!res || !Array.isArray(res.cxs) || res.cxs.length !== 2) {
+                throw new Error('Could not detect barlines for the split systems.');
+            }
+            const newSigs = res.cxs.map((sys, idx) =>
+                typeof window.buildSystemReviewSignals === 'function'
+                    ? window.buildSystemReviewSignals(sys, res.bxs[idx], (res.diagnostics && res.diagnostics[idx]) || [], {
+                        threshold: res.threshold,
+                        fullScoreCnn: true
+                    })
+                    : null
+            );
+
+            const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
+            const beforePage = JSON.parse(JSON.stringify(page));
+            const beforeHardCases = Array.isArray(metrics[1]?.reviewHardCases)
+                ? metrics[1].reviewHardCases.map(ev => ({ ...ev }))
+                : null;
+            page.cxs.splice(item.systemIndex, 1, ...res.cxs);
+            page.bxs.splice(item.systemIndex, 1, ...res.bxs);
+            if (Array.isArray(page.reviewSignals)) {
+                page.reviewSignals.splice(item.systemIndex, 1, ...newSigs);
+            }
+            if (!rebaseJumpsOrRollback(beforeMetrics, metrics, () => {
+                metrics[item.page] = beforePage;
+                restoreHardCasesInMetrics(metrics, beforeHardCases);
+            })) return;
+
+            state.pinnedItem = null;
+            state.stats.confirmed++;
+            recordUndo({
+                type: 'split_divisi',
+                id: item.id,
+                stat: 'confirmed',
+                pageNumber: item.page,
+                beforePage,
+                beforeHardCases,
+                hasHardCase: false
+            });
+            if (window.SynpdfCorrectionTools?.replaceSystemBaselinesForPage) {
+                try {
+                    window.SynpdfCorrectionTools.replaceSystemBaselinesForPage(item.page, metrics[item.page], item.systemIndex, res.diagnostics || []);
+                } catch (_e) { /* optional */ }
+            }
+            persistMetricsAfterEdit(item.page, null);
+            recomputeQueue(false);
+            renderDialog();
+            updateTriggerButton();
+        } catch (err) {
+            console.error('[ExceptionReview] Split full-score systems failed:', err);
+            if (noticeEl) {
+                noticeEl.textContent = 'Could not split systems: ' + (err && err.message ? err.message : err);
+                noticeEl.hidden = false;
+            }
+        } finally {
+            splitDivisiBusy = false;
+            if (loadingEl) {
+                loadingEl.textContent = 'Rendering staff strip…';
+                loadingEl.hidden = true;
+            }
+        }
+    }
+
     async function actSplitNotDivisi() {
         const item = getActiveItem();
         if (!item || splitDivisiBusy) return;
@@ -1477,6 +1600,8 @@
 
     function actStep(delta) {
         state.pinnedItem = null;
+        state.fullScoreSplitMode = false;
+        if (stripCanvas) stripCanvas.classList.remove('is-split-mode');
         if (!state.queue.length) {
             renderDialog();
             return;
@@ -1512,6 +1637,13 @@
         if (!crop || !stripCanvas) return;
         const rect = stripCanvas.getBoundingClientRect();
         if (!(rect.width > 0)) return;
+        if (state.fullScoreSplitMode) {
+            if (!(rect.height > 0)) return;
+            const canvasY = (event.clientY - rect.top) * (stripCanvas.height / rect.height);
+            const metricY = crop.sy + canvasY / crop.destScale;
+            actSplitFullScoreAtY(metricY);
+            return;
+        }
         const canvasX = (event.clientX - rect.left) * (stripCanvas.width / rect.width);
         const metricX = crop.sx + canvasX / crop.destScale;
         const item = crop.item;
@@ -1678,6 +1810,14 @@
                 const activeSys = activeMetrics?.[item.page]?.cxs?.[item.systemIndex];
                 if (isSplittableAutoDivisi(activeSys)) {
                     leftGroup.append(makeBtn('Not a divisi', 'U', 'er-btn-secondary', actSplitNotDivisi, splitDivisiBusy));
+                } else if (isSplittableAutoFullScore(activeSys)) {
+                    leftGroup.append(makeBtn(
+                        state.fullScoreSplitMode ? 'Cancel split' : 'Split systems',
+                        'U',
+                        state.fullScoreSplitMode ? 'er-btn-danger' : 'er-btn-secondary',
+                        () => toggleFullScoreSplitMode(),
+                        splitDivisiBusy
+                    ));
                 }
             }
             leftGroup.append(makeBtn('Open on page', 'O', '', actOpenOnPage));
@@ -2018,6 +2158,10 @@
         if (state.open && event.key === 'Escape') {
             event.preventDefault();
             event.stopImmediatePropagation();
+            if (state.fullScoreSplitMode) {
+                toggleFullScoreSplitMode(false);
+                return;
+            }
             closeDialog();
             return;
         }
@@ -2067,6 +2211,10 @@
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 actSplitNotDivisi();
+            } else if (isSplittableAutoFullScore(activeSys)) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                toggleFullScoreSplitMode();
             }
         } else if (/^[0-9]$/.test(key) && MMR_KINDS.has(item.kind)) {
             const numInput = dialog?.querySelector('.er-mmr-input');

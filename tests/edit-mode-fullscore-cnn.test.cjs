@@ -256,3 +256,68 @@ test('Exception Review includes full-score CNN systems and surfaces uncertain sy
     assert.equal(singleLayout.scrollable, false);
     assert(singleLayout.dh <= 340);
 });
+
+test('wide-margin gap-spine gate prevents false merging two separate systems even if Stage-1 CNN outputs 0.95', async () => {
+    const mod = loadFullScoreModule();
+    const gray = makeSyntheticScorePage({
+        systems: [[140, 240, 340], [660, 760, 860]],
+        barXs: [350, 620, 860]
+    });
+    const staves = mod.discoverFullScoreStaves(gray, 1200, 1600);
+    assert.equal(staves.length, 6);
+
+    // Deliberately hostile CNN that guesses 0.95 ("same system") for EVERY pair including the blank inter-system gap!
+    const alwaysMergeCnn = async (_flat, count) => new Float32Array(count).fill(0.95);
+    const groups = await mod.groupFullScoreSystemsAsync(gray, 1200, 1600, staves, {
+        breakPredictFn: alwaysMergeCnn,
+        breakThreshold: 0.5
+    });
+    assert.equal(groups.length, 2, `gap-spine gate must separate blank inter-system break; got ${groups.length} groups`);
+    assert.equal(groups[0].staves.length, 3);
+    assert.equal(groups[1].staves.length, 3);
+});
+
+test('splitMemberStavesAtY and detectFullScoreGroupsAsync cleanly split a merged full-score system into 2 systems', async () => {
+    const mod = loadFullScoreModule();
+    const gray = makeSyntheticScorePage({
+        systems: [[140, 240, 340], [660, 760, 860]],
+        barXs: [350, 620, 860]
+    });
+    const staves = mod.discoverFullScoreStaves(gray, 1200, 1600);
+    const fakeMerged = {
+        cs: [140, 900],
+        xs: { x1: 120, x2: 1080 },
+        autoFullScore: {
+            width: 1200,
+            cnn: true,
+            staves: staves.map(st => ({
+                cs: [0, 1, 2, 3, 4].map(k => Math.round(st.ltop + k * st.sp)),
+                csl: [0, 1, 2, 3, 4].map(k => Math.round(st.ltop + k * st.sp)),
+                csr: [0, 1, 2, 3, 4].map(k => Math.round(st.rtop + k * st.sp)),
+                xs: { x1: Math.round(st.x1), x2: Math.round(st.x2) }
+            }))
+        }
+    };
+    const halves = mod.splitMemberStavesAtY(fakeMerged, 510, 1200);
+    assert(Array.isArray(halves) && halves.length === 2);
+    assert.equal(halves[0].length, 3);
+    assert.equal(halves[1].length, 3);
+
+    const barlinePredictFn = async (flat, count) => {
+        const out = new Float32Array(count);
+        for (let i = 0; i < count; i++) {
+            let centerInk = 0;
+            for (let r = 8; r < 120; r++) {
+                let cMax = 0;
+                for (let c = 14; c <= 18; c++) cMax = Math.max(cMax, flat[(i * 128 * 32 + r * 32 + c) * 3 + 1]);
+                centerInk += cMax;
+            }
+            out[i] = (centerInk / 112) > 0.45 ? 0.99 : 0.01;
+        }
+        return out;
+    };
+    const splitRes = await mod.detectFullScoreGroupsAsync(gray, 1200, 1600, halves, { barlinePredictFn });
+    assert.equal(splitRes.cxs.length, 2);
+    assert.equal(splitRes.bxs[0].slice(1, -1).length, 3);
+    assert.equal(splitRes.bxs[1].slice(1, -1).length, 3);
+});

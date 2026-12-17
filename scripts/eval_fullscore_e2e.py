@@ -18,9 +18,12 @@ import onnxruntime as ort
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from fullscore_cnn_common import (
+    apply_gap_spine_gate,
     discover_fullscore_staves,
+    estimate_staves_slope,
     extract_break_crop,
     extract_fullscore_barline_patch,
+    measure_gap_spine,
     propose_fullscore_barline_candidates,
 )
 
@@ -47,6 +50,10 @@ def run_e2e_on_page(gray, break_sess, break_th, bar_sess, bar_th):
             out = break_sess.run(None, {break_sess.get_inputs()[0].name: x_in})[0].reshape(-1)
             for k, idx in enumerate(valid_idx):
                 probs[idx] = float(out[k])
+        slope = estimate_staves_slope(staves)
+        for i in range(len(staves) - 1):
+            ls, rs, ms = measure_gap_spine(gray, staves[i], staves[i + 1], slope)
+            probs[i] = apply_gap_spine_gate(float(probs[i]), ls, rs, ms)
         groups = []
         cur = [staves[0]]
         for i in range(len(staves) - 1):

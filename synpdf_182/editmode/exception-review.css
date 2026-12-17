@@ -290,6 +290,12 @@
     cursor: crosshair;
 }
 
+#er-strip-canvas.is-split-mode {
+    cursor: row-resize;
+    outline: 2px dashed #7c3aed;
+    outline-offset: -2px;
+}
+
 .er-canvas-frame.is-scrollable #er-strip-canvas {
     max-width: none;
     margin: 0 auto;

@@ -394,6 +394,61 @@ def extract_break_crop(gray, upper, lower):
     return np.concatenate([left_view, right_view], axis=1)
 
 
+def measure_gap_spine(gray, upper, lower, slope):
+    """Measure continuous vertical spine crossing the gap between adjacent staves (upper, lower)
+    across a wide left margin (covering indented staves/labels), right edge, and interior.
+    Returns (left_spine, right_spine, mid_spine) in [0, 1].
+    """
+    H, W = gray.shape
+    sp = max(2.0, 0.5 * (float(upper["sp"]) + float(lower["sp"])))
+    y_a = 0.5 * (float(upper["lbot"]) + float(upper["rbot"]))
+    y_b = 0.5 * (float(lower["ltop"]) + float(lower["rtop"]))
+    gap_h = y_b - y_a
+    if gap_h < 0.8 * sp:
+        return 1.0, 1.0, 0.0
+
+    n_rows = 17
+    ys = np.linspace(y_a + 0.12 * gap_h, y_b - 0.12 * gap_h, n_rows, dtype=np.float32)
+    y_mid = 0.5 * (y_a + y_b)
+
+    def max_band_spine(xa, xb):
+        xa_i = max(2, int(round(xa)))
+        xb_i = min(W - 3, int(round(xb)))
+        if xb_i <= xa_i:
+            return 0.0
+        cols = np.arange(xa_i, xb_i, dtype=np.float32)
+        hits = np.zeros(xb_i - xa_i, dtype=np.float32)
+        for yy_f in ys:
+            yy = int(round(float(yy_f)))
+            if yy < 0 or yy >= H:
+                continue
+            x_sh = -(float(yy_f) - y_mid) * slope
+            xi = np.clip(np.rint(cols + x_sh).astype(np.int32), 2, W - 3)
+            row = gray[yy]
+            mg = np.minimum.reduce([row[xi - 2], row[xi - 1], row[xi], row[xi + 1], row[xi + 2]])
+            hits += (mg <= 215).astype(np.float32)
+        return float(hits.max()) / float(n_rows)
+
+    u_x1, l_x1 = float(upper["x1"]), float(lower["x1"])
+    u_x2, l_x2 = float(upper["x2"]), float(lower["x2"])
+    left_spine = max_band_spine(min(u_x1, l_x1) - 2.5 * sp, max(u_x1, l_x1) + 6.0 * sp)
+    right_spine = max_band_spine(min(u_x2, l_x2) - 3.5 * sp, max(u_x2, l_x2) + 2.5 * sp)
+    ix0 = max(u_x1, l_x1) + 4.0 * sp
+    ix1 = min(u_x2, l_x2) - 3.0 * sp
+    mid_spine = max_band_spine(ix0, ix1) if ix1 > ix0 + 20.0 else 0.0
+    return left_spine, right_spine, mid_spine
+
+
+def apply_gap_spine_gate(prob, left_spine, right_spine, mid_spine):
+    """Gate Stage-1 CNN probability using direct continuous gap-spine evidence."""
+    best_edge = max(left_spine, right_spine)
+    if best_edge < 0.65 and mid_spine < 0.75:
+        return min(prob, 0.10)
+    if left_spine >= 0.94 and right_spine >= 0.85 and prob >= 0.15:
+        return max(prob, 0.85)
+    return prob
+
+
 # ---------------------------------------------------------------------------
 # Stage 2A: Skew- & Wobble-Tracking Viterbi DP Candidate Generator
 # ---------------------------------------------------------------------------

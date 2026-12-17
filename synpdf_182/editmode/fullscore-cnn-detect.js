@@ -648,6 +648,70 @@
         return runSessionBatch(breakSessionState, cfg.breakModelUrl, cfg.breakMetaUrl, 'break', flatArr, [count, BREAK_H, BREAK_W, 1]);
     }
 
+    function measureGapSpine(gray, gw, gh, upper, lower, slope) {
+        var sp = Math.max(2.0, 0.5 * (upper.sp + lower.sp));
+        var yA = 0.5 * (upper.lbot + upper.rbot);
+        var yB = 0.5 * (lower.ltop + lower.rtop);
+        var gapH = yB - yA;
+        if (gapH < 0.8 * sp) return { left: 1.0, right: 1.0, mid: 0.0 };
+
+        var nRows = 17;
+        var yMid = 0.5 * (yA + yB);
+        var ys = new Float32Array(nRows);
+        for (var r = 0; r < nRows; r++) {
+            ys[r] = yA + (0.12 + (0.76 * r) / (nRows - 1)) * gapH;
+        }
+
+        function maxBandSpine(xa, xb) {
+            var xaI = Math.max(2, Math.round(xa));
+            var xbI = Math.min(gw - 3, Math.round(xb));
+            var len = xbI - xaI;
+            if (len <= 0) return 0.0;
+            var hits = new Uint8Array(len);
+            for (var ri = 0; ri < nRows; ri++) {
+                var yyF = ys[ri];
+                var yy = Math.round(yyF);
+                if (yy < 0 || yy >= gh) continue;
+                var rowOff = yy * gw;
+                var xSh = Math.round(-(yyF - yMid) * slope);
+                for (var c = 0; c < len; c++) {
+                    var xi = xaI + c + xSh;
+                    if (xi < 2) xi = 2; else if (xi > gw - 3) xi = gw - 3;
+                    var p = rowOff + xi;
+                    var mg = gray[p];
+                    if (gray[p - 1] < mg) mg = gray[p - 1];
+                    if (gray[p + 1] < mg) mg = gray[p + 1];
+                    if (gray[p - 2] < mg) mg = gray[p - 2];
+                    if (gray[p + 2] < mg) mg = gray[p + 2];
+                    if (mg <= 215) hits[c]++;
+                }
+            }
+            var best = 0;
+            for (var c2 = 0; c2 < len; c2++) {
+                if (hits[c2] > best) best = hits[c2];
+            }
+            return best / nRows;
+        }
+
+        var leftSpine = maxBandSpine(Math.min(upper.x1, lower.x1) - 2.5 * sp, Math.max(upper.x1, lower.x1) + 6.0 * sp);
+        var rightSpine = maxBandSpine(Math.min(upper.x2, lower.x2) - 3.5 * sp, Math.max(upper.x2, lower.x2) + 2.5 * sp);
+        var ix0 = Math.max(upper.x1, lower.x1) + 4.0 * sp;
+        var ix1 = Math.min(upper.x2, lower.x2) - 3.0 * sp;
+        var midSpine = ix1 > ix0 + 20.0 ? maxBandSpine(ix0, ix1) : 0.0;
+        return { left: leftSpine, right: rightSpine, mid: midSpine };
+    }
+
+    function applyGapSpineGate(prob, spine) {
+        var bestEdge = spine.left > spine.right ? spine.left : spine.right;
+        if (bestEdge < 0.65 && spine.mid < 0.75) {
+            return prob < 0.10 ? prob : 0.10;
+        }
+        if (spine.left >= 0.94 && spine.right >= 0.85 && prob >= 0.15) {
+            return prob > 0.85 ? prob : 0.85;
+        }
+        return prob;
+    }
+
     async function groupFullScoreSystemsAsync(gray, gw, gh, staves, options) {
         options = options || {};
         var n = staves.length;
@@ -685,6 +749,14 @@
                 for (var k = 0; k < validIdx.length; k++) {
                     probs[validIdx[k]] = out[k];
                 }
+            }
+        }
+
+        if (!options.skipSpineGate) {
+            var pageSlope = estimateStavesSlope(staves);
+            for (var si = 0; si < n - 1; si++) {
+                var spine = measureGapSpine(gray, gw, gh, staves[si], staves[si + 1], pageSlope);
+                probs[si] = applyGapSpineGate(probs[si], spine);
             }
         }
 
@@ -1178,16 +1250,56 @@
         };
     }
 
-    async function detectFullScorePageAsync(gray, gw, gh, options) {
+    function memberStaffToGeom(st, ratio) {
+        if (!st || !st.xs) return null;
+        var csl = Array.isArray(st.csl) && st.csl.length >= 2 ? st.csl : st.cs;
+        var csr = Array.isArray(st.csr) && st.csr.length >= 2 ? st.csr : st.cs;
+        if (!Array.isArray(csl) || csl.length < 2 || !Array.isArray(csr) || csr.length < 2) return null;
+        var ltop = Number(csl[0]) * ratio;
+        var lbot = Number(csl[csl.length - 1]) * ratio;
+        var rtop = Number(csr[0]) * ratio;
+        var rbot = Number(csr[csr.length - 1]) * ratio;
+        var x1 = Number(st.xs.x1) * ratio;
+        var x2 = Number(st.xs.x2) * ratio;
+        if (!Number.isFinite(ltop) || !Number.isFinite(lbot) || !(lbot > ltop) || !(x2 > x1 + 10)) return null;
+        var sp = Math.max(2.0, 0.5 * ((lbot - ltop) + (rbot - rtop)) / 4.0);
+        return { x1: x1, x2: x2, ltop: ltop, rtop: rtop, lbot: lbot, rbot: rbot, sp: sp };
+    }
+
+    function splitMemberStavesAtY(system, splitY, targetWidth) {
+        if (!system || !system.autoFullScore || !Array.isArray(system.autoFullScore.staves) || system.autoFullScore.staves.length < 2) {
+            return null;
+        }
+        var refW = Number(system.autoFullScore.width) || targetWidth || 1;
+        var ratio = (targetWidth > 0 && refW > 0) ? (targetWidth / refW) : 1.0;
+        var geoms = [];
+        for (var i = 0; i < system.autoFullScore.staves.length; i++) {
+            var g = memberStaffToGeom(system.autoFullScore.staves[i], ratio);
+            if (g) geoms.push(g);
+        }
+        geoms.sort(function (a, b) {
+            return 0.25 * (a.ltop + a.rtop + a.lbot + a.rbot) - 0.25 * (b.ltop + b.rtop + b.lbot + b.rbot);
+        });
+        if (geoms.length < 2) return null;
+        var upper = [];
+        var lower = [];
+        for (var j = 0; j < geoms.length; j++) {
+            var ym = 0.25 * (geoms[j].ltop + geoms[j].rtop + geoms[j].lbot + geoms[j].rbot);
+            if (ym < splitY) upper.push(geoms[j]);
+            else lower.push(geoms[j]);
+        }
+        if (!upper.length || !lower.length) return null;
+        return [upper, lower];
+    }
+
+    async function detectFullScoreGroupsAsync(gray, gw, gh, staffGroups, options) {
         options = options || {};
-        var staves = Array.isArray(options.staves) ? options.staves : discoverFullScoreStaves(gray, gw, gh, options);
-        if (!staves.length) {
+        var groups = (staffGroups || []).map(function (g) {
+            return Array.isArray(g) ? { staves: g, systemConf: 1.0, uncertainReason: null } : g;
+        }).filter(function (g) { return g && Array.isArray(g.staves) && g.staves.length > 0; });
+        if (!groups.length) {
             return { cxs: [], bxs: [], diagnostics: [], threshold: 0.5, staffCount: 0 };
         }
-
-        var groups = await groupFullScoreSystemsAsync(gray, gw, gh, staves, options);
-        // Filter out single-staff noise on title/text pages only if the page has other multi-staff systems AND the lone staff is tiny;
-        // otherwise keep valid systems (including solo/cadenza systems!).
         var patchLen = FS_BAR_H * FS_BAR_W * FS_BAR_C;
         var sysPlans = [];
         var allPatches = [];
@@ -1259,7 +1371,6 @@
                 });
             }
 
-            // Double-barline / close-candidate NMS (1.8 * sp, matching single-staff & divisi CNN!)
             var minGap = Math.max(4, Math.round(1.8 * sp));
             var borderMargin = Math.max(4, Math.round(1.4 * sp));
             var passing = scored.filter(function (s) {
@@ -1287,13 +1398,24 @@
             diagnostics.push(scored);
         }
 
+        var totalStaves = groups.reduce(function (acc, g) { return acc + g.staves.length; }, 0);
         return {
             cxs: cxs,
             bxs: bxs,
             diagnostics: diagnostics,
             threshold: th,
-            staffCount: staves.length
+            staffCount: totalStaves
         };
+    }
+
+    async function detectFullScorePageAsync(gray, gw, gh, options) {
+        options = options || {};
+        var staves = Array.isArray(options.staves) ? options.staves : discoverFullScoreStaves(gray, gw, gh, options);
+        if (!staves.length) {
+            return { cxs: [], bxs: [], diagnostics: [], threshold: 0.5, staffCount: 0 };
+        }
+        var groups = await groupFullScoreSystemsAsync(gray, gw, gh, staves, options);
+        return detectFullScoreGroupsAsync(gray, gw, gh, groups, options);
     }
 
     global.SynpdfFullScoreCnn = {
@@ -1310,12 +1432,16 @@
         bilinearSampleInk: bilinearSampleInk,
         discoverFullScoreStaves: discoverFullScoreStaves,
         extractBreakCrop: extractBreakCrop,
+        measureGapSpine: measureGapSpine,
+        applyGapSpineGate: applyGapSpineGate,
         groupFullScoreSystemsAsync: groupFullScoreSystemsAsync,
         computeSystemBounds: computeSystemBounds,
         proposeFullScoreBarlineCandidates: proposeFullScoreBarlineCandidates,
         extractFullScoreBarlinePatch: extractFullScoreBarlinePatch,
         predictBreaksAsync: predictBreaksAsync,
         predictBarlinesAsync: predictBarlinesAsync,
+        splitMemberStavesAtY: splitMemberStavesAtY,
+        detectFullScoreGroupsAsync: detectFullScoreGroupsAsync,
         detectFullScorePageAsync: detectFullScorePageAsync
     };
 })(typeof self !== 'undefined' ? self : window);
