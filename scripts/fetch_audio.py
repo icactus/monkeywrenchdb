@@ -26,6 +26,7 @@ DEFAULT_CACHE = ROOT / 'audio_cache'
 FORMAT_CHAIN = [
     '251/bestaudio[ext=webm]/140/bestaudio[ext=m4a]/bestaudio/best',
     '140/bestaudio[ext=m4a]/bestaudio/best',
+    '234/233/bestaudio[protocol=m3u8_native]/bestaudio/best',
     'bestaudio/best',
 ]
 

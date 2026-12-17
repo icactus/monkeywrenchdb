@@ -455,6 +455,46 @@ def test_convex_path_mapping_and_clearance():
     assert clr is not None and clr >= 19
 
 
+def test_detect_reference_movement_breaks_audio_confirmed_baroque_suite_and_rejects_short_pause():
+    # Slow 4s/bar suite: 0..24 (M1), 25..40 (16-bar Sarabande M2), 41..65 (M3).
+    # - 24->25: 7.5s gap (ratio 1.875x < 4.0) with 2.8s continuous silence -> ACCEPTED
+    # - 40->41: 7.2s gap (16 bars later, < 30 bars) with 2.6s continuous silence -> ACCEPTED
+    # - 52->53: 6.5s intra-movement fermata with only 1.3s silence (< 2.2s peak) -> REJECTED
+    rows = []
+    t = 0.0
+    for m in range(66):
+        rows.append({"mix": m, "t": t})
+        if m == 24:
+            t += 7.5
+        elif m == 40:
+            t += 7.2
+        elif m == 52:
+            t += 6.5
+        else:
+            t += 4.0
+    rows.append({"mix": 66, "t": t + 30.0})
+
+    sr, hop_nm = 22050, 2048
+    n_frames = int((t + 10.0) * sr / hop_nm) + 10
+    nm = np.zeros(n_frames, dtype=bool)
+    for m_idx, sil_sec in ((24, 2.8), (40, 2.6), (52, 1.3)):
+        t_mid = rows[m_idx]["t"] + 2.0
+        nm[int(t_mid * sr / hop_nm) : int((t_mid + sil_sec) * sr / hop_nm)] = True
+
+    bundle = {
+        "sr": sr,
+        "hop_nm": hop_nm,
+        "duration_sec": t + 10.0,
+        "nm_nonmusic": nm,
+        "nm_rel_db": np.where(nm, -50.0, -5.0).astype(np.float32),
+    }
+    r1 = {"recording_id": 1, "youtube_id": "refA", "offset": 0.0, "rows": rows}
+    r2 = {"recording_id": 2, "youtube_id": "refB", "offset": 0.0, "rows": rows}
+
+    breaks = detect_reference_movement_breaks([r1, r2], ref_bundles={"refA": bundle, "refB": bundle})
+    assert breaks == [(24, 25), (40, 41)], f"Expected [(24, 25), (40, 41)], got {breaks}"
+
+
 
 
 

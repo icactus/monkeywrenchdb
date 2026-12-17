@@ -637,9 +637,6 @@ def detect_reference_movement_breaks(
         per_ref_gaps.append(ref_map)
         per_ref_spans.append(span_map)
 
-    if not candidate_votes:
-        return []
-
     ref_analyses = {}
     if ref_bundles:
         for rec in ref_recs:
@@ -647,44 +644,90 @@ def detect_reference_movement_breaks(
             if yid and yid in ref_bundles and yid not in ref_analyses:
                 ref_analyses[yid] = bundle_to_nonmusic_analysis(ref_bundles[yid])
 
-    n_refs = len(ref_recs)
-    accepted = []
-    for key, votes in sorted(candidate_votes.items()):
-        # Confirm break: either >= half of refs hit strong threshold, OR at least 1 hit
-        # strong threshold and another ref also shows a notable pause (>=2.5s & >=2.5x)
-        if n_refs == 1:
-            ok = votes >= 1
-        else:
-            soft_support = sum(
-                1 for rm in per_ref_gaps
-                if key in rm and rm[key][0] >= 2.5 and rm[key][1] >= 2.5
-            )
-            ok = (votes >= max(1, (n_refs + 1) // 2)) or (votes >= 1 and soft_support >= max(2, (n_refs + 1) // 2))
-        if ok and ref_analyses:
-            checked = 0
-            audio_support = 0
-            for rec, smap in zip(ref_recs, per_ref_spans):
-                yid = rec.get("youtube_id")
-                if yid not in ref_analyses or key not in smap:
+    # Also detect audio-confirmed inter-movement silences (essential for Baroque/solo suites
+    # where slow bars are 4-6s long so inter-movement pauses have ratio 1.5-2.5x < 4.0x, or
+    # movements like a Sarabande are only 16 bars long). Requires >= 1.35s continuous non-music
+    # silence across >= max(2, ceil(0.4*n_checked)) refs AND at least one ref with >= 2.2s silence
+    # (so brief intra-movement grand pauses never false-trigger).
+    audio_confirmed = set()
+    if ref_analyses:
+        all_mixes = [int(r["mix"]) for rec in ref_recs for r in rec["rows"][:-1]]
+        max_mix = max(all_mixes) if all_mixes else 0
+        audio_stats = {}  # key -> list of max_nm_sec per supporting ref
+        n_with_audio = 0
+        for rec, rmap, smap in zip(ref_recs, per_ref_gaps, per_ref_spans):
+            yid = rec.get("youtube_id")
+            if yid not in ref_analyses:
+                continue
+            n_with_audio += 1
+            an = ref_analyses[yid]
+            nm, hop_nm, sr_nm = an["nonmusic"], an["hop"], an["sr"]
+            for key, (dt, ratio) in rmap.items():
+                m0, m1 = key
+                if m1 <= m0 or m0 < 12 or (max_mix - m1) < 12:
                     continue
-                an = ref_analyses[yid]
+                if dt < 4.5 or ratio < 1.5:
+                    continue
                 t0, t1 = smap[key]
-                dt = max(t1 - t0, 1e-6)
-                hop_nm, sr_nm = an["hop"], an["sr"]
-                nm = an["nonmusic"]
                 f0 = max(0, int(t0 * sr_nm / hop_nm))
                 f1 = min(len(nm), int(t1 * sr_nm / hop_nm))
                 if f1 <= f0:
                     continue
-                checked += 1
-                nm_sec = float(np.sum(nm[f0:f1])) * hop_nm / sr_nm
-                if nm_sec >= min_nonmusic_sec and (nm_sec / dt) >= min_nonmusic_frac:
-                    audio_support += 1
-            if checked > 0 and audio_support < max(1, (checked + 1) // 2):
-                ok = False
+                max_nm = max(((e - s) * hop_nm / sr_nm for s, e in _contiguous_runs(nm[f0:f1])), default=0.0)
+                if max_nm >= 1.35:
+                    audio_stats.setdefault(key, []).append(max_nm)
+        req_audio = max(2, int(np.ceil(0.4 * n_with_audio))) if n_with_audio >= 2 else 1
+        for key, nm_list in audio_stats.items():
+            if len(nm_list) >= req_audio and max(nm_list) >= 2.2:
+                audio_confirmed.add(key)
+
+    all_keys = sorted(set(candidate_votes.keys()) | audio_confirmed)
+    if not all_keys:
+        return []
+
+    n_refs = len(ref_recs)
+    accepted = []
+    for key in all_keys:
+        votes = candidate_votes.get(key, 0)
+        if key in audio_confirmed:
+            ok = True
+        else:
+            # Confirm break: either >= half of refs hit strong threshold, OR at least 1 hit
+            # strong threshold and another ref also shows a notable pause (>=2.5s & >=2.5x)
+            if n_refs == 1:
+                ok = votes >= 1
+            else:
+                soft_support = sum(
+                    1 for rm in per_ref_gaps
+                    if key in rm and rm[key][0] >= 2.5 and rm[key][1] >= 2.5
+                )
+                ok = (votes >= max(1, (n_refs + 1) // 2)) or (votes >= 1 and soft_support >= max(2, (n_refs + 1) // 2))
+            if ok and ref_analyses:
+                checked = 0
+                audio_support = 0
+                for rec, smap in zip(ref_recs, per_ref_spans):
+                    yid = rec.get("youtube_id")
+                    if yid not in ref_analyses or key not in smap:
+                        continue
+                    an = ref_analyses[yid]
+                    t0, t1 = smap[key]
+                    dt = max(t1 - t0, 1e-6)
+                    hop_nm, sr_nm = an["hop"], an["sr"]
+                    nm = an["nonmusic"]
+                    f0 = max(0, int(t0 * sr_nm / hop_nm))
+                    f1 = min(len(nm), int(t1 * sr_nm / hop_nm))
+                    if f1 <= f0:
+                        continue
+                    checked += 1
+                    nm_sec = float(np.sum(nm[f0:f1])) * hop_nm / sr_nm
+                    if nm_sec >= min_nonmusic_sec and (nm_sec / dt) >= min_nonmusic_frac:
+                        audio_support += 1
+                if checked > 0 and audio_support < max(1, (checked + 1) // 2):
+                    ok = False
         if ok:
-            # Enforce minimum separation of 30 bars between movement breaks
-            if not accepted or (key[0] - accepted[-1][0]) >= 30:
+            # Enforce minimum separation (12 bars when audio-confirmed for short movements like Sarabande, 30 otherwise)
+            min_sep = 12 if key in audio_confirmed else 30
+            if not accepted or (key[0] - accepted[-1][0]) >= min_sep:
                 accepted.append(key)
     return accepted
 
@@ -1709,13 +1752,34 @@ def sync_piece(
     )
 
     # 1. Load or extract compact .npz feature bundles (auto-deletes WAV/m4a/webm; zero HPSS on disk!)
-    all_yids = [target_youtube_id] + [r["youtube_id"] for r in ref_list]
     bundles = {}
     hits = 0
-    for yid in all_yids:
+    t_f = time.time()
+    bundle, fpath, was_hit = ensure_recording_features(target_youtube_id)
+    bundles[target_youtube_id] = bundle
+    if was_hit:
+        hits += 1
+    sz_mb = fpath.stat().st_size / (1024 * 1024)
+    print(
+        f"  Features {'[CACHE HIT]' if was_hit else '[EXTRACTED]'} {target_youtube_id}: "
+        f"{bundle['duration_sec']:.1f}s ({sz_mb:.1f} MB .npz) in {time.time()-t_f:.1f}s",
+        flush=True,
+    )
+
+    usable_refs = []
+    for r in ref_list:
+        yid = r["youtube_id"]
         t_f = time.time()
-        bundle, fpath, was_hit = ensure_recording_features(yid)
+        try:
+            bundle, fpath, was_hit = ensure_recording_features(yid)
+        except Exception as exc:
+            print(
+                f"  WARNING: skipping unavailable reference {r['recording_id']} ({yid}): {exc}",
+                flush=True,
+            )
+            continue
         bundles[yid] = bundle
+        usable_refs.append(r)
         if was_hit:
             hits += 1
         sz_mb = fpath.stat().st_size / (1024 * 1024)
@@ -1724,6 +1788,10 @@ def sync_piece(
             f"{bundle['duration_sec']:.1f}s ({sz_mb:.1f} MB .npz) in {time.time()-t_f:.1f}s",
             flush=True,
         )
+    if not usable_refs:
+        raise RuntimeError(f"No downloadable reference recordings available for piece {piece_id}")
+    ref_list = usable_refs
+    do_mfcc = (len(ref_list) == 1) if run_mfcc is None else bool(run_mfcc)
     tgt_bundle = bundles[target_youtube_id]
     tgt_dur = tgt_bundle["duration_sec"]
     print(f"  All {len(bundles)} feature bundles ready ({hits} cache hits) in {time.time()-t_start:.1f}s", flush=True)
@@ -1836,7 +1904,9 @@ def sync_piece(
             best_scored = min(real_scored, key=lambda x: x[1]) if real_scored else min(scored, key=lambda x: x[1])
             if synth_scored and real_scored:
                 best_syn = min(synth_scored, key=lambda x: x[1])
-                if best_syn[1] <= 0.96 * best_scored[1] and best_syn[2] > best_scored[2]:
+                if (best_syn[1] <= 0.96 * best_scored[1] and best_syn[2] > best_scored[2]) or (
+                    best_syn[1] < best_scored[1] and best_syn[2] >= best_scored[2] + 6.0
+                ):
                     best_scored = best_syn
 
             # Fallback Layer 2: if target is >10% longer than best candidate AND diagonal
