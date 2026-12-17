@@ -453,6 +453,199 @@ def apply_gap_spine_gate(prob, left_spine, right_spine, mid_spine):
 # Stage 2A: Skew- & Wobble-Tracking Viterbi DP Candidate Generator
 # ---------------------------------------------------------------------------
 
+def col_vertical_spine(gray, staves, xc, slope, y_mid):
+    """Measure per-staff and inter-staff-gap vertical stroke coverage at deskewed x=xc."""
+    H, W = gray.shape
+    K = len(staves)
+    if K == 0:
+        return 0.0, 0.0
+    staff_hits = 0
+    for st in staves:
+        yt = 0.5 * (float(st["ltop"]) + float(st["rtop"]))
+        yb = 0.5 * (float(st["lbot"]) + float(st["rbot"]))
+        ym = 0.5 * (yt + yb)
+        hk = max(4.0, yb - yt)
+        xi = int(round(float(xc) - (ym - y_mid) * slope))
+        if xi < 2 or xi > W - 3:
+            continue
+        hits = 0
+        for s_i in range(9):
+            yy = int(round(yt + (0.05 + (0.90 * s_i) / 8.0) * hk))
+            if 0 <= yy < H:
+                row = gray[yy]
+                mg = min(int(row[xi - 1]), int(row[xi]), int(row[xi + 1]))
+                if mg <= 215:
+                    hits += 1
+        if hits >= 7:
+            staff_hits += 1
+    if K == 1:
+        return float(staff_hits), 1.0
+    gap_hits = 0
+    valid_gaps = 0
+    for g in range(K - 1):
+        ya = 0.5 * (float(staves[g]["lbot"]) + float(staves[g]["rbot"]))
+        yb = 0.5 * (float(staves[g + 1]["ltop"]) + float(staves[g + 1]["rtop"]))
+        gh = yb - ya
+        if gh < 3.0:
+            continue
+        valid_gaps += 1
+        ym = 0.5 * (ya + yb)
+        xi = int(round(float(xc) - (ym - y_mid) * slope))
+        if xi < 2 or xi > W - 3:
+            continue
+        hits = 0
+        for g_i in range(7):
+            yy = int(round(ya + (0.15 + (0.70 * g_i) / 6.0) * gh))
+            if 0 <= yy < H:
+                row = gray[yy]
+                mg = min(int(row[xi - 2]), int(row[xi - 1]), int(row[xi]), int(row[xi + 1]), int(row[xi + 2]))
+                if mg <= 215:
+                    hits += 1
+        if hits >= 5:
+            gap_hits += 1
+    return staff_hits / float(K), (gap_hits / float(valid_gaps) if valid_gaps > 0 else 1.0)
+
+
+def staff_line_presence(gray, staves, xa, xb):
+    """Fraction of staves whose 5 horizontal staff lines are strongly present across [xa, xb]."""
+    H, W = gray.shape
+    xa_i = max(0, int(round(xa)))
+    xb_i = min(W, int(round(xb)))
+    if xb_i <= xa_i + 1 or not staves:
+        return 0.0
+    hits = 0
+    for st in staves:
+        sp = max(2.0, float(st["sp"]))
+        tol = max(1, min(3, int(round(0.25 * sp))))
+        dx = max(1.0, float(st["x2"]) - float(st["x1"]))
+        t = max(0.0, min(1.0, (0.5 * (xa_i + xb_i) - float(st["x1"])) / dx))
+        line_hits = 0
+        for li in range(5):
+            yy = int(round((float(st["ltop"]) + li * sp) + t * ((float(st["rtop"]) + li * sp) - (float(st["ltop"]) + li * sp))))
+            y0 = max(0, yy - tol)
+            y1 = min(H, yy + tol + 1)
+            if y1 <= y0:
+                continue
+            col_min = gray[y0:y1, xa_i:xb_i].min(axis=0)
+            if float((col_min <= 225).mean()) >= 0.65:
+                line_hits += 1
+        if line_hits >= 4:
+            hits += 1
+    return hits / float(len(staves))
+
+
+def refine_left_boundary(gray, staves, bounds):
+    """Snap system left boundary x1 past left-margin instrument labels and brackets
+    onto the true printed left system barline.
+    """
+    H, W = gray.shape
+    K = len(staves)
+    sp = bounds["sp"]
+    slope = bounds["slope"]
+    y_mid = bounds["y_mid"]
+    x1 = bounds["x1"]
+    x2 = bounds["x2"]
+    xa = max(2, int(round(x1 - 2.0 * sp)))
+    xb = min(int(round(x2 - 4.0 * sp)), int(round(x1 + min(0.28 * W, 32.0 * sp))))
+    if xb <= xa + 4:
+        return x1
+    best_x = None
+    step = 2 if sp >= 6.0 else 1
+    for xc in range(xa, xb + 1, step):
+        sc, gc = col_vertical_spine(gray, staves, xc, slope, y_mid)
+        if sc >= 0.70 and (K == 1 or gc >= 0.55):
+            peak_x = xc
+            peak_v = sc + 0.5 * gc
+            for dx in range(-2, 3):
+                nx = xc + dx
+                if xa <= nx <= xb:
+                    sc2, gc2 = col_vertical_spine(gray, staves, nx, slope, y_mid)
+                    if sc2 + 0.5 * gc2 > peak_v:
+                        peak_v = sc2 + 0.5 * gc2
+                        peak_x = nx
+            left_p = staff_line_presence(gray, staves, peak_x - 4.5 * sp, peak_x - 0.8 * sp)
+            right_p = staff_line_presence(gray, staves, peak_x + 0.6 * sp, peak_x + 5.0 * sp)
+            if left_p > 0.55:
+                break
+            if left_p <= 0.40 and right_p >= 0.55:
+                best_x = float(peak_x)
+    return best_x if best_x is not None else x1
+
+
+def find_open_staff_end_boundary(gray, staves, bounds, accepted_xs):
+    """Detect an open-staff courtesy key/time signature ending on a full/chamber score system
+    and return the closing barline x to trim x2 to, or None if the system ends normally.
+    """
+    H, W = gray.shape
+    K = len(staves)
+    sp = bounds["sp"]
+    slope = bounds["slope"]
+    y_mid = bounds["y_mid"]
+    x1 = bounds["x1"]
+    x2 = bounds["x2"]
+    if x2 - x1 < 8.0 * sp:
+        return None
+
+    r_best_sc, r_best_gc = 0.0, 0.0
+    rx0 = max(int(round(x1 + 4.0 * sp)), int(round(x2 - 1.4 * sp)))
+    rx1 = min(W - 3, int(round(x2 + 0.8 * sp)))
+    for xc in range(rx0, rx1 + 1):
+        sc, gc = col_vertical_spine(gray, staves, xc, slope, y_mid)
+        if sc + 0.3 * gc > r_best_sc + 0.3 * r_best_gc:
+            r_best_sc, r_best_gc = sc, gc
+
+    # Open right edge: either no vertical closing stroke in staves, or multi-staff edge with zero gap spine
+    open_no_stroke = r_best_sc < 0.50
+    open_no_gap_spine = (K >= 2 and r_best_gc < 0.15)
+    if not (open_no_stroke or open_no_gap_spine):
+        return None
+    # Confirm staff lines actually terminate at x2 (not a truncated mid-page scan)
+    if staff_line_presence(gray, staves, x2 + 0.6 * sp, x2 + 2.6 * sp) >= 0.35:
+        return None
+
+    min_tail = 1.0 * sp
+    max_tail = min(9.5 * sp, 0.14 * (x2 - x1))
+    rad = max(2, int(round(0.4 * sp)))
+
+    def eval_closing_x(bx, strict_unseen=False):
+        b_sc, b_gc = 0.0, 0.0
+        for dx in range(-rad, rad + 1):
+            sc, gc = col_vertical_spine(gray, staves, bx + dx, slope, y_mid)
+            if sc + 0.3 * gc > b_sc + 0.3 * b_gc:
+                b_sc, b_gc = sc, gc
+        if strict_unseen:
+            if b_sc < 0.78 or (K >= 2 and b_gc < 0.55):
+                return False
+        else:
+            if b_sc < 0.65 or (K >= 2 and b_gc < 0.35 and b_sc < 0.80):
+                return False
+        if not open_no_stroke and K >= 2 and b_gc < 0.50:
+            return False
+        tail_staff = staff_line_presence(gray, staves, bx + 0.6 * sp, x2 - 0.3 * sp)
+        return tail_staff >= 0.55
+
+    cand_xs = [float(bx) for bx in (accepted_xs or []) if (x2 - max_tail) <= float(bx) <= (x2 - min_tail)]
+    for bx in sorted(cand_xs, reverse=True):
+        if eval_closing_x(bx, strict_unseen=False):
+            return bx
+
+    # Also check narrow courtesy tail (e.g. single accidental inside borderMargin) via direct spine scan
+    scan_lo = max(int(round(x1 + 4.0 * sp)), int(round(x2 - min(6.0 * sp, max_tail))))
+    scan_hi = int(round(x2 - min_tail))
+    best_bx = None
+    best_v = 0.0
+    for xc in range(scan_hi, scan_lo - 1, -2):
+        sc, gc = col_vertical_spine(gray, staves, xc, slope, y_mid)
+        if sc >= 0.78 and (K == 1 or gc >= 0.55):
+            if eval_closing_x(float(xc), strict_unseen=True):
+                v = sc + 0.5 * gc
+                if v > best_v:
+                    best_v = v
+                    best_bx = float(xc)
+                break
+    return best_bx
+
+
 def _compute_system_bounds(staves):
     """Compute robust system-level (x1, x2, sp, slope, y_top, y_bot, y_mid)."""
     x1s = np.array([float(s["x1"]) for s in staves], dtype=np.float64)
@@ -489,6 +682,7 @@ def propose_fullscore_barline_candidates(gray, staves, max_candidates=64):
     if K == 0:
         return None, []
     bounds = _compute_system_bounds(staves)
+    bounds["x1"] = refine_left_boundary(gray, staves, bounds)
     x1, x2, sp, slope, y_mid = bounds["x1"], bounds["x2"], bounds["sp"], bounds["slope"], bounds["y_mid"]
     if x2 - x1 < max(24.0, 4.0 * sp):
         return bounds, []

@@ -175,12 +175,14 @@
                 const flaggedBarXs = [];
 
                 // 0. Borderline 2-staff CNN divisi pairing check (confirm or split without logging barline hard cases)
+                let hasPendingSystemCheck = false;
                 const isDiv2 = isTwoStaffCnnDivisi(system, sig);
                 const pairProbVal = Number.isFinite(sig?.pairProb) ? sig.pairProb
                     : (Number.isFinite(system?.autoDivisi?.pairProb) ? system.autoDivisi.pairProb : null);
                 if (isDiv2 && pairProbVal !== null && pairProbVal < 0.85) {
                     const id = `p${pageNumber}:s${systemIndex}:divisi_pair_check`;
                     if (!dismissed.has(id)) {
+                        hasPendingSystemCheck = true;
                         items.push({
                             id,
                             kind: 'divisi_pair_check',
@@ -191,9 +193,9 @@
                             x1: rightAbs,
                             pairProb: pairProbVal,
                             spatium,
-                            risk: 0.90 + (1 - pairProbVal) * 0.1,
+                            risk: 1.05 + (1 - pairProbVal) * 0.1,
                             label: 'Check divisi pair',
-                            detail: `Paired as 2-staff divisi (edge confidence ${(pairProbVal * 100).toFixed(0)}%). Keep if these staves belong together, or click "Not a divisi" to split into 2 single staves without logging a barline hard case.`
+                            detail: `Paired as 2-staff divisi (edge confidence ${(pairProbVal * 100).toFixed(0)}%). Confirm grouping first, or click "Not a divisi" to split and recalculate barlines.`
                         });
                     }
                 }
@@ -205,6 +207,7 @@
                 if (isFsCnn && sysConfVal !== null && sysConfVal < 0.85) {
                     const id = `p${pageNumber}:s${systemIndex}:fullscore_system_check`;
                     if (!dismissed.has(id)) {
+                        hasPendingSystemCheck = true;
                         const reason = sig?.uncertainReason || system?.autoFullScore?.uncertainReason || '';
                         items.push({
                             id,
@@ -215,13 +218,17 @@
                             x0: leftAbs,
                             x1: rightAbs,
                             systemConf: sysConfVal,
+                            uncertainReason: reason || null,
                             spatium,
-                            risk: 0.88 + (1 - sysConfVal) * 0.1,
+                            risk: 1.04 + (1 - sysConfVal) * 0.1,
                             label: 'Check score system grouping',
-                            detail: `System grouping confidence ${(sysConfVal * 100).toFixed(0)}%${reason ? ` (${reason.replace('_', ' ')})` : ''}. Keep if grouped correctly, or jump to page and use Y to adjust.`
+                            detail: `System grouping confidence ${(sysConfVal * 100).toFixed(0)}%${reason ? ` (${reason.replace('_', ' ')})` : ''}. Confirm grouping or split systems first — barlines will be recalculated automatically before you review them.`
                         });
                     }
                 }
+
+                // Defer per-barline / per-measure flags on this system until its system grouping is confirmed or split
+                if (hasPendingSystemCheck) continue;
 
                 // 1. Low-confidence accepted barlines
                 if (sig && Array.isArray(sig.acc)) {
@@ -469,7 +476,12 @@
         if (sortMode === 'risk') {
             items.sort((a, b) => (b.risk - a.risk) || (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x));
         } else if (sortMode === 'page') {
-            items.sort((a, b) => (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x));
+            items.sort((a, b) =>
+                (a.page - b.page) ||
+                (a.systemIndex - b.systemIndex) ||
+                (((KIND_ORDER[a.kind] === 0) ? 0 : 1) - ((KIND_ORDER[b.kind] === 0) ? 0 : 1)) ||
+                (a.x - b.x)
+            );
         } else {
             items.sort((a, b) =>
                 ((KIND_ORDER[a.kind] || 99) - (KIND_ORDER[b.kind] || 99)) ||
@@ -629,6 +641,111 @@
         return !!(system && system.autoFullScore && Array.isArray(system.autoFullScore.staves) && system.autoFullScore.staves.length >= 2);
     }
 
+    function getSplitGapsForSystem(system, metricWidth) {
+        if (!isSplittableAutoFullScore(system)) return [];
+        const fsMod = typeof window !== 'undefined' ? window.SynpdfFullScoreCnn : null;
+        if (fsMod && typeof fsMod.getMemberStaffGaps === 'function') {
+            return fsMod.getMemberStaffGaps(system, metricWidth);
+        }
+        const refW = Number(system.autoFullScore.width) || metricWidth || 1;
+        const ratio = (metricWidth > 0 && refW > 0) ? (metricWidth / refW) : 1.0;
+        const geoms = system.autoFullScore.staves.map(st => {
+            const csl = Array.isArray(st?.csl) && st.csl.length >= 2 ? st.csl : st?.cs;
+            const csr = Array.isArray(st?.csr) && st.csr.length >= 2 ? st.csr : st?.cs;
+            if (!Array.isArray(csl) || csl.length < 2 || !Array.isArray(csr) || csr.length < 2) return null;
+            return {
+                top: 0.5 * (Number(csl[0]) + Number(csr[0])) * ratio,
+                bot: 0.5 * (Number(csl[csl.length - 1]) + Number(csr[csr.length - 1])) * ratio
+            };
+        }).filter(Boolean).sort((a, b) => (a.top + a.bot) - (b.top + b.bot));
+        const rawSuggested = Number.isFinite(system.autoFullScore.suggestedSplitY)
+            ? system.autoFullScore.suggestedSplitY * ratio
+            : null;
+        const gaps = [];
+        let maxH = -1, maxIdx = -1;
+        for (let i = 0; i < geoms.length - 1; i++) {
+            const topY = geoms[i].bot;
+            const botY = geoms[i + 1].top;
+            const height = botY - topY;
+            if (height > maxH) { maxH = height; maxIdx = i; }
+            gaps.push({
+                index: i,
+                topY,
+                botY,
+                midY: 0.5 * (topY + botY),
+                height,
+                upperCount: i + 1,
+                lowerCount: geoms.length - (i + 1),
+                suggested: false
+            });
+        }
+        if (gaps.length) {
+            if (rawSuggested !== null) {
+                let bestI = 0, bestD = Infinity;
+                for (let i = 0; i < gaps.length; i++) {
+                    const d = Math.abs(gaps[i].midY - rawSuggested);
+                    if (d < bestD) { bestD = d; bestI = i; }
+                }
+                gaps[bestI].suggested = true;
+            } else if (maxIdx >= 0) {
+                gaps[maxIdx].suggested = true;
+            }
+        }
+        return gaps;
+    }
+
+    function remapDismissedAfterSystemReplace(dismissedSet, pageNumber, systemIndex, deltaSystems) {
+        const next = new Set();
+        const re = /^p(\d+):s(\d+):(.*)$/;
+        for (const id of dismissedSet) {
+            const m = re.exec(id);
+            if (!m) {
+                next.add(id);
+                continue;
+            }
+            const p = Number(m[1]);
+            const s = Number(m[2]);
+            if (p !== pageNumber) {
+                next.add(id);
+            } else if (s === systemIndex) {
+                // Drop stale dismissals for the replaced system so recalculated halves are reviewed fresh
+                continue;
+            } else if (s > systemIndex) {
+                next.add(`p${p}:s${s + deltaSystems}:${m[3]}`);
+            } else {
+                next.add(id);
+            }
+        }
+        return next;
+    }
+
+    function applyFullScoreSplitToMetrics(metrics, pageNumber, systemIndex, splitCxs, splitBxs, splitSignals) {
+        const page = metrics?.[pageNumber];
+        const system = page?.cxs?.[systemIndex];
+        if (!page || !system || !Array.isArray(splitCxs) || splitCxs.length < 2 || !Array.isArray(splitBxs) || splitBxs.length !== splitCxs.length) {
+            return null;
+        }
+        const beforePage = JSON.parse(JSON.stringify(page));
+        const prevHardCases = Array.isArray(metrics[1]?.reviewHardCases)
+            ? metrics[1].reviewHardCases.map(ev => ({ ...ev }))
+            : null;
+        const origCount = page.cxs.length;
+        page.cxs.splice(systemIndex, 1, ...splitCxs);
+        page.bxs.splice(systemIndex, 1, ...splitBxs);
+        const replacementSigs = Array.isArray(splitSignals) && splitSignals.length === splitCxs.length
+            ? splitSignals
+            : splitCxs.map(() => null);
+        if (Array.isArray(page.reviewSignals)) {
+            while (page.reviewSignals.length < origCount) page.reviewSignals.push(null);
+            page.reviewSignals.splice(systemIndex, 1, ...replacementSigs);
+        } else if (replacementSigs.some(Boolean)) {
+            page.reviewSignals = new Array(origCount).fill(null);
+            page.reviewSignals.splice(systemIndex, 1, ...replacementSigs);
+        }
+        purgeHardCasesForSystemInMetrics(metrics, pageNumber, system);
+        return { pageNumber, systemIndex, beforePage, beforeHardCases: prevHardCases };
+    }
+
     function purgeHardCasesForSystemInMetrics(metrics, pageNumber, system) {
         if (!Array.isArray(metrics) || !(metrics[0] > 0) || !metrics[1] || !Array.isArray(metrics[1].reviewHardCases)) {
             return null;
@@ -715,6 +832,10 @@
             recordHardCaseInMetrics,
             restoreHardCasesInMetrics,
             isSplittableAutoDivisi,
+            isSplittableAutoFullScore,
+            getSplitGapsForSystem,
+            remapDismissedAfterSystemReplace,
+            applyFullScoreSplitToMetrics,
             splitWrongDivisiInMetrics,
             purgeHardCasesForSystemInMetrics,
             disposeCanvas,
@@ -738,6 +859,9 @@
         documentKey: '',
         pageCache: new Map(), // key `${page}:${width}` -> HTMLCanvasElement
         lastCropInfo: null,
+        fullScoreSplitMode: false,
+        splitHoverGapIndex: -1,
+        statusNotice: null,
         renderSeq: 0
     };
 
@@ -1015,7 +1139,90 @@
             ctx.fill();
         }
 
+        // Full-score inter-staff split gap guides (in split mode, or subtle suggestion on internal_link system check)
+        const metricWidth = metrics?.[0] || 2000;
+        const showSplitGuides = state.fullScoreSplitMode && isSplittableAutoFullScore(system);
+        const showSuggestedHint = !showSplitGuides && item.kind === 'fullscore_system_check' &&
+            (item.uncertainReason === 'internal_link' || system?.autoFullScore?.uncertainReason === 'internal_link') &&
+            isSplittableAutoFullScore(system);
+        if (showSplitGuides || showSuggestedHint) {
+            const gaps = getSplitGapsForSystem(system, metricWidth);
+            const activeGapIdx = showSplitGuides && state.splitHoverGapIndex >= 0 && state.splitHoverGapIndex < gaps.length
+                ? state.splitHoverGapIndex
+                : gaps.findIndex(g => g.suggested);
+            for (let gi = 0; gi < gaps.length; gi++) {
+                const g = gaps[gi];
+                if (!showSplitGuides && !g.suggested) continue;
+                const yMidPx = toY(g.midY);
+                if (yMidPx < 4 || yMidPx > stripCanvas.height - 4) continue;
+                const isActive = gi === activeGapIdx;
+                if (isActive) {
+                    const yTopPx = Math.max(0, toY(g.topY));
+                    const yBotPx = Math.min(stripCanvas.height, toY(g.botY));
+                    const bandH = Math.max(12, yBotPx - yTopPx);
+                    const bandTop = yBotPx - yTopPx >= 12 ? yTopPx : (yMidPx - 6);
+                    ctx.fillStyle = showSplitGuides ? 'rgba(124, 58, 237, 0.22)' : 'rgba(124, 58, 237, 0.12)';
+                    ctx.fillRect(0, bandTop, stripCanvas.width, bandH);
+                }
+                ctx.strokeStyle = isActive ? '#7c3aed' : 'rgba(124, 58, 237, 0.42)';
+                ctx.lineWidth = isActive ? 2.5 : 1.5;
+                ctx.setLineDash(isActive && showSplitGuides ? [10, 5] : [6, 6]);
+                ctx.beginPath();
+                ctx.moveTo(0, yMidPx);
+                ctx.lineTo(stripCanvas.width, yMidPx);
+                ctx.stroke();
+                ctx.setLineDash([]);
+
+                if (isActive) {
+                    const pillText = showSplitGuides
+                        ? `Click to split here (${g.upperCount} above / ${g.lowerCount} below) & recalculate barlines`
+                        : `Suggested split (${g.upperCount} above / ${g.lowerCount} below)`;
+                    ctx.font = '600 12px system-ui, -apple-system, sans-serif';
+                    const tw = ctx.measureText ? ctx.measureText(pillText).width : pillText.length * 6.8;
+                    const pw = tw + 18;
+                    const ph = 22;
+                    const frame = stripCanvas.parentElement;
+                    const visibleCenterX = (frame && frame.classList?.contains('is-scrollable'))
+                        ? Math.min(stripCanvas.width - pw / 2 - 8, Math.max(pw / 2 + 8, (frame.scrollLeft || 0) + (frame.clientWidth || stripCanvas.width) / 2))
+                        : stripCanvas.width / 2;
+                    const px = Math.max(6, Math.min(stripCanvas.width - pw - 6, visibleCenterX - pw / 2));
+                    const py = Math.max(4, Math.min(stripCanvas.height - ph - 4, yMidPx - ph / 2));
+                    ctx.fillStyle = '#6d28d9';
+                    ctx.fillRect(px, py, pw, ph);
+                    ctx.fillStyle = '#ffffff';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText(pillText, px + 9, py + ph / 2);
+                }
+            }
+        }
+
         ctx.restore();
+    }
+
+    function redrawCurrentStripOverlays() {
+        const crop = state.lastCropInfo;
+        if (!crop || !stripCanvas) return;
+        const metrics = getMetrics();
+        const metricWidth = metrics?.[0] || 1000;
+        const cacheKey = `${crop.item.page}:${Math.round(metricWidth)}`;
+        const pageCanvas = state.pageCache.get(cacheKey);
+        if (!pageCanvas) return;
+        const ctx = stripCanvas.getContext('2d');
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(0, 0, stripCanvas.width, stripCanvas.height);
+        ctx.drawImage(pageCanvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, stripCanvas.width, stripCanvas.height);
+        drawStripOverlays(ctx, crop.item, pageCanvas, crop);
+    }
+
+    function findNearestGapIndexAtY(system, metricWidth, metricY) {
+        const gaps = getSplitGapsForSystem(system, metricWidth);
+        if (!gaps.length) return -1;
+        let bestIdx = 0, bestDist = Infinity;
+        for (let i = 0; i < gaps.length; i++) {
+            const d = Math.abs(gaps[i].midY - metricY);
+            if (d < bestDist) { bestDist = d; bestIdx = i; }
+        }
+        return bestIdx;
     }
 
     function computeStripDisplayLayout(sw, sh, item, system, sig) {
@@ -1106,6 +1313,15 @@
                     const reason = item.uncertainReason || sig?.uncertainReason || system?.autoFullScore?.uncertainReason || '';
                     if (item.kind === 'fullscore_system_check' && reason === 'bottom_break') {
                         frame.scrollTop = Math.max(0, frame.scrollHeight - (frame.clientHeight || 480));
+                    } else if ((item.kind === 'fullscore_system_check' && reason === 'internal_link') || state.fullScoreSplitMode) {
+                        const gaps = getSplitGapsForSystem(system, metricWidth);
+                        const sug = gaps.find(g => g.suggested) || gaps[0];
+                        if (sug) {
+                            const targetDy = (sug.midY - sy) * destScale;
+                            frame.scrollTop = Math.max(0, Math.round(targetDy - (frame.clientHeight || 480) / 2));
+                        } else {
+                            frame.scrollTop = 0;
+                        }
                     } else {
                         frame.scrollTop = 0;
                     }
@@ -1127,6 +1343,7 @@
     function actDismissNoLog() {
         const item = getActiveItem();
         if (!item) return;
+        clearTransientModes();
         state.pinnedItem = null;
         state.dismissed.add(item.id);
         state.stats.confirmed++;
@@ -1139,6 +1356,7 @@
     function actConfirm() {
         const item = getActiveItem();
         if (!item) return;
+        clearTransientModes();
         const wasPinned = Boolean(state.pinnedItem);
         state.pinnedItem = null;
         const metrics = getMetrics();
@@ -1208,6 +1426,7 @@
     function actAddCandidate() {
         const item = getActiveItem();
         if (!item) return;
+        clearTransientModes();
         const targetX = item.kind === 'nms_conflict' ? item.altX : item.x;
         const metrics = getMetrics();
         const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
@@ -1248,6 +1467,7 @@
     function actRemoveBarline() {
         const item = getActiveItem();
         if (!item) return;
+        clearTransientModes();
         const targetX = item.kind === 'narrow_measure' ? item.removableX : item.x;
         if (!Number.isFinite(targetX)) {
             state.pinnedItem = null;
@@ -1293,6 +1513,7 @@
     function actSetRestCount(newCount) {
         const item = getActiveItem();
         if (!item || !MMR_KINDS.has(item.kind)) return;
+        clearTransientModes();
         const parsed = parseInt(String(newCount), 10);
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 299) return;
         const metrics = getMetrics();
@@ -1315,6 +1536,7 @@
     function actSwapBarline() {
         const item = getActiveItem();
         if (!item || item.kind !== 'nms_conflict') return;
+        clearTransientModes();
         const metrics = getMetrics();
         const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const res = swapBarlineInMetrics(metrics, item.page, item.systemIndex, item.x, item.altX, Math.max(6, item.spatium * 0.7));
@@ -1333,20 +1555,59 @@
 
     let splitDivisiBusy = false;
 
+    function clearTransientModes() {
+        state.fullScoreSplitMode = false;
+        state.splitHoverGapIndex = -1;
+        state.statusNotice = null;
+        if (stripCanvas && stripCanvas.classList) stripCanvas.classList.remove('is-split-mode');
+    }
+
     function toggleFullScoreSplitMode(forceVal) {
         const next = typeof forceVal === 'boolean' ? forceVal : !state.fullScoreSplitMode;
         state.fullScoreSplitMode = next;
-        if (stripCanvas) stripCanvas.classList.toggle('is-split-mode', next);
+        state.splitHoverGapIndex = -1;
+        if (stripCanvas && stripCanvas.classList) stripCanvas.classList.toggle('is-split-mode', next);
         if (noticeEl) {
             if (next) {
-                noticeEl.textContent = 'Split mode: click the horizontal gap between the two merged systems in the preview to split them and re-detect barlines (press U or Esc to cancel).';
+                noticeEl.textContent = 'Split mode: click any purple horizontal gap between the two merged systems (or press S to split at the dashed gap) — barlines for both halves will recalculate automatically. Press U or Esc to cancel.';
+                noticeEl.hidden = false;
+            } else if (state.statusNotice) {
+                noticeEl.textContent = state.statusNotice;
                 noticeEl.hidden = false;
             } else {
                 noticeEl.hidden = true;
             }
         }
         const item = getActiveItem();
-        if (item) buildActionButtons(item);
+        if (item) {
+            buildActionButtons(item);
+            if (next && state.lastCropInfo && stripCanvas?.parentElement?.classList?.contains('is-scrollable')) {
+                const metrics = getMetrics();
+                const sys = metrics?.[item.page]?.cxs?.[item.systemIndex];
+                const gaps = getSplitGapsForSystem(sys, metrics?.[0] || 2000);
+                const sug = gaps.find(g => g.suggested) || gaps[0];
+                if (sug) {
+                    const frame = stripCanvas.parentElement;
+                    const targetDy = (sug.midY - state.lastCropInfo.sy) * state.lastCropInfo.destScale;
+                    frame.scrollTop = Math.max(0, Math.round(targetDy - (frame.clientHeight || 480) / 2));
+                }
+            }
+            redrawCurrentStripOverlays();
+        }
+    }
+
+    function actSplitFullScoreAtSuggestedGap() {
+        const item = getActiveItem();
+        if (!item || splitDivisiBusy) return;
+        const metrics = getMetrics();
+        const sys = metrics?.[item.page]?.cxs?.[item.systemIndex];
+        const gaps = getSplitGapsForSystem(sys, metrics?.[0] || 2000);
+        const sug = gaps.find(g => g.suggested) || gaps[0];
+        if (!sug) {
+            toggleFullScoreSplitMode(true);
+            return;
+        }
+        actSplitFullScoreAtY(sug.midY);
     }
 
     async function actSplitFullScoreAtY(splitY) {
@@ -1370,7 +1631,8 @@
         }
 
         state.fullScoreSplitMode = false;
-        if (stripCanvas) stripCanvas.classList.remove('is-split-mode');
+        state.splitHoverGapIndex = -1;
+        if (stripCanvas && stripCanvas.classList) stripCanvas.classList.remove('is-split-mode');
         splitDivisiBusy = true;
         if (loadingEl) {
             loadingEl.textContent = 'Splitting systems and re-detecting barlines…';
@@ -1403,20 +1665,15 @@
             );
 
             const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
-            const beforePage = JSON.parse(JSON.stringify(page));
-            const beforeHardCases = Array.isArray(metrics[1]?.reviewHardCases)
-                ? metrics[1].reviewHardCases.map(ev => ({ ...ev }))
-                : null;
-            page.cxs.splice(item.systemIndex, 1, ...res.cxs);
-            page.bxs.splice(item.systemIndex, 1, ...res.bxs);
-            if (Array.isArray(page.reviewSignals)) {
-                page.reviewSignals.splice(item.systemIndex, 1, ...newSigs);
-            }
+            const beforeDismissed = Array.from(state.dismissed);
+            const applied = applyFullScoreSplitToMetrics(metrics, item.page, item.systemIndex, res.cxs, res.bxs, newSigs);
+            if (!applied) throw new Error('Could not apply split systems to page metrics.');
             if (!rebaseJumpsOrRollback(beforeMetrics, metrics, () => {
-                metrics[item.page] = beforePage;
-                restoreHardCasesInMetrics(metrics, beforeHardCases);
+                metrics[item.page] = applied.beforePage;
+                restoreHardCasesInMetrics(metrics, applied.beforeHardCases);
             })) return;
 
+            state.dismissed = remapDismissedAfterSystemReplace(state.dismissed, item.page, item.systemIndex, res.cxs.length - 1);
             state.pinnedItem = null;
             state.stats.confirmed++;
             recordUndo({
@@ -1424,9 +1681,10 @@
                 id: item.id,
                 stat: 'confirmed',
                 pageNumber: item.page,
-                beforePage,
-                beforeHardCases,
-                hasHardCase: false
+                beforePage: applied.beforePage,
+                beforeHardCases: applied.beforeHardCases,
+                beforeDismissed,
+                hasHardCase: true
             });
             if (window.SynpdfCorrectionTools?.replaceSystemBaselinesForPage) {
                 try {
@@ -1435,6 +1693,18 @@
             }
             persistMetricsAfterEdit(item.page, null);
             recomputeQueue(false);
+
+            const m1 = Math.max(0, (res.bxs[0]?.length || 1) - 1);
+            const m2 = Math.max(0, (res.bxs[1]?.length || 1) - 1);
+            const recalcIdx = state.queue.findIndex(q =>
+                q.page === item.page && (q.systemIndex === item.systemIndex || q.systemIndex === item.systemIndex + 1)
+            );
+            if (recalcIdx >= 0) {
+                state.index = recalcIdx;
+                state.statusNotice = `Split Page ${item.page} System ${item.systemIndex + 1} into 2 systems (${m1} + ${m2} measures) and recalculated barlines. Reviewing recalculated flags on these systems.`;
+            } else {
+                state.statusNotice = `Split Page ${item.page} System ${item.systemIndex + 1} into 2 systems (${m1} + ${m2} measures) and recalculated barlines — no remaining barline flags on either system.`;
+            }
             renderDialog();
             updateTriggerButton();
         } catch (err) {
@@ -1518,6 +1788,7 @@
             }
 
             const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
+            const beforeDismissed = Array.from(state.dismissed);
             const res = splitWrongDivisiInMetrics(metrics, item.page, item.systemIndex, staves, bars, signals);
             if (res && !rebaseJumpsOrRollback(beforeMetrics, metrics, () => {
                 metrics[item.page] = res.beforePage;
@@ -1525,8 +1796,9 @@
             })) return;
             state.pinnedItem = null;
             if (res) {
+                state.dismissed = remapDismissedAfterSystemReplace(state.dismissed, item.page, item.systemIndex, staves.length - 1);
                 state.stats.confirmed++;
-                recordUndo({ type: 'split_divisi', id: item.id, stat: 'confirmed', ...res, hasHardCase: true });
+                recordUndo({ type: 'split_divisi', id: item.id, stat: 'confirmed', ...res, beforeDismissed, hasHardCase: true });
                 if (window.SynpdfCorrectionTools?.replaceSystemBaselinesForPage) {
                     try {
                         window.SynpdfCorrectionTools.replaceSystemBaselinesForPage(item.page, metrics[item.page], item.systemIndex, diagnosticsList);
@@ -1583,7 +1855,12 @@
             state.undoStack.push(entry);
             return;
         }
-        if (entry.id) state.dismissed.delete(entry.id);
+        if (Array.isArray(entry.beforeDismissed)) {
+            state.dismissed = new Set(entry.beforeDismissed);
+        } else if (entry.id) {
+            state.dismissed.delete(entry.id);
+        }
+        clearTransientModes();
         if (entry.stat && state.stats[entry.stat] > 0) state.stats[entry.stat]--;
         if (mutated) {
             persistMetricsAfterEdit(entry.pageNumber || 1, null);
@@ -1600,8 +1877,7 @@
 
     function actStep(delta) {
         state.pinnedItem = null;
-        state.fullScoreSplitMode = false;
-        if (stripCanvas) stripCanvas.classList.remove('is-split-mode');
+        clearTransientModes();
         if (!state.queue.length) {
             renderDialog();
             return;
@@ -1641,7 +1917,13 @@
             if (!(rect.height > 0)) return;
             const canvasY = (event.clientY - rect.top) * (stripCanvas.height / rect.height);
             const metricY = crop.sy + canvasY / crop.destScale;
-            actSplitFullScoreAtY(metricY);
+            const metrics = getMetrics();
+            const sys = metrics?.[crop.item.page]?.cxs?.[crop.item.systemIndex];
+            const metricWidth = metrics?.[0] || 2000;
+            const gaps = getSplitGapsForSystem(sys, metricWidth);
+            const gapIdx = findNearestGapIndexAtY(sys, metricWidth, metricY);
+            const targetY = (gapIdx >= 0 && gaps[gapIdx]) ? gaps[gapIdx].midY : metricY;
+            actSplitFullScoreAtY(targetY);
             return;
         }
         const canvasX = (event.clientX - rect.left) * (stripCanvas.width / rect.width);
@@ -1811,10 +2093,23 @@
                 if (isSplittableAutoDivisi(activeSys)) {
                     leftGroup.append(makeBtn('Not a divisi', 'U', 'er-btn-secondary', actSplitNotDivisi, splitDivisiBusy));
                 } else if (isSplittableAutoFullScore(activeSys)) {
+                    const gaps = getSplitGapsForSystem(activeSys, activeMetrics?.[0] || 2000);
+                    const hasSuggested = gaps.some(g => g.suggested);
+                    const isInternalCheck = item.kind === 'fullscore_system_check' &&
+                        (item.uncertainReason === 'internal_link' || activeSys?.autoFullScore?.uncertainReason === 'internal_link');
+                    if ((state.fullScoreSplitMode || isInternalCheck) && hasSuggested) {
+                        leftGroup.append(makeBtn(
+                            'Split at dashed gap & recalculate',
+                            'S',
+                            'er-btn-secondary',
+                            actSplitFullScoreAtSuggestedGap,
+                            splitDivisiBusy
+                        ));
+                    }
                     leftGroup.append(makeBtn(
-                        state.fullScoreSplitMode ? 'Cancel split' : 'Split systems',
+                        state.fullScoreSplitMode ? 'Cancel split' : (isInternalCheck ? 'Pick split gap' : 'Split systems'),
                         'U',
-                        state.fullScoreSplitMode ? 'er-btn-danger' : 'er-btn-secondary',
+                        state.fullScoreSplitMode ? 'er-btn-danger' : (isInternalCheck ? '' : 'er-btn-secondary'),
                         () => toggleFullScoreSplitMode(),
                         splitDivisiBusy
                     ));
@@ -1890,9 +2185,17 @@
         if (!dialog || !state.open) return;
         const metrics = getMetrics();
         const hasSignals = hasReviewSignals(metrics);
-        noticeEl.hidden = hasSignals;
-        if (!hasSignals) {
-            noticeEl.textContent = 'No CNN confidence scores are saved on this draft yet — showing structural anomalies only. Click Rerun detection to include borderline CNN barline scores.';
+        if (state.fullScoreSplitMode) {
+            noticeEl.hidden = false;
+            noticeEl.textContent = 'Split mode: click any purple horizontal gap between the two merged systems (or press S to split at the dashed gap) — barlines for both halves will recalculate automatically. Press U or Esc to cancel.';
+        } else if (state.statusNotice) {
+            noticeEl.hidden = false;
+            noticeEl.textContent = state.statusNotice;
+        } else {
+            noticeEl.hidden = hasSignals;
+            if (!hasSignals) {
+                noticeEl.textContent = 'No CNN confidence scores are saved on this draft yet — showing structural anomalies only. Click Rerun detection to include borderline CNN barline scores.';
+            }
         }
 
         const item = getActiveItem();
@@ -2026,6 +2329,7 @@
     function closeDialog() {
         state.open = false;
         state.pinnedItem = null;
+        clearTransientModes();
         clearPageCache();
         disposeCanvas(stripCanvas);
         if (dialog?.open) {
@@ -2132,6 +2436,25 @@
         stripCanvas = document.createElement('canvas');
         stripCanvas.id = 'er-strip-canvas';
         stripCanvas.addEventListener('click', handleStripClick);
+        stripCanvas.addEventListener('mousemove', event => {
+            if (!state.fullScoreSplitMode || !state.lastCropInfo) return;
+            const rect = stripCanvas.getBoundingClientRect();
+            if (!(rect.height > 0)) return;
+            const canvasY = (event.clientY - rect.top) * (stripCanvas.height / rect.height);
+            const metricY = state.lastCropInfo.sy + canvasY / state.lastCropInfo.destScale;
+            const metrics = getMetrics();
+            const sys = metrics?.[state.lastCropInfo.item.page]?.cxs?.[state.lastCropInfo.item.systemIndex];
+            const gapIdx = findNearestGapIndexAtY(sys, metrics?.[0] || 2000, metricY);
+            if (gapIdx !== state.splitHoverGapIndex) {
+                state.splitHoverGapIndex = gapIdx;
+                redrawCurrentStripOverlays();
+            }
+        });
+        stripCanvas.addEventListener('mouseleave', () => {
+            if (!state.fullScoreSplitMode || state.splitHoverGapIndex === -1) return;
+            state.splitHoverGapIndex = -1;
+            redrawCurrentStripOverlays();
+        });
 
         loadingEl = document.createElement('div');
         loadingEl.className = 'er-canvas-loading';
@@ -2232,6 +2555,16 @@
             event.preventDefault();
             event.stopImmediatePropagation();
             actSwapBarline();
+        } else if (lower === 's') {
+            const activeMetrics = getMetrics();
+            const activeSys = activeMetrics?.[item.page]?.cxs?.[item.systemIndex];
+            const isInternalCheck = item.kind === 'fullscore_system_check' &&
+                (item.uncertainReason === 'internal_link' || activeSys?.autoFullScore?.uncertainReason === 'internal_link');
+            if ((state.fullScoreSplitMode || isInternalCheck) && isSplittableAutoFullScore(activeSys)) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                actSplitFullScoreAtSuggestedGap();
+            }
         } else if (lower === 'b' && item.kind === 'nms_conflict') {
             event.preventDefault();
             event.stopImmediatePropagation();

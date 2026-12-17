@@ -238,10 +238,18 @@ test('Exception Review includes full-score CNN systems and surfaces uncertain sy
     }];
 
     const queue = ctx.SynpdfExceptionReview.buildExceptionQueue(metrics, { preset: 'balanced' });
-    const kinds = queue.map(q => q.kind);
-    assert(kinds.includes('fullscore_system_check'), `missing fullscore_system_check in ${JSON.stringify(kinds)}`);
-    assert(kinds.includes('low_accept'), `missing low_accept in ${JSON.stringify(kinds)}`);
-    assert(kinds.includes('borderline_reject'), `missing borderline_reject in ${JSON.stringify(kinds)}`);
+    const kinds = Array.from(queue.map(q => q.kind));
+    // While system grouping is unresolved, barline flags for that same system are deferred
+    assert.deepEqual(kinds, ['fullscore_system_check'], `expected only fullscore_system_check before confirmation, got ${JSON.stringify(kinds)}`);
+
+    // Once system grouping is confirmed, barline flags for that system immediately surface
+    const queueAfterConfirm = ctx.SynpdfExceptionReview.buildExceptionQueue(metrics, {
+        preset: 'balanced',
+        dismissed: new Set(['p1:s0:fullscore_system_check'])
+    });
+    const kindsAfter = queueAfterConfirm.map(q => q.kind);
+    assert(kindsAfter.includes('low_accept'), `missing low_accept after confirm in ${JSON.stringify(kindsAfter)}`);
+    assert(kindsAfter.includes('borderline_reject'), `missing borderline_reject after confirm in ${JSON.stringify(kindsAfter)}`);
 
     // Tall full-score system preview must stay zoomed to readable scale and scrollable (never crushed to 340px!)
     const fsSys = metrics[1].cxs[0];
@@ -320,4 +328,169 @@ test('splitMemberStavesAtY and detectFullScoreGroupsAsync cleanly split a merged
     assert.equal(splitRes.cxs.length, 2);
     assert.equal(splitRes.bxs[0].slice(1, -1).length, 3);
     assert.equal(splitRes.bxs[1].slice(1, -1).length, 3);
+});
+
+test('refineLeftBoundary snaps x1 past left-margin instrument labels onto the printed left system barline', () => {
+    const mod = loadFullScoreModule();
+    const gw = 1200, gh = 800, sp = 10;
+    const gray = new Uint8Array(gw * gh).fill(255);
+    const xLeftBar = 260, xRightBar = 1080;
+    const staffTops = [120, 220, 320, 420];
+    // Draw staves starting at xLeftBar and ending at xRightBar
+    for (const top of staffTops) {
+        for (let k = 0; k < 5; k++) {
+            const y = top + k * sp;
+            for (let x = xLeftBar; x <= xRightBar; x++) gray[y * gw + x] = 20;
+        }
+        // Dense instrument label ink blobs extending from x=155..242 at staff y-heights
+        for (let x = 155; x <= 242; x++) {
+            if ((x % 7) < 4) {
+                for (let y = top + 10; y <= top + 28; y++) gray[y * gw + x] = 35;
+            }
+        }
+    }
+    // Left system barline at xLeftBar and right closing barline at xRightBar
+    for (let y = staffTops[0]; y <= staffTops[staffTops.length - 1] + 4 * sp; y++) {
+        for (let dx = -1; dx <= 1; dx++) {
+            gray[y * gw + xLeftBar + dx] = 15;
+            gray[y * gw + xRightBar + dx] = 15;
+        }
+    }
+    const staves = staffTops.map(top => ({
+        x1: 155, // polluted by instrument labels
+        x2: xRightBar,
+        ltop: top,
+        rtop: top,
+        lbot: top + 4 * sp,
+        rbot: top + 4 * sp,
+        sp
+    }));
+    const bounds = mod.computeSystemBounds(staves);
+    const refinedX1 = mod.refineLeftBoundary(gray, gw, gh, staves, bounds);
+    assert(Math.abs(refinedX1 - xLeftBar) <= 2, `expected refined x1 near ${xLeftBar}, got ${refinedX1}`);
+});
+
+test('findOpenStaffEndBoundary trims open-staff courtesy key/time signature tails without trimming closed systems', () => {
+    const mod = loadFullScoreModule();
+    const gw = 1200, gh = 800, sp = 10;
+    const xLeftBar = 160, xCloseBar = 1020, xOpenEnd = 1075;
+    const staffTops = [120, 220, 320, 420];
+
+    function buildPage(closedAtEnd) {
+        const gray = new Uint8Array(gw * gh).fill(255);
+        for (const top of staffTops) {
+            for (let k = 0; k < 5; k++) {
+                const y = top + k * sp;
+                for (let x = xLeftBar; x <= xOpenEnd; x++) gray[y * gw + x] = 20;
+            }
+        }
+        // Left spine + interior barline at x=600 + closing barline at xCloseBar
+        for (const bx of [xLeftBar, 600, xCloseBar]) {
+            for (let y = staffTops[0]; y <= staffTops[staffTops.length - 1] + 4 * sp; y++) {
+                for (let dx = -1; dx <= 1; dx++) gray[y * gw + bx + dx] = 15;
+            }
+        }
+        if (closedAtEnd) {
+            for (let y = staffTops[0]; y <= staffTops[staffTops.length - 1] + 4 * sp; y++) {
+                for (let dx = -1; dx <= 1; dx++) gray[y * gw + xOpenEnd + dx] = 15;
+            }
+        } else {
+            // Courtesy key signature accidentals inside the open tail (x=1040..1060), no full-system closing barline at xOpenEnd
+            for (const top of staffTops) {
+                for (let y = top + 5; y <= top + 28; y++) {
+                    gray[y * gw + 1044] = 25;
+                    gray[y * gw + 1052] = 25;
+                }
+            }
+        }
+        return gray;
+    }
+
+    const staves = staffTops.map(top => ({
+        x1: xLeftBar,
+        x2: xOpenEnd,
+        ltop: top,
+        rtop: top,
+        lbot: top + 4 * sp,
+        rbot: top + 4 * sp,
+        sp
+    }));
+    const bounds = mod.computeSystemBounds(staves);
+
+    const openGray = buildPage(false);
+    const trimmed = mod.findOpenStaffEndBoundary(openGray, gw, gh, staves, bounds, [600, xCloseBar]);
+    assert.equal(trimmed, xCloseBar, `expected open courtesy tail to trim to ${xCloseBar}, got ${trimmed}`);
+
+    const closedGray = buildPage(true);
+    const notTrimmed = mod.findOpenStaffEndBoundary(closedGray, gw, gh, staves, bounds, [600, xCloseBar]);
+    assert.equal(notTrimmed, null, `expected normal closed system NOT to be trimmed, got ${notTrimmed}`);
+});
+
+test('Exception Review full-score split replaces merged system signals, purges stale hardcases, and remaps dismissed IDs', () => {
+    const er = require(path.join(__dirname, '..', 'synpdf_182/editmode/exception-review.js'));
+    const mkStaff = top => ({ cs: [top, top + 10, top + 20, top + 30, top + 40], xs: { x1: 150, x2: 1850 } });
+    const mergedSys = {
+        cs: [100, 740],
+        csl: [100, 740],
+        csr: [100, 740],
+        xs: { x1: 150, x2: 1850 },
+        autoFullScore: {
+            width: 2000,
+            cnn: true,
+            sp: 10,
+            systemConf: 0.92,
+            suggestedSplitY: 420,
+            staves: [mkStaff(100), mkStaff(220), mkStaff(540), mkStaff(660)]
+        }
+    };
+    const nextSys = {
+        cs: [900, 1100],
+        xs: { x1: 150, x2: 1850 },
+        autoFullScore: { width: 2000, cnn: true, sp: 10, systemConf: 0.99, staves: [mkStaff(900), mkStaff(1060)] }
+    };
+
+    const gaps = er.getSplitGapsForSystem(mergedSys, 2000);
+    assert.equal(gaps.length, 3);
+    assert.equal(gaps[1].suggested, true, 'middle inter-system gap should be marked suggested');
+    assert.equal(gaps[1].upperCount, 2);
+    assert.equal(gaps[1].lowerCount, 2);
+
+    const metrics = [2000, {
+        cxs: [mergedSys, nextSys],
+        bxs: [[150, 500, 950, 1850], [150, 1000, 1850]],
+        reviewSignals: [
+            { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 0.92, acc: [{ x: 950, s: 0.45 }], rej: [], nms: [] },
+            { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 0.99, acc: [{ x: 1000, s: 0.60 }], rej: [], nms: [] }
+        ],
+        reviewHardCases: [{ page: 1, x: 475, y: 210, label: 0, fullScore: 1 }]
+    }];
+
+    const upperSys = { cs: [100, 260], xs: { x1: 150, x2: 1850 }, autoFullScore: { width: 2000, cnn: true, sp: 10, systemConf: 1.0, staves: [mkStaff(100), mkStaff(220)] } };
+    const lowerSys = { cs: [540, 700], xs: { x1: 150, x2: 1850 }, autoFullScore: { width: 2000, cnn: true, sp: 10, systemConf: 1.0, staves: [mkStaff(540), mkStaff(660)] } };
+    const applied = er.applyFullScoreSplitToMetrics(
+        metrics, 1, 0,
+        [upperSys, lowerSys],
+        [[150, 620, 1850], [150, 780, 1280, 1850]],
+        [
+            { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 1.0, acc: [{ x: 620, s: 0.99 }], rej: [], nms: [] },
+            { t: 0.289, sp: 10, fullScoreCnn: 1, systemConf: 1.0, acc: [{ x: 780, s: 0.65 }, { x: 1280, s: 0.99 }], rej: [], nms: [] }
+        ]
+    );
+    assert.ok(applied);
+    assert.equal(metrics[1].cxs.length, 3);
+    assert.equal(metrics[1].bxs.length, 3);
+    assert.equal(metrics[1].reviewSignals.length, 3);
+    assert.equal(metrics[1].reviewHardCases, undefined, 'polluted merged-system hardcase should be purged');
+
+    const dismissed = new Set(['p1:s0:low_accept:950', 'p1:s1:low_accept:1000', 'p2:s0:low_accept:400']);
+    const remapped = er.remapDismissedAfterSystemReplace(dismissed, 1, 0, 1);
+    assert.equal(remapped.has('p1:s0:low_accept:950'), false, 'stale merged-system dismissal removed');
+    assert.equal(remapped.has('p1:s2:low_accept:1000'), true, 'downstream system on same page shifted from s1 -> s2');
+    assert.equal(remapped.has('p2:s0:low_accept:400'), true, 'other pages preserved');
+
+    // Recomputed queue drops stale x=950 barline and surfaces ONLY freshly recalculated x=780 barline on lower half (s1)
+    const queue = er.buildExceptionQueue(metrics, { preset: 'balanced', dismissed: remapped });
+    assert.equal(queue.length, 1);
+    assert.equal(queue[0].systemIndex, 1);
+    assert.equal(queue[0].x, 780);
 });

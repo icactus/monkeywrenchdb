@@ -804,11 +804,233 @@
                 worstConf = minInternal;
                 uncertainReason = 'internal_link';
             }
+            // Identify the most likely internal split gap (lowest internal prob; ties broken by largest vertical gap)
+            var suggestedSplitY = null;
+            if (g.staves.length >= 2 && g.internalProbs.length === g.staves.length - 1) {
+                var bestIdx = -1;
+                var bestProb = Infinity;
+                var bestGapH = -1;
+                for (var ipi = 0; ipi < g.internalProbs.length; ipi++) {
+                    var ip = g.internalProbs[ipi];
+                    var stU = g.staves[ipi];
+                    var stL = g.staves[ipi + 1];
+                    var gapH = 0.5 * (stL.ltop + stL.rtop) - 0.5 * (stU.lbot + stU.rbot);
+                    if (ip < bestProb - 0.02 || (Math.abs(ip - bestProb) <= 0.02 && gapH > bestGapH)) {
+                        bestProb = ip;
+                        bestGapH = gapH;
+                        bestIdx = ipi;
+                    }
+                }
+                if (bestIdx >= 0) {
+                    var uSt = g.staves[bestIdx];
+                    var lSt = g.staves[bestIdx + 1];
+                    suggestedSplitY = Math.round(0.25 * (uSt.lbot + uSt.rbot + lSt.ltop + lSt.rtop));
+                }
+            }
             g.systemConf = worstConf;
             g.uncertainReason = uncertainReason;
+            g.minInternalProb = minInternal;
+            g.suggestedSplitY = suggestedSplitY;
             g.breakThreshold = th;
         }
         return groups;
+    }
+
+    // -------------------------------------------------------------------------
+    // System Left-Margin Spine Refinement & Open-Staff Courtesy End Trimming
+    // -------------------------------------------------------------------------
+
+    function colVerticalSpine(gray, gw, gh, staves, xc, slope, yMid) {
+        var K = staves.length;
+        if (K === 0) return { staffCov: 0.0, gapCov: 0.0 };
+        var staffHits = 0;
+        for (var k = 0; k < K; k++) {
+            var st = staves[k];
+            var yt = 0.5 * (st.ltop + st.rtop);
+            var yb = 0.5 * (st.lbot + st.rbot);
+            var ym = 0.5 * (yt + yb);
+            var hk = Math.max(4.0, yb - yt);
+            var xi = Math.round(xc - (ym - yMid) * slope);
+            if (xi < 2 || xi > gw - 3) continue;
+            var hits = 0;
+            for (var si = 0; si < 9; si++) {
+                var yy = Math.round(yt + (0.05 + (0.90 * si) / 8.0) * hk);
+                if (yy >= 0 && yy < gh) {
+                    var p = yy * gw + xi;
+                    var mg = gray[p];
+                    if (gray[p - 1] < mg) mg = gray[p - 1];
+                    if (gray[p + 1] < mg) mg = gray[p + 1];
+                    if (mg <= 215) hits++;
+                }
+            }
+            if (hits >= 7) staffHits++;
+        }
+        if (K === 1) return { staffCov: staffHits, gapCov: 1.0 };
+        var gapHits = 0;
+        var validGaps = 0;
+        for (var g = 0; g < K - 1; g++) {
+            var ya = 0.5 * (staves[g].lbot + staves[g].rbot);
+            var yb2 = 0.5 * (staves[g + 1].ltop + staves[g + 1].rtop);
+            var ghGap = yb2 - ya;
+            if (ghGap < 3.0) continue;
+            validGaps++;
+            var ym2 = 0.5 * (ya + yb2);
+            var xi2 = Math.round(xc - (ym2 - yMid) * slope);
+            if (xi2 < 2 || xi2 > gw - 3) continue;
+            var ghits = 0;
+            for (var gi2 = 0; gi2 < 7; gi2++) {
+                var yy2 = Math.round(ya + (0.15 + (0.70 * gi2) / 6.0) * ghGap);
+                if (yy2 >= 0 && yy2 < gh) {
+                    var p2 = yy2 * gw + xi2;
+                    var mg2 = gray[p2];
+                    if (gray[p2 - 2] < mg2) mg2 = gray[p2 - 2];
+                    if (gray[p2 - 1] < mg2) mg2 = gray[p2 - 1];
+                    if (gray[p2 + 1] < mg2) mg2 = gray[p2 + 1];
+                    if (gray[p2 + 2] < mg2) mg2 = gray[p2 + 2];
+                    if (mg2 <= 215) ghits++;
+                }
+            }
+            if (ghits >= 5) gapHits++;
+        }
+        return {
+            staffCov: staffHits / K,
+            gapCov: validGaps > 0 ? gapHits / validGaps : 1.0
+        };
+    }
+
+    function staffLinePresence(gray, gw, gh, staves, xa, xb) {
+        var xaI = Math.max(0, Math.round(xa));
+        var xbI = Math.min(gw, Math.round(xb));
+        var len = xbI - xaI;
+        if (len <= 1 || !staves.length) return 0.0;
+        var hits = 0;
+        var midX = 0.5 * (xaI + xbI);
+        for (var k = 0; k < staves.length; k++) {
+            var st = staves[k];
+            var sp = Math.max(2.0, st.sp);
+            var tol = Math.max(1, Math.min(3, Math.round(0.25 * sp)));
+            var dx = Math.max(1.0, st.x2 - st.x1);
+            var t = (midX - st.x1) / dx;
+            if (t < 0) t = 0; else if (t > 1) t = 1;
+            var lineHits = 0;
+            for (var li = 0; li < 5; li++) {
+                var yl = st.ltop + li * sp;
+                var yr = st.rtop + li * sp;
+                var yy = Math.round(yl + t * (yr - yl));
+                var y0 = Math.max(0, yy - tol);
+                var y1 = Math.min(gh, yy + tol + 1);
+                if (y1 <= y0) continue;
+                var darkCols = 0;
+                for (var x = xaI; x < xbI; x++) {
+                    var dark = false;
+                    for (var y = y0; y < y1; y++) {
+                        if (gray[y * gw + x] <= 225) { dark = true; break; }
+                    }
+                    if (dark) darkCols++;
+                }
+                if (darkCols / len >= 0.65) lineHits++;
+            }
+            if (lineHits >= 4) hits++;
+        }
+        return hits / staves.length;
+    }
+
+    function refineLeftBoundary(gray, gw, gh, staves, bounds) {
+        var K = staves.length;
+        if (K === 0) return bounds.x1;
+        var sp = bounds.sp, slope = bounds.slope, yMid = bounds.yMid;
+        var x1 = bounds.x1, x2 = bounds.x2;
+        var xa = Math.max(2, Math.round(x1 - 2.0 * sp));
+        var xb = Math.min(Math.round(x2 - 4.0 * sp), Math.round(x1 + Math.min(0.28 * gw, 32.0 * sp)));
+        if (xb <= xa + 4) return x1;
+        var bestX = null;
+        var step = sp >= 6.0 ? 2 : 1;
+        for (var xc = xa; xc <= xb; xc += step) {
+            var spn = colVerticalSpine(gray, gw, gh, staves, xc, slope, yMid);
+            if (spn.staffCov >= 0.70 && (K === 1 || spn.gapCov >= 0.55)) {
+                var peakX = xc;
+                var peakV = spn.staffCov + 0.5 * spn.gapCov;
+                for (var dx = -2; dx <= 2; dx++) {
+                    var nx = xc + dx;
+                    if (nx >= xa && nx <= xb) {
+                        var spn2 = colVerticalSpine(gray, gw, gh, staves, nx, slope, yMid);
+                        var v2 = spn2.staffCov + 0.5 * spn2.gapCov;
+                        if (v2 > peakV) { peakV = v2; peakX = nx; }
+                    }
+                }
+                var leftP = staffLinePresence(gray, gw, gh, staves, peakX - 4.5 * sp, peakX - 0.8 * sp);
+                var rightP = staffLinePresence(gray, gw, gh, staves, peakX + 0.6 * sp, peakX + 5.0 * sp);
+                if (leftP > 0.55) break;
+                if (leftP <= 0.40 && rightP >= 0.55) {
+                    bestX = peakX;
+                }
+            }
+        }
+        return bestX !== null ? bestX : x1;
+    }
+
+    function findOpenStaffEndBoundary(gray, gw, gh, staves, bounds, acceptedXs) {
+        var K = staves.length;
+        if (K === 0) return null;
+        var sp = bounds.sp, slope = bounds.slope, yMid = bounds.yMid;
+        var x1 = bounds.x1, x2 = bounds.x2;
+        if (x2 - x1 < 8.0 * sp) return null;
+
+        var rBestSc = 0.0, rBestGc = 0.0;
+        var rx0 = Math.max(Math.round(x1 + 4.0 * sp), Math.round(x2 - 1.4 * sp));
+        var rx1 = Math.min(gw - 3, Math.round(x2 + 0.8 * sp));
+        for (var xc = rx0; xc <= rx1; xc++) {
+            var spn = colVerticalSpine(gray, gw, gh, staves, xc, slope, yMid);
+            if (spn.staffCov + 0.3 * spn.gapCov > rBestSc + 0.3 * rBestGc) {
+                rBestSc = spn.staffCov;
+                rBestGc = spn.gapCov;
+            }
+        }
+
+        var openNoStroke = rBestSc < 0.50;
+        var openNoGapSpine = (K >= 2 && rBestGc < 0.15);
+        if (!openNoStroke && !openNoGapSpine) return null;
+        if (staffLinePresence(gray, gw, gh, staves, x2 + 0.6 * sp, x2 + 2.6 * sp) >= 0.35) return null;
+
+        var minTail = 1.0 * sp;
+        var maxTail = Math.min(9.5 * sp, 0.14 * (x2 - x1));
+        var rad = Math.max(2, Math.round(0.4 * sp));
+
+        function evalClosingX(bx, strictUnseen) {
+            var bSc = 0.0, bGc = 0.0;
+            for (var dx = -rad; dx <= rad; dx++) {
+                var s2 = colVerticalSpine(gray, gw, gh, staves, bx + dx, slope, yMid);
+                if (s2.staffCov + 0.3 * s2.gapCov > bSc + 0.3 * bGc) {
+                    bSc = s2.staffCov;
+                    bGc = s2.gapCov;
+                }
+            }
+            if (strictUnseen) {
+                if (bSc < 0.78 || (K >= 2 && bGc < 0.55)) return false;
+            } else {
+                if (bSc < 0.65 || (K >= 2 && bGc < 0.35 && bSc < 0.80)) return false;
+            }
+            if (!openNoStroke && K >= 2 && bGc < 0.50) return false;
+            var tailStaff = staffLinePresence(gray, gw, gh, staves, bx + 0.6 * sp, x2 - 0.3 * sp);
+            return tailStaff >= 0.55;
+        }
+
+        var candXs = (acceptedXs || []).filter(function (bx) {
+            return bx >= x2 - maxTail && bx <= x2 - minTail;
+        }).sort(function (a, b) { return b - a; });
+        for (var i = 0; i < candXs.length; i++) {
+            if (evalClosingX(candXs[i], false)) return candXs[i];
+        }
+
+        var scanLo = Math.max(Math.round(x1 + 4.0 * sp), Math.round(x2 - Math.min(6.0 * sp, maxTail)));
+        var scanHi = Math.round(x2 - minTail);
+        for (var sx = scanHi; sx >= scanLo; sx -= 2) {
+            var spn3 = colVerticalSpine(gray, gw, gh, staves, sx, slope, yMid);
+            if (spn3.staffCov >= 0.78 && (K === 1 || spn3.gapCov >= 0.55)) {
+                if (evalClosingX(sx, true)) return sx;
+            }
+        }
+        return null;
     }
 
     // -------------------------------------------------------------------------
@@ -838,6 +1060,7 @@
         var K = staves.length;
         if (K === 0) return { bounds: null, candidates: [] };
         var bounds = computeSystemBounds(staves);
+        bounds.x1 = refineLeftBoundary(gray, gw, gh, staves, bounds);
         var x1 = bounds.x1, x2 = bounds.x2, sp = bounds.sp, slope = bounds.slope, yMid = bounds.yMid;
         if (x2 - x1 < Math.max(24.0, 4.0 * sp)) return { bounds: bounds, candidates: [] };
 
@@ -1245,6 +1468,8 @@
                 staffCount: staves.length,
                 systemConf: groupMeta && Number.isFinite(groupMeta.systemConf) ? Math.round(groupMeta.systemConf * 10000) / 10000 : 1.0,
                 uncertainReason: groupMeta ? (groupMeta.uncertainReason || null) : null,
+                suggestedSplitY: groupMeta && Number.isFinite(groupMeta.suggestedSplitY) ? Math.round(groupMeta.suggestedSplitY) : null,
+                trimmedEnd: !!(bounds && bounds.trimmedEnd),
                 staves: memberStaves
             }
         };
@@ -1290,6 +1515,58 @@
         }
         if (!upper.length || !lower.length) return null;
         return [upper, lower];
+    }
+
+    function getMemberStaffGaps(system, targetWidth) {
+        if (!system || !system.autoFullScore || !Array.isArray(system.autoFullScore.staves) || system.autoFullScore.staves.length < 2) {
+            return [];
+        }
+        var refW = Number(system.autoFullScore.width) || targetWidth || 1;
+        var ratio = (targetWidth > 0 && refW > 0) ? (targetWidth / refW) : 1.0;
+        var geoms = [];
+        for (var i = 0; i < system.autoFullScore.staves.length; i++) {
+            var g = memberStaffToGeom(system.autoFullScore.staves[i], ratio);
+            if (g) geoms.push(g);
+        }
+        geoms.sort(function (a, b) {
+            return 0.25 * (a.ltop + a.rtop + a.lbot + a.rbot) - 0.25 * (b.ltop + b.rtop + b.lbot + b.rbot);
+        });
+        var rawSuggested = Number.isFinite(system.autoFullScore.suggestedSplitY)
+            ? system.autoFullScore.suggestedSplitY * ratio
+            : null;
+        var gaps = [];
+        var maxHeight = -1;
+        var maxHeightIdx = -1;
+        for (var j = 0; j < geoms.length - 1; j++) {
+            var topY = 0.5 * (geoms[j].lbot + geoms[j].rbot);
+            var botY = 0.5 * (geoms[j + 1].ltop + geoms[j + 1].rtop);
+            var midY = 0.5 * (topY + botY);
+            var height = botY - topY;
+            if (height > maxHeight) { maxHeight = height; maxHeightIdx = j; }
+            gaps.push({
+                index: j,
+                topY: topY,
+                botY: botY,
+                midY: midY,
+                height: height,
+                upperCount: j + 1,
+                lowerCount: geoms.length - (j + 1),
+                suggested: false
+            });
+        }
+        if (gaps.length) {
+            if (rawSuggested !== null) {
+                var bestI = 0, bestD = Infinity;
+                for (var gi = 0; gi < gaps.length; gi++) {
+                    var d = Math.abs(gaps[gi].midY - rawSuggested);
+                    if (d < bestD) { bestD = d; bestI = gi; }
+                }
+                gaps[bestI].suggested = true;
+            } else if (maxHeightIdx >= 0) {
+                gaps[maxHeightIdx].suggested = true;
+            }
+        }
+        return gaps;
     }
 
     async function detectFullScoreGroupsAsync(gray, gw, gh, staffGroups, options) {
@@ -1389,6 +1666,18 @@
             }
             accepted.sort(function (a, b) { return a.x - b.x; });
 
+            // Check for open-staff courtesy key/time signature ending at x2
+            var accXs = accepted.map(function (a) { return a.x; });
+            var trimX = findOpenStaffEndBoundary(gray, gw, gh, plan.group.staves, bounds, accXs);
+            if (trimX !== null) {
+                var roundedTrim = Math.round(trimX);
+                bounds.x2 = roundedTrim;
+                bounds.trimmedEnd = true;
+                xRight = roundedTrim;
+                accepted = accepted.filter(function (a) { return a.x < roundedTrim - minGap * 0.5; });
+                sysObj = buildFullScoreSystemObject(plan.group.staves, bounds, gw, plan.group);
+            }
+
             var barlines = [xLeft];
             for (var bi = 0; bi < accepted.length; bi++) barlines.push(accepted[bi].x);
             barlines.push(xRight);
@@ -1435,12 +1724,17 @@
         measureGapSpine: measureGapSpine,
         applyGapSpineGate: applyGapSpineGate,
         groupFullScoreSystemsAsync: groupFullScoreSystemsAsync,
+        colVerticalSpine: colVerticalSpine,
+        staffLinePresence: staffLinePresence,
+        refineLeftBoundary: refineLeftBoundary,
+        findOpenStaffEndBoundary: findOpenStaffEndBoundary,
         computeSystemBounds: computeSystemBounds,
         proposeFullScoreBarlineCandidates: proposeFullScoreBarlineCandidates,
         extractFullScoreBarlinePatch: extractFullScoreBarlinePatch,
         predictBreaksAsync: predictBreaksAsync,
         predictBarlinesAsync: predictBarlinesAsync,
         splitMemberStavesAtY: splitMemberStavesAtY,
+        getMemberStaffGaps: getMemberStaffGaps,
         detectFullScoreGroupsAsync: detectFullScoreGroupsAsync,
         detectFullScorePageAsync: detectFullScorePageAsync
     };

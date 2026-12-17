@@ -23,6 +23,7 @@ from fullscore_cnn_common import (
     estimate_staves_slope,
     extract_break_crop,
     extract_fullscore_barline_patch,
+    find_open_staff_end_boundary,
     measure_gap_spine,
     propose_fullscore_barline_candidates,
 )
@@ -106,8 +107,13 @@ def run_e2e_on_page(gray, break_sess, break_th, bar_sess, bar_th):
                 continue
             acc.append((cx, prob))
         acc.sort(key=lambda t: t[0])
+        acc_xs = [ax for ax, _ in acc]
+        trim_x = find_open_staff_end_boundary(gray, grp, bounds, acc_xs)
+        if trim_x is not None:
+            bounds["x2"] = trim_x
+            acc_xs = [ax for ax in acc_xs if ax < trim_x - min_gap * 0.5]
         pred_systems.append((bounds["y_top"], bounds["y_bot"], bounds["x1"], bounds["x2"], sp))
-        pred_bars.append([ax for ax, _ in acc])
+        pred_bars.append(acc_xs)
 
     return pred_systems, pred_bars, (time.time() - t0) * 1000.0
 

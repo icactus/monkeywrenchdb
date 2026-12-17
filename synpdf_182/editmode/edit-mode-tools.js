@@ -1943,7 +1943,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
         t: round4(threshold),
         sp: Math.round(spatium * 100) / 100,
         gap: options.gapRecovered ? 1 : 0,
-        trim: options.trimmedEnd ? 1 : 0,
+        trim: (options.trimmedEnd || (system && system.autoFullScore && system.autoFullScore.trimmedEnd)) ? 1 : 0,
         divisi: (!isDivisiCnn2 && !isFullScoreCnn && system && (system.autoDivisi || system.trainingDivisi)) ? 1 : 0,
         acc: accepted,
         rej: rejected,
