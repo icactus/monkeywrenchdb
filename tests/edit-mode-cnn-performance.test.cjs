@@ -314,3 +314,51 @@ test('the single-staff browser model can score barlines when ONNX is unavailable
         [260, 360].map(xCol => ({ xCol, staffTop: 61, staffBot: 101, spatium: 10 })));
     assert.ok(Number.isFinite(bar) && Number.isFinite(gap) && bar > gap, 'barline scores above blank staff');
 });
+
+test('Interrupted lines auto-accept at high CNN confidence without shifting primary barlines, and route medium confidence to review', async () => {
+    const page = makeSyntheticStaffPage();
+    const system = { cs: page.staves[0].lines, xs: { x1: 50, x2: 740 } };
+    for (const x of [160, 370, 610]) {
+        // One gap in the middle breaks the usual continuous-stroke check.
+        for (let y = 64; y <= 101; y++) {
+            if (y >= 81 && y <= 85) continue;
+            const offset = page.stride * y + x * 4;
+            page.pixels.fill(0, offset, offset + 3);
+        }
+    }
+    const prev = global.BarlinePatchCNN;
+    const batches = [];
+    global.BarlinePatchCNN = {
+        async predictBatchCandidatesAsync(_pixels, _stride, _width, candidates) {
+            batches.push(candidates.map(c => c.xCol));
+            return candidates.map(c => {
+                if (Math.abs(c.xCol - 610) < 3) return 0.65;
+                if (Math.abs(c.xCol - 370) < 3) return 0.82;
+                return 0.99;
+            });
+        }
+    };
+    try {
+        const scan = (opts) => detector.findPageBarLinesCnnOnlyAsync(
+            [system], page.stride, page.pixels, page.width, [Object.assign({ allowV1Fallback: false }, opts)]);
+        const original = { diagnostics: [] };
+        const review = { diagnostics: [], reviewCandidates: [] };
+        const baseline = await scan(original);
+        const rescued = await scan(review);
+        // Primary barlines must remain bit-exact, while 0.99 broken barline at x=160 is auto-accepted in its gap.
+        for (const bx of baseline[0]) {
+            assert.ok(rescued[0].includes(bx), `primary barline ${bx} shifted`);
+        }
+        assert.ok(rescued[0].some(x => Math.abs(x - 160) < 3));
+        assert.ok(!rescued[0].some(x => Math.abs(x - 370) < 3));
+        assert.ok(!rescued[0].some(x => Math.abs(x - 610) < 3));
+        assert.equal(batches.length, 2);
+        assert.ok(batches[1].some(x => Math.abs(x - 610) < 3));
+        assert.ok(review.reviewCandidates.some(c => Math.abs(c.x - 370) < 3));
+        assert.ok(!review.reviewCandidates.some(c => Math.abs(c.x - 160) < 3));
+        assert.ok(!review.reviewCandidates.some(c => Math.abs(c.x - 610) < 3));
+    } finally {
+        if (prev === undefined) delete global.BarlinePatchCNN;
+        else global.BarlinePatchCNN = prev;
+    }
+});

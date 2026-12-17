@@ -1,0 +1,123 @@
+{
+  "best_epoch": 26,
+  "val_pids": [
+    160,
+    163,
+    212
+  ],
+  "test_prior_pids": [
+    156,
+    309
+  ],
+  "test_new_pids": [
+    224,
+    235,
+    311
+  ],
+  "old_at_040": {
+    "val": {
+      "split": "val",
+      "th": 0.4,
+      "total": 11662,
+      "pos": 341,
+      "tp": 336,
+      "fn": 5,
+      "fp": 1,
+      "rec": 98.53,
+      "prec": 99.7,
+      "f1": 99.12,
+      "short_tp": 170,
+      "short_tot": 174,
+      "short_rec": 97.7,
+      "auc": 0.99997,
+      "bce": 0.00991
+    },
+    "test_prior": {
+      "split": "test_prior",
+      "th": 0.4,
+      "total": 31526,
+      "pos": 3287,
+      "tp": 3282,
+      "fn": 5,
+      "fp": 3,
+      "rec": 99.85,
+      "prec": 99.91,
+      "f1": 99.88,
+      "short_tp": 1362,
+      "short_tot": 1365,
+      "short_rec": 99.78,
+      "auc": 0.99995,
+      "bce": 0.00866
+    },
+    "test_new": {
+      "split": "test_new",
+      "th": 0.4,
+      "total": 13603,
+      "pos": 585,
+      "tp": 575,
+      "fn": 10,
+      "fp": 3,
+      "rec": 98.29,
+      "prec": 99.48,
+      "f1": 98.88,
+      "short_tp": 267,
+      "short_tot": 274,
+      "short_rec": 97.45,
+      "auc": 0.99997,
+      "bce": 0.01174
+    }
+  },
+  "new_at_040": {
+    "val": {
+      "split": "val",
+      "th": 0.4,
+      "total": 11662,
+      "pos": 341,
+      "tp": 338,
+      "fn": 3,
+      "fp": 1,
+      "rec": 99.12,
+      "prec": 99.71,
+      "f1": 99.41,
+      "short_tp": 172,
+      "short_tot": 174,
+      "short_rec": 98.85,
+      "auc": 0.99994,
+      "bce": 0.00702
+    },
+    "test_prior": {
+      "split": "test_prior",
+      "th": 0.4,
+      "total": 31526,
+      "pos": 3287,
+      "tp": 3276,
+      "fn": 11,
+      "fp": 4,
+      "rec": 99.67,
+      "prec": 99.88,
+      "f1": 99.77,
+      "short_tp": 1360,
+      "short_tot": 1365,
+      "short_rec": 99.63,
+      "auc": 0.99998,
+      "bce": 0.00712
+    },
+    "test_new": {
+      "split": "test_new",
+      "th": 0.4,
+      "total": 13603,
+      "pos": 585,
+      "tp": 574,
+      "fn": 11,
+      "fp": 3,
+      "rec": 98.12,
+      "prec": 99.48,
+      "f1": 98.8,
+      "short_tp": 269,
+      "short_tot": 274,
+      "short_rec": 98.18,
+      "auc": 0.99997,
+      "bce": 0.008
+    }
+  }
+}

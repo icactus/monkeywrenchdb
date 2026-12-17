@@ -1949,6 +1949,19 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
         rej: rejected,
         nms: nmsConflicts
     };
+    if (Array.isArray(options.reviewCandidates)) {
+        var possibleBars = [];
+        options.reviewCandidates.forEach(function (candidate) {
+            if (candidate.x <= leftAbs + minGap || candidate.x >= rightAbs - minGap ||
+                internal.some(function (x) { return Math.abs(candidate.x - x) < minGap; }) ||
+                rejected.some(function (entry) { return Math.abs(candidate.x - entry.x) < minGap; })) return;
+            var last = possibleBars[possibleBars.length - 1];
+            var hit = { x: round1(candidate.x), s: round4(candidate.s) };
+            if (!last || hit.x - last.x >= minGap) possibleBars.push(hit);
+            else if (hit.s > last.s) possibleBars[possibleBars.length - 1] = hit;
+        });
+        if (possibleBars.length) sigOut.possibleBars = possibleBars;
+    }
     if (isDivisiCnn2) {
         sigOut.divisiCnn = 1;
         if (Number.isFinite(options.pairProb)) sigOut.pairProb = round4(options.pairProb);
@@ -7121,7 +7134,7 @@ $(document).ready(function () {
                         '        } else {',
                         '          cnnIndices.push(i);',
                         '          cnnSystems.push(systemsForDetection[i]);',
-                        '          cnnOptsList.push({ allowV1Fallback: false, classifierMode: "cnn_only", cnnThreshold: cnnThreshold, diagnostics: systemDiagnostics[i], perfStats: systemPerf[i], rgbSums: pageImageData.analysis.rgbSums });',
+                        '          cnnOptsList.push({ allowV1Fallback: false, classifierMode: "cnn_only", cnnThreshold: cnnThreshold, reviewCandidates: detectionJobs[i].reviewCandidates = [], diagnostics: systemDiagnostics[i], perfStats: systemPerf[i], rgbSums: pageImageData.analysis.rgbSums });',
                         '        }',
                         '      }',
                         '      if (cnnSystems.length > 0) {',
@@ -7146,7 +7159,7 @@ $(document).ready(function () {
                         '          var isDiv2 = !!detectionJobs[idx].divisiCnn;',
                         '          return buildSystemReviewSignals(sys, pageData.bxs[idx], systemDiagnostics[idx], {',
                         '            threshold: isDiv2 && detectionJobs[idx].divisiResult ? detectionJobs[idx].divisiResult.threshold : cnnThreshold,',
-                        '            divisiCnn: isDiv2,',
+                        '            divisiCnn: isDiv2, reviewCandidates: detectionJobs[idx].reviewCandidates,',
                         '            pairProb: isDiv2 ? detectionJobs[idx].pairProb : undefined,',
                         '            gapRecovered: sameQuarterCount && pageData.quarterSources[idx] === "gap_scan", trimmedEnd: trimmedEnds[idx]',
                         '          });',
@@ -7557,6 +7570,7 @@ $(document).ready(function () {
                     cnnSystems.push(systemsForDetection[index]);
                     cnnOptsList.push(Object.assign({}, detectionOpts, {
                         diagnostics: systemDiagnostics[index],
+                        reviewCandidates: detectionJobs[index].reviewCandidates = [],
                         perfStats: systemPerf[index],
                         rgbSums: pageImageData.analysis && pageImageData.analysis.rgbSums ? pageImageData.analysis.rgbSums : null
                     }));
@@ -7629,6 +7643,7 @@ $(document).ready(function () {
                         return buildSystemReviewSignals(system, pageData.bxs[index], systemDiagnostics[index], {
                             threshold: isDiv2 && detectionJobs[index].divisiResult ? detectionJobs[index].divisiResult.threshold : detectionOpts.cnnThreshold,
                             divisiCnn: isDiv2,
+                            reviewCandidates: detectionJobs[index].reviewCandidates,
                             pairProb: isDiv2 ? detectionJobs[index].pairProb : undefined,
                             gapRecovered: sameQuarterCount && pageData.quarterSources[index] === 'gap_scan',
                             trimmedEnd: trimmedEnds[index]

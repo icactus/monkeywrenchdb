@@ -635,3 +635,124 @@ test('review keeps the changing part count out of the dialog header', () => {
     assert.doesNotMatch(source, /er-count-banner|syncCountBanner/);
     assert.doesNotMatch(fs.readFileSync(path.join(folder, 'exception-review.css'), 'utf8'), /er-count-banner/);
 });
+
+test('Rescued barlines surface in Balanced while low-confidence rests stay in Find missed measures', () => {
+    const sys = {cs: [10, 20, 30, 40, 50], xs: {x1: 10, x2: 810}};
+    const bars = [10, 210, 410, 610, 810];
+    const sig = buildSystemReviewSignals(sys, bars, [], {
+        reviewCandidates: [{x: 211, s: 1}, {x: 300, s: .82}, {x: 302, s: .88}]
+    });
+    sig.possibleRests = [{x0: 410, x1: 610, p: .35}];
+    const metrics = [1000, {cxs: [sys], bxs: [bars], reviewSignals: [sig]}];
+    const find = (dismissed) => review.buildExceptionQueue(metrics, {missedOnly: true, dismissed});
+    const before = JSON.stringify(metrics);
+    // Tight omits rescued barlines; Balanced and Thorough surface them directly (and keep weak rests out).
+    assert.equal(review.buildExceptionQueue(metrics, {preset: 'tight'}).length, 0);
+    for (const preset of ['balanced', 'thorough']) {
+        const pq = review.buildExceptionQueue(metrics, {preset});
+        assert.equal(pq.length, 1);
+        assert.equal(pq[0].kind, 'borderline_reject');
+        assert.equal(pq[0].x, 302);
+    }
+    const q = find();
+    assert.equal(q.length, 2);
+    assert.equal(q[0].x, 302);
+    assert.equal(q[1].kind, 'mmr_tacet');
+    assert.equal(q[1].mmrCount, 0);
+    assert.equal(JSON.stringify(metrics), before);
+    assert.equal(find(new Set(q.map(item => item.id))).length, 0);
+    review.addBarlineToMetrics(metrics, 1, 0, 302);
+    assert.equal(find().length, 1);
+    assert.equal(review.buildExceptionQueue(metrics, {preset: 'balanced'}).length, 0);
+    review.setRestSplitCountInMetrics(metrics, 1, 0, 410, 610, 3);
+    assert.equal(find().length, 0);
+});
+
+test('Second look and Balanced both check 3+ staff divisi bridges and short ends without offering to delete the closing barline', () => {
+    const staff = {cs: [10, 20, 30, 40, 50]};
+    const sys = {cs: [10, 240], autoDivisi: {width: 2000, staves: [staff,staff,staff], bridgeXs: [302, 480, 303]}};
+    const page = {cxs: [sys], bxs: [[10, 310, 610, 900, 930]], reviewSignals: [{sp: 10,divisi: 1}]};
+    const find = () => review.buildExceptionQueue([1000, page], {missedOnly: true});
+    const bal = () => review.buildExceptionQueue([1000, page], {preset: 'balanced'});
+    const q = find();
+    assert.deepEqual(q.map(i => i.kind), ['borderline_reject', 'trimmed_end']);
+    assert.deepEqual(bal().map(i => i.kind), ['borderline_reject', 'trimmed_end']);
+    assert.equal(q[0].x, 151.25);
+    page.bxs[0][1] = -310;
+    sys.restSplitXs = [900];
+    assert.equal(find().length, 0);
+    assert.equal(bal().length, 0);
+});
+
+test('Multimeasure rest decoder rejects vertical letters embedded in words and falls back to below-staff numeral', async () => {
+    const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
+    const width = 600, height = 260;
+    const gray = new Uint8Array(width * height).fill(255);
+    // Draw 5 staff lines at y = 100, 112, 124, 136, 148 (sp = 12)
+    for (let k = 0; k < 5; k++) {
+        const y = 100 + k * 12;
+        for (let x = 50; x < 550; x++) gray[y * width + x] = 20;
+    }
+    // Draw a 5-letter word above the staff (x=180..255, y=74..90): 3 non-digits + 2 thin vertical strokes
+    const wordBoxes = [
+        [180, 74, 10, 16], [194, 74, 10, 16], [208, 74, 4, 16], [216, 74, 4, 16], [224, 74, 10, 16]
+    ];
+    for (const [bx, by, bw, bh] of wordBoxes) {
+        for (let y = by; y < by + bh; y++) {
+            for (let x = bx; x < bx + bw; x++) gray[y * width + x] = 0;
+        }
+    }
+    // Draw a single clean numeral blob below the staff (x=210..222, y=156..174)
+    for (let y = 156; y < 174; y++) {
+        for (let x = 210; x < 222; x++) gray[y * width + x] = 0;
+    }
+    const page = {
+        cxs: [{ cs: [100, 112, 124, 136, 148], xs: { x1: 50, x2: 550 } }],
+        bxs: [[50, 550]],
+        reviewSignals: [{}]
+    };
+    let call = 0;
+    await detector.detectPage({ gray, width, height }, page, width, {
+        autoApply: true,
+        presencePredictFn: async () => [0.99],
+        predictFn: async (blobs) => {
+            call++;
+            if (call === 1) {
+                // Above-staff pass: 5 blobs in the word; blobs 2 & 3 look like '1', others are non-digits (class 10)
+                return blobs.map((_, idx) => {
+                    const p = new Float32Array(11);
+                    if (idx === 2 || idx === 3) p[1] = 0.96;
+                    else p[10] = 0.95;
+                    return p;
+                });
+            }
+            // Retry pass: morph-close above (5 blobs) + below-staff (1 blob -> digit 9!)
+            return blobs.map((_, idx) => {
+                const p = new Float32Array(11);
+                if (idx === blobs.length - 1) p[9] = 0.98;
+                else if (idx === 2 || idx === 3) p[1] = 0.96;
+                else p[10] = 0.95;
+                return p;
+            });
+        }
+    });
+    const mmr = page.reviewSignals[0].mmr;
+    assert.equal(mmr.length, 1);
+    assert.equal(mmr[0].c, 9);
+    assert.equal(page.cxs[0].restSplitXs.length, 8);
+});
+
+test('A below-threshold rest can be reviewed without auto-splitting or reading digits', async () => {
+    const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
+    const width = 1000, height = 200;
+    const page = {cxs: [{cs: [60, 70, 80, 90, 100], xs: {x1: 50, x2: 950}}],
+        bxs: [[50, 350, 650, 950]], reviewSignals: [{}]};
+    await detector.detectPage({gray: new Uint8Array(width * height).fill(255), width, height}, page, width, {
+        predictFn: async () => assert.fail('weak signals are for manual review only'),
+        presencePredictFn: async () => [.01, .35, .02]
+    });
+    assert.deepEqual(page.bxs, [[50, 350, 650, 950]]);
+    assert.deepEqual(page.reviewSignals[0].possibleRests, [{x0: 350, x1: 650, p: .35}]);
+    assert.equal(review.buildExceptionQueue([width, page]).length, 0);
+    assert.equal(review.buildExceptionQueue([width, page], {missedOnly:true}).length, 1);
+});

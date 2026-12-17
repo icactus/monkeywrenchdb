@@ -1953,11 +1953,16 @@ var BarlineDetectV2 = (function () {
         var wBase = rightWhites.length >= 5 ? rightWhites[Math.floor(rightWhites.length / 2)] : (rightWhites.length > 0 ? rightWhites[0] : 0);
         var effectiveMinGap = Math.max(3, Math.round(2.0 * spatium));
         var candidateSpecs = [];
+        // Score plausible interrupted lines in the same batch. They are only
+        // for manual review and must never displace an ordinary proposal.
+        var reviewSpecs = new Map();
 
         for (var scanCol = 5; scanCol < numCols - 5; scanCol++) {
             if (yArr[scanCol] < maxBlackCount * mtdrmpl) continue;
-            if (scanCol - dx < 0 || tArr[scanCol - dx] < vBase * voorna) continue;
-            if (scanCol + dx >= numCols || tArr[scanCol + dx] < wBase * voorna) continue;
+            if (scanCol - dx < 0 || scanCol + dx >= numCols) continue;
+            var reviewOnly = tArr[scanCol - dx] < vBase * voorna || tArr[scanCol + dx] < wBase * voorna;
+            var canReview = opts.reviewCandidates && yArr[scanCol] >= maxBlackCount * 0.65;
+            if (reviewOnly && !canReview) continue;
 
             var consecutiveDark = 0;
             var maxConsecutive = 0;
@@ -2014,7 +2019,10 @@ var BarlineDetectV2 = (function () {
             }
 
             var effectiveConnectMin = geom.usedTraceFallback ? Math.max(0.62, connectMin - 0.08) : connectMin;
-            if (localHeight > 0 && (maxConsecutive / localHeight) < effectiveConnectMin) continue;
+            if (localHeight > 0 && (maxConsecutive / localHeight) < effectiveConnectMin) {
+                if (!canReview || maxConsecutive / localHeight < 0.35) continue;
+                reviewOnly = true;
+            }
 
             var colScores = [];
             for (var tc = scanCol - 2; tc <= scanCol + 2; tc++) {
@@ -2065,6 +2073,13 @@ var BarlineDetectV2 = (function () {
 
             var bestCol = bestCols[Math.floor(bestCols.length / 2)];
             if (seenCols.has(bestCol)) continue;
+            if (reviewOnly) {
+                reviewSpecs.set(bestCol, {
+                    x: bestCol, localTop: localTop, localBot: localBot,
+                    spatium: getSpatiumForY(subStaves, localTop), reviewOnly: true
+                });
+                continue;
+            }
             seenCols.add(bestCol);
             candidateCount++;
 
@@ -2082,6 +2097,9 @@ var BarlineDetectV2 = (function () {
             });
         }
 
+        reviewSpecs.forEach(function (spec, x) {
+            if (!seenCols.has(x)) candidateSpecs.push(spec);
+        });
         if (perfStats) {
             perfStats.scanMs = performance.now() - scanStart;
             perfStats.candidateCount = candidateCount;
@@ -2112,10 +2130,19 @@ var BarlineDetectV2 = (function () {
         }
 
         var mlCandidates = [];
+        var rescueCandidates = [];
         var threshold = opts.cnnThreshold !== undefined ? opts.cnnThreshold : 0.534;
+        var rescueAutoThreshold = opts.rescueAutoThreshold !== undefined ? opts.rescueAutoThreshold : 0.95;
+        var rescueReviewThreshold = opts.rescueReviewThreshold !== undefined ? opts.rescueReviewThreshold : 0.75;
         for (var candIdx = 0; candIdx < candidateSpecs.length; candIdx++) {
             var candidate = candidateSpecs[candIdx];
             var score = scores[candIdx];
+            if (candidate.reviewOnly) {
+                if (score !== null && score >= rescueReviewThreshold) {
+                    rescueCandidates.push({ candidate: candidate, x: candidate.x, score: score });
+                }
+                continue;
+            }
             var valid = score !== null && score >= threshold;
             var vetoReason = score === null ? "cnn_unavailable" : (valid ? "accepted_cnn_only" : "cnn_low_score");
 
@@ -2204,6 +2231,57 @@ var BarlineDetectV2 = (function () {
             }
             flushAcceptedCluster();
             acceptedObjects = clusteredAccepted;
+        }
+
+        // Gap-filling rescue pass for interrupted/side-ink-clipped barlines.
+        // Runs strictly AFTER primary NMS so existing primary barlines can never shift.
+        if (rescueCandidates.length > 0) {
+            rescueCandidates.sort(function (a, b) { return b.score - a.score; });
+            var addedRescue = false;
+            for (var rIdx = 0; rIdx < rescueCandidates.length; rIdx++) {
+                var rc = rescueCandidates[rIdx];
+                if (rc.x <= xs.x1 + effectiveMinGap || (typeof xs.x2 === 'number' && isFinite(xs.x2) && rc.x >= xs.x2 - effectiveMinGap)) {
+                    continue;
+                }
+                var tooCloseToAccepted = false;
+                for (var aIdx = 0; aIdx < acceptedObjects.length; aIdx++) {
+                    if (Math.abs(rc.x - acceptedObjects[aIdx].x) < effectiveMinGap) {
+                        tooCloseToAccepted = true;
+                        break;
+                    }
+                }
+                if (tooCloseToAccepted) continue;
+                if (rc.score >= rescueAutoThreshold) {
+                    acceptedObjects.push({ x: rc.x, score: rc.score });
+                    addedRescue = true;
+                    if (opts.diagnostics) {
+                        opts.diagnostics.push({
+                            x: rc.x,
+                            score: rc.score,
+                            mlScore: 1.0,
+                            cnnScore: rc.score,
+                            featuresArr: null,
+                            features: {
+                                blackness: null,
+                                connectivity: null,
+                                classifierMode: "cnn_only"
+                            },
+                            crop: {
+                                xCol: rc.candidate.x,
+                                staffTop: rc.candidate.localTop,
+                                staffBot: rc.candidate.localBot,
+                                spatium: rc.candidate.spatium
+                            },
+                            vetoReason: "accepted_cnn_rescue"
+                        });
+                    }
+                } else if (opts.reviewCandidates) {
+                    opts.reviewCandidates.push({ x: rc.x, s: rc.score });
+                }
+            }
+            if (addedRescue) {
+                acceptedObjects.sort(function (a, b) { return a.x - b.x; });
+            }
         }
 
         for (var acceptIdx = 1; acceptIdx < acceptedObjects.length; acceptIdx++) {

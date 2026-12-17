@@ -106,14 +106,14 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=10"></script>
-    <script src="synpdf-edit-mode.js?v=121"></script>
+    <script src="synpdf-edit-mode.js?v=122"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
-    <script src="multimeasure-rest-detect.js?v=5"></script>
+    <script src="multimeasure-rest-detect.js?v=7"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=7" defer></script>
     <script src="part-count-check.js?v=9" defer></script>
-    <script src="exception-review.js?v=20" defer></script>
+    <script src="exception-review.js?v=22" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>
@@ -1234,7 +1234,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 Saved parts and queue drafts keep their existing barlines.</p>
             <table class="helptbl">
                 <tr><th scope="row">Q</th><td>Click to add or remove barlines on the score.</td></tr>
-                <tr><th scope="row">V</th><td>Open Exception Review to step through only uncertain barlines and structural anomalies.</td></tr>
+                <tr><th scope="row">V</th><td>Open Exception Review. If the count still looks wrong, choose Find missed measures to check additional barlines, rests and line endings.</td></tr>
                 <tr><th scope="row">Alt-click in Q mode</th><td>Link a measure across two lines. Alt-click the barline at the end of the first line. Alt-click it again to undo.</td></tr>
                 <tr><th scope="row">Shift-click in Q mode / S</th><td>Split a multimeasure rest.</td></tr>
                 <tr><th scope="row">t, then click</th><td>Mark a printed TACET for training and clear its virtual splits. Use s to enter the count. Repeat t and click to remove the label and keep the count.</td></tr>

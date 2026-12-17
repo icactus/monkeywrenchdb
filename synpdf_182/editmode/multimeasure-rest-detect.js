@@ -615,6 +615,33 @@
         return { labels: labels, stats: stats };
     }
 
+    // A short two-bar rest may be a solid block in the second space
+    // repeated at the same x on both divisi staves. A half-space whole
+    // rest, or a stem crossing the neighbouring spaces, is weak evidence.
+    function hasPairedRestBlocks(gray, gw, m) {
+        var sp = m.sp;
+        function dark(x, y) { return gray[Math.round(y) * gw + x] < 160; }
+        function blockAt(x, top) {
+            return dark(x, top + 1.25 * sp) && dark(x, top + 1.5 * sp) &&
+                dark(x, top + 1.75 * sp) && !dark(x, top + 0.5 * sp) && !dark(x, top + 2.5 * sp);
+        }
+        var run = 0;
+        for (var x = m.x0 + Math.ceil(0.3 * sp); x < m.x1 - 0.3 * sp; x++) {
+            if (blockAt(x, m.uTop) && blockAt(x, m.lTop)) {
+                if (++run >= Math.max(2, 0.22 * sp)) return true;
+            } else run = 0;
+        }
+        return false;
+    }
+
+    // Keep only coordinates for the optional second look. These signals never
+    // participate in automatic splitting or in the normal digit classifier.
+    function rememberPossibleRest(signals, m, probability) {
+        var sig = signals[m.sIdx] || (signals[m.sIdx] = {});
+        if (!sig.possibleRests) sig.possibleRests = [];
+        sig.possibleRests.push({ x0: m.left, x1: m.right, p: Math.round(probability * 10000) / 10000 });
+    }
+
     function staffEdges(staff) {
         if (!staff || typeof staff !== 'object' || staff.autoDivisi || staff.trainingDivisi) return null;
         var lines = staff.cs || [];
@@ -1037,7 +1064,8 @@
             splitMap[pair.candIdx] = { off: splitBase + spIdx * 2, parts: pair.parts };
         }
 
-        var digitBlobs = [];
+        var allBlobs = [];
+        var hasAnyDigit = false;
         for (var i = 0; i < ctx.cands.length; i++) {
             var pr = probsList[i];
             if (!pr) continue;
@@ -1056,48 +1084,75 @@
                     );
                     if (splitScore > unsplitScore && splitScore >= 0.45) {
                         useSplit = true;
+                        hasAnyDigit = true;
                         var lPart = spEntry.parts[0], rPart = spEntry.parts[1];
-                        digitBlobs.push({ x: lPart.x, y: lPart.y, w: lPart.w, h: lPart.h, by_bot: lPart.by_bot, top2: lDec.top2, p_digit: 1.0 - lDec.pNonDig });
-                        digitBlobs.push({ x: rPart.x, y: rPart.y, w: rPart.w, h: rPart.h, by_bot: rPart.by_bot, top2: rDec.top2, p_digit: 1.0 - rDec.pNonDig });
+                        allBlobs.push({ x: lPart.x, y: lPart.y, w: lPart.w, h: lPart.h, by_bot: lPart.by_bot, top2: lDec.top2, p_digit: 1.0 - lDec.pNonDig, isDigit: true });
+                        allBlobs.push({ x: rPart.x, y: rPart.y, w: rPart.w, h: rPart.h, by_bot: rPart.by_bot, top2: rDec.top2, p_digit: 1.0 - rDec.pNonDig, isDigit: true });
                     }
                 }
             }
 
-            if (!useSplit && dec.pNonDig <= 0.65 && ctx.cands[i].w <= 1.75 * sp) {
-                digitBlobs.push({
+            if (!useSplit) {
+                var isDig = dec.pNonDig <= 0.65 && ctx.cands[i].w <= 1.75 * sp;
+                if (isDig) hasAnyDigit = true;
+                allBlobs.push({
                     x: ctx.cands[i].x,
                     y: ctx.cands[i].y,
                     w: ctx.cands[i].w,
                     h: ctx.cands[i].h,
                     by_bot: ctx.cands[i].by_bot,
                     top2: dec.top2,
-                    p_digit: 1.0 - dec.pNonDig
+                    p_digit: 1.0 - dec.pNonDig,
+                    isDigit: isDig
                 });
             }
         }
 
-        if (!digitBlobs.length) {
+        if (!hasAnyDigit) {
             return { hyps: [], cluttered: totalClutter() };
         }
 
-        digitBlobs.sort(function (a, b) { return a.x - b.x; });
-        var clusters = [];
-        for (var bi = 0; bi < digitBlobs.length; bi++) {
-            var b = digitBlobs[bi];
+        // Cluster ALL glyphs on the same baseline before filtering non-digits so vertical
+        // strokes inside text words (e.g. "Wieder gemächlich." -> "111") are rejected as words.
+        allBlobs.sort(function (a, b) { return a.x - b.x; });
+        var rawTokens = [];
+        for (var bi = 0; bi < allBlobs.length; bi++) {
+            var b = allBlobs[bi];
             var placed = false;
-            for (var ci = 0; ci < clusters.length; ci++) {
-                var cl = clusters[ci];
-                var last = cl[cl.length - 1];
+            for (var ci = 0; ci < rawTokens.length; ci++) {
+                var tok = rawTokens[ci];
+                var last = tok[tok.length - 1];
                 var gap = b.x - (last.x + last.w);
+                var maxHScale = (b.isDigit && last.isDigit) ? 1.45 : 1.75;
                 if (gap >= -0.2 * sp && gap <= 0.85 * sp &&
                     Math.abs(b.by_bot - last.by_bot) <= 0.45 * sp &&
-                    Math.max(b.h, last.h) / Math.max(1.0, Math.min(b.h, last.h)) <= 1.45) {
-                    cl.push(b);
+                    Math.max(b.h, last.h) / Math.max(1.0, Math.min(b.h, last.h)) <= maxHScale) {
+                    tok.push(b);
                     placed = true;
                     break;
                 }
             }
-            if (!placed) clusters.push([b]);
+            if (!placed) rawTokens.push([b]);
+        }
+
+        var clusters = [];
+        for (var ti = 0; ti < rawTokens.length; ti++) {
+            var token = rawTokens[ti];
+            var digs = [];
+            for (var tj = 0; tj < token.length; tj++) {
+                if (token[tj].isDigit) digs.push(token[tj]);
+            }
+            if (!digs.length) continue;
+            var nonDigCount = token.length - digs.length;
+            // Reject digits embedded inside multi-letter text words (4+ glyphs with letters, or >=50% non-digit letters)
+            if (nonDigCount > 0 && (token.length >= 4 || nonDigCount >= digs.length)) {
+                continue;
+            }
+            clusters.push(digs);
+        }
+
+        if (!clusters.length) {
+            return { hyps: [], cluttered: totalClutter() };
         }
 
         var preferredCx = 0.50 * bwW;
@@ -1314,6 +1369,7 @@
                     uTop: uAt.top,
                     uBot: uAt.bot,
                     lTop: lAt.top,
+                    lBot: lAt.bot,
                     sp: sp0,
                     isSysStart: Math.abs(left - xStart) < 2.0
                 });
@@ -1329,7 +1385,12 @@
         var digitBlobs1 = [];
         for (var mi = 0; mi < measures.length; mi++) {
             var pPres = Number(presProbs[mi]);
-            if (pPres < PRESENCE_TRIGGER) continue;
+            if (pPres < PRESENCE_TRIGGER) {
+                if (pPres >= 0.02 && hasPairedRestBlocks(gray, gw, measures[mi])) {
+                    rememberPossibleRest(signals, measures[mi], pPres);
+                }
+                continue;
+            }
             var m = measures[mi];
             var scanX0 = skipSystemStartPrefix(gray, gw, gh, m.x0, m.x1, m.uTop, m.sp, m.isSysStart);
             var ctxA = extractCandidateBlobs(gray, gw, gh, scanX0, m.x1, m.uTop, m.sp, [], false);
@@ -1510,6 +1571,13 @@
             : new Array(cxs.length).fill(null);
         pageData.reviewSignals = signals;
 
+        for (var si = 0; si < cxs.length; si++) {
+            var signal = signals[si];
+            if (signal) {
+                delete signal.possibleRests;
+            }
+        }
+
         // Two-stage ONNX path: Stage 1 (64x96 presence CNN) -> Stage 2 (28x28 digit CNN + morph-close retry)
         if (usePresenceCnn) {
             var measures = [];
@@ -1569,7 +1637,10 @@
                     var digitBlobs1 = [];
                     for (var mi = 0; mi < measures.length; mi++) {
                         var pPres = Number(presProbs[mi]);
-                        if (pPres < PRESENCE_TRIGGER) continue;
+                        if (pPres < PRESENCE_TRIGGER) {
+                            if (pPres >= 0.15) rememberPossibleRest(signals, measures[mi], pPres);
+                            continue;
+                        }
                         var m = measures[mi];
                         var scanX0 = skipSystemStartPrefix(gray, gw, gh, m.x0, m.x1, m.top, m.sp, m.isSysStart);
                         var candCtx = extractCandidateBlobs(gray, gw, gh, scanX0, m.x1, m.top, m.sp, [], false);

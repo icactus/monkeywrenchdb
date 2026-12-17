@@ -139,6 +139,94 @@
         return false;
     }
 
+    function isUnsplitSpan(system, bars, i) {
+        const splits = new Set(system.restSplitXs || []);
+        return i > 0 && bars[i - 1] >= 0 && bars[i] > bars[i - 1] &&
+            !splits.has(bars[i - 1]) && !splits.has(bars[i]) &&
+            !system.tacetXs?.some(x => x > bars[i - 1] && x < bars[i]);
+    }
+
+    function possibleBarlineItems(system, bars, sig, page, systemIndex, width, dismissed, existingXs) {
+        if (system.autoFullScore || system.trainingDivisi) return [];
+        const items = [];
+        const spatium = estimateSpatium(system.autoDivisi?.staves?.[0] || system, sig, width);
+        const common = { page, systemIndex, spatium };
+        const prefix = `p${page}:s${systemIndex}:`;
+        const candidates = Array.isArray(sig?.possibleBars) ? sig.possibleBars.slice() : [];
+        // Legacy divisi systems with 3+ staves have no CNN proposal list.
+        // Look for matching vertical bridges through multiple staff gaps.
+        const div = system.autoDivisi;
+        if (div?.staves?.length >= 3 && div.width > 0 && Array.isArray(div.bridgeXs)) {
+            const xs = div.bridgeXs.map(x => x * width / div.width).sort((a, b) => a - b);
+            for (let i = 1; i < xs.length; i++) {
+                if (xs[i] - xs[i - 1] < spatium * 0.5) candidates.push({ x: (xs[i] + xs[i - 1]) / 2, bridge: true });
+            }
+        }
+        let last = -Infinity;
+        for (const { x, bridge, s } of candidates) {
+            const i = bars.findIndex(b => Math.abs(b) > x);
+            if (!isUnsplitSpan(system, bars, i) || x - bars[i - 1] < 2 * spatium || bars[i] - x < 2 * spatium ||
+                Math.abs(x - last) < 2 * spatium) continue;
+            if (Array.isArray(existingXs) && existingXs.some(ex => Math.abs(ex - x) < 2 * spatium)) continue;
+            last = x;
+            const id = prefix + `borderline_reject:${Math.round(x)}`;
+            if (dismissed.has(id)) continue;
+            items.push({ ...common, id, kind: 'borderline_reject', x, score: bridge ? undefined : s,
+                risk: bridge ? 0.8 : (0.4 + (Number.isFinite(s) ? s : 0.8)),
+                label: 'Possible missed barline',
+                detail: bridge ? 'Vertical lines align across the divisi staves. Check the pink marker.'
+                    : 'The initial scan skipped this position. The barline model recognized it on a wider search. Check the pink marker.' });
+        }
+        return items;
+    }
+
+    function shortEndingItem(system, bars, sig, page, systemIndex, width, dismissed) {
+        if (system.autoFullScore || system.trainingDivisi) return null;
+        const i = bars.length - 1;
+        if (i < 3 || !isUnsplitSpan(system, bars, i) || sig?.mmr?.some(entry => Math.abs(entry.x1 - bars[i]) < 1)) return null;
+        const spatium = estimateSpatium(system.autoDivisi?.staves?.[0] || system, sig, width);
+        const prefix = `p${page}:s${systemIndex}:`;
+        const splits = new Set(system.restSplitXs || []);
+        const x0 = bars[i - 1], x1 = bars[i];
+        const printed = bars.filter(x => !splits.has(x)).map(Math.abs);
+        const typical = median(printed.slice(1).map((x, k) => x - printed[k]));
+        const id = prefix + 'short_end:' + Math.round(x1);
+        if (x1 - x0 < Math.min(4 * spatium, 0.5 * typical) && !dismissed.has(id) &&
+            !dismissed.has(prefix + 'trimmed_end')) {
+            return { page, systemIndex, spatium, id, kind: 'trimmed_end', x: x1, x0, x1,
+                risk: 0.5, label: 'Short line ending',
+                detail: 'Check whether the last narrow span is a measure or a courtesy signature. Use Open on page to adjust the line ending.' };
+        }
+        return null;
+    }
+
+    // Second look uses lower-confidence rest hints outside the regular presets
+    // (plus any unreviewed rescued barlines or short endings).
+    function missedMeasureItems(system, bars, sig, page, systemIndex, width, dismissed) {
+        if (system.autoFullScore || system.trainingDivisi) return [];
+        const items = [];
+        const spatium = estimateSpatium(system.autoDivisi?.staves?.[0] || system, sig, width);
+        const common = { page, systemIndex, spatium };
+        const prefix = `p${page}:s${systemIndex}:`;
+        for (const entry of sig?.possibleRests || []) {
+            if (!Number.isFinite(entry?.x0) || !Number.isFinite(entry.x1)) continue;
+            const i = bars.findIndex(x => Math.abs(x - entry.x1) < 1);
+            if (!isUnsplitSpan(system, bars, i) || Math.abs(bars[i - 1] - entry.x0) >= 1 || !Number.isFinite(entry.p)) continue;
+            const x0 = bars[i - 1], x1 = bars[i];
+            const id = prefix + `mmr:${Math.round(x0)}:${Math.round(x1)}`;
+            if (dismissed.has(id)) continue;
+            items.push({ ...common, id, kind: 'mmr_tacet', x: (x0 + x1) / 2, x0, x1,
+                mmrCount: 0, mmrCurrentCount: 1, risk: entry.p,
+                label: 'Possible missed rest',
+                detail: 'Check for a rest count above, below or between the staves. Type the printed count and press Enter, or press X to skip.' });
+        }
+
+        items.push(...possibleBarlineItems(system, bars, sig, page, systemIndex, width, dismissed, null));
+        const shortEnd = shortEndingItem(system, bars, sig, page, systemIndex, width, dismissed);
+        if (shortEnd) items.push(shortEnd);
+        return items;
+    }
+
     function buildExceptionQueue(metrics, options) {
         options = options || {};
         const presetName = PRESETS[options.preset] ? options.preset : 'balanced';
@@ -164,7 +252,20 @@
                 if (!system || !Array.isArray(bars) || bars.length < 2) continue;
 
                 const sig = signals[systemIndex] || null;
-                if (isDivisiSystem(system, sig, medianSingleHeight)) continue;
+                if (options.missedOnly) {
+                    items.push(...missedMeasureItems(system, bars, sig, pageNumber, systemIndex, width, dismissed));
+                    continue;
+                }
+                if (isDivisiSystem(system, sig, medianSingleHeight)) {
+                    // Legacy 3+ staff divisi systems bypass per-barline CNN review,
+                    // but coincident multi-gap bridges and short courtesy ends are high precision.
+                    if (presetName !== 'tight' && system.autoDivisi?.staves?.length >= 3) {
+                        items.push(...possibleBarlineItems(system, bars, sig, pageNumber, systemIndex, width, dismissed, null));
+                        const divShortEnd = shortEndingItem(system, bars, sig, pageNumber, systemIndex, width, dismissed);
+                        if (divShortEnd) items.push(divShortEnd);
+                    }
+                    continue;
+                }
                 const spatium = estimateSpatium(system, sig, width);
                 const minGap = Math.max(3, 2 * spatium);
                 const matchTol = Math.max(4, 0.6 * spatium);
@@ -296,6 +397,7 @@
                 }
 
                 // 3. Borderline rejected candidates (possible missed barlines)
+                const rejectedXs = [];
                 if (sig && Array.isArray(sig.rej)) {
                     for (const entry of sig.rej) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
@@ -303,6 +405,7 @@
                         if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
                         if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue; // Already added
                         const id = `p${pageNumber}:s${systemIndex}:borderline_reject:${Math.round(entry.x)}`;
+                        rejectedXs.push(entry.x);
                         if (dismissed.has(id)) continue;
                         items.push({
                             id,
@@ -318,6 +421,9 @@
                             detail: `Rejected candidate scored ${(entry.s * 100).toFixed(1)}%. Add if this is a real barline, or ignore.`
                         });
                     }
+                }
+                if (presetName !== 'tight' && Array.isArray(sig?.possibleBars) && sig.possibleBars.length) {
+                    items.push(...possibleBarlineItems(system, bars, sig, pageNumber, systemIndex, width, dismissed, rejectedXs));
                 }
 
                 // 4. Narrow & wide measure anomalies (always live from current bxs, ignoring virtual restSplitXs)
@@ -477,6 +583,13 @@
                                 label: 'Shortened staff ending',
                                 detail: 'Right staff boundary was trimmed before a courtesy key/time signature or open end. Confirm final barline.'
                             });
+                        }
+                    } else if (presetName !== 'tight') {
+                        const hasNarrowLast = items.some(it => it.page === pageNumber && it.systemIndex === systemIndex &&
+                            it.kind === 'narrow_measure' && Math.abs(it.x1 - rightAbs) < 1);
+                        if (!hasNarrowLast) {
+                            const shortEnd = shortEndingItem(system, bars, sig, pageNumber, systemIndex, width, dismissed);
+                            if (shortEnd) items.push(shortEnd);
                         }
                     }
                 }
@@ -907,6 +1020,7 @@
     const state = {
         open: false,
         preset: 'balanced',
+        missedOnly: false,
         sort: 'type',
         hideOverlays: false,
         index: 0,
@@ -926,7 +1040,7 @@
 
     let dialog, triggerBtn, progressPill, presetSelect, sortSelect,
         typeBarEl, noticeEl, bodyEl, actionsEl, stripCanvas, loadingEl, metaBadge, metaLoc,
-        metaDetail, canvasHint;
+        metaDetail, canvasHint, missedButton;
 
     function getMetrics() {
         return window.deMetriek$$module$synpdf;
@@ -960,6 +1074,7 @@
         const key = currentDocKey();
         if (key !== state.documentKey) {
             state.documentKey = key;
+            state.missedOnly = false;
             state.pinnedItem = null;
             state.dismissed.clear();
             state.undoStack = [];
@@ -985,6 +1100,7 @@
         const currentId = keepCurrentId && state.queue[state.index] ? state.queue[state.index].id : null;
         state.queue = buildExceptionQueue(metrics, {
             preset: state.preset,
+            missedOnly: state.missedOnly,
             sort: state.sort,
             dismissed: state.dismissed,
             referenceDelta: getReferenceCountDelta()
@@ -1012,6 +1128,7 @@
             return;
         }
         recomputeQueue(true);
+        if (state.missedOnly) return;
         const n = state.queue.length;
         triggerBtn.textContent = `Review exceptions (${n})`;
         triggerBtn.dataset.count = String(n);
@@ -2358,7 +2475,7 @@
                     actSetRestCount(numInput.value);
                 });
                 leftGroup.append(form);
-                if (item.kind === 'mmr_tacet') {
+                if (item.kind === 'mmr_tacet' && !state.missedOnly) {
                     setTimeout(() => { numInput.focus(); numInput.select(); }, 30);
                 }
             } else {
@@ -2444,7 +2561,8 @@
                 btn.setAttribute('aria-current', 'true');
             }
             const labelSpan = document.createElement('span');
-            labelSpan.textContent = KIND_GROUP_LABELS[g.kind] || g.kind;
+            labelSpan.textContent = state.missedOnly && g.kind === 'mmr_tacet'
+                ? 'Possible rests' : state.missedOnly && g.kind === 'trimmed_end' ? 'Short endings' : KIND_GROUP_LABELS[g.kind] || g.kind;
             const countSpan = document.createElement('span');
             countSpan.className = 'er-type-pill-count';
             countSpan.textContent = String(g.count);
@@ -2464,12 +2582,21 @@
         if (!dialog || !state.open) return;
         const metrics = getMetrics();
         const hasSignals = hasReviewSignals(metrics);
+        missedButton.textContent = state.missedOnly ? 'Back to exceptions' : 'Find missed measures';
+        missedButton.hidden = metrics?.slice(1).some(page => page?.cxs?.some(sys => sys?.autoFullScore)) && !state.missedOnly;
+        missedButton.disabled = state.fullScoreSplitMode;
+        presetSelect.disabled = state.missedOnly;
         if (state.fullScoreSplitMode) {
             noticeEl.hidden = false;
             noticeEl.textContent = 'Split mode: click any purple horizontal gap between the two merged systems (or press S to split at the dashed gap) — barlines for both halves will recalculate automatically. Press U or Esc to cancel.';
         } else if (state.statusNotice) {
             noticeEl.hidden = false;
             noticeEl.textContent = state.statusNotice;
+        } else if (state.missedOnly) {
+            noticeEl.hidden = false;
+            const delta = getReferenceCountDelta();
+            const countNote = delta ? `Current part has ${Math.abs(delta)} ${delta > 0 ? 'more' : 'fewer'} measures than the reference. ` : '';
+            noticeEl.textContent = countNote + 'Check possible missed rests, barlines and short endings. Only confirmed edits change the part. Older drafts need a fresh detection run for new hints.';
         } else {
             noticeEl.hidden = hasSignals;
             if (!hasSignals) {
@@ -2483,7 +2610,7 @@
         if (state.pinnedItem) {
             progressPill.textContent = total ? `Edited · ${total} remaining` : 'Edited · press A to finish';
         } else if (!total) {
-            progressPill.textContent = 'All clear';
+            progressPill.textContent = state.missedOnly ? 'No more hints' : 'All clear';
         } else if (state.sort === 'type' && item) {
             let groupPos = 0, groupTotal = 0;
             for (let i = 0; i < total; i++) {
@@ -2500,13 +2627,13 @@
         }
 
         if (!item) {
-            const canWiden = state.preset !== 'thorough' && hasSignals;
+            const canWiden = !state.missedOnly && state.preset !== 'thorough' && hasSignals;
             bodyEl.innerHTML = '';
             const empty = document.createElement('div');
             empty.className = 'er-empty';
             empty.innerHTML = `
-                <h3>No remaining exceptions (${PRESETS[state.preset].label})</h3>
-                <p>All flagged items at this sensitivity have been reviewed.</p>
+                <h3>${state.missedOnly ? 'No more likely misses' : 'No remaining exceptions (' + PRESETS[state.preset].label + ')'}</h3>
+                <p>${state.missedOnly ? 'These checks can still miss errors. Compare counts or check playback if needed.' : 'All flagged items at this sensitivity have been reviewed.'}</p>
                 <div class="er-summary-stats">
                     <span>Confirmed: ${state.stats.confirmed}</span>
                     <span>Added: ${state.stats.added}</span>
@@ -2517,6 +2644,26 @@
             `;
             const btnRow = document.createElement('div');
             btnRow.className = 'er-action-group';
+            const refDelta = !state.missedOnly ? getReferenceCountDelta() : null;
+            const missedFallback = !state.missedOnly && refDelta
+                ? buildExceptionQueue(metrics, { missedOnly: true, dismissed: state.dismissed, sort: state.sort })
+                : [];
+            if (missedFallback.length > 0) {
+                const missedFallbackBtn = document.createElement('button');
+                missedFallbackBtn.type = 'button';
+                missedFallbackBtn.className = 'er-btn er-btn-primary';
+                missedFallbackBtn.textContent = `Count off by ${Math.abs(refDelta)} · Check ${missedFallback.length} missed-rest hint${missedFallback.length === 1 ? '' : 's'}`;
+                missedFallbackBtn.addEventListener('click', () => {
+                    state.missedOnly = true;
+                    state.pinnedItem = null;
+                    state.index = 0;
+                    clearTransientModes();
+                    recomputeQueue(false);
+                    renderDialog();
+                    dialog.focus();
+                });
+                btnRow.appendChild(missedFallbackBtn);
+            }
             if (canWiden) {
                 const widenBtn = document.createElement('button');
                 widenBtn.type = 'button';
@@ -2531,7 +2678,7 @@
                 });
                 btnRow.appendChild(widenBtn);
             }
-            if (state.dismissed.size > 0) {
+            if (!state.missedOnly && state.dismissed.size > 0) {
                 const resetBtn = document.createElement('button');
                 resetBtn.type = 'button';
                 resetBtn.className = 'er-btn';
@@ -2607,6 +2754,7 @@
 
     function closeDialog() {
         state.open = false;
+        state.missedOnly = false;
         state.pinnedItem = null;
         clearTransientModes();
         clearPageCache();
@@ -2690,7 +2838,21 @@
         closeBtn.innerHTML = '&times;';
         closeBtn.addEventListener('click', closeDialog);
 
-        controls.append(presetLabel, sortLabel, closeBtn);
+        missedButton = document.createElement('button');
+        missedButton.type = 'button';
+        missedButton.className = 'er-btn';
+        missedButton.id = 'er-find-missed';
+        missedButton.addEventListener('click', () => {
+            if (splitDivisiBusy) return;
+            state.missedOnly = !state.missedOnly;
+            state.pinnedItem = null;
+            state.index = 0;
+            clearTransientModes();
+            recomputeQueue(false);
+            renderDialog();
+            dialog.focus();
+        });
+        controls.append(missedButton, presetLabel, sortLabel, closeBtn);
         header.append(titleGroup, controls);
 
         typeBarEl = document.createElement('div');
@@ -2749,6 +2911,7 @@
         dialog.append(header, typeBarEl, noticeEl, bodyEl, actionsEl);
         dialog.addEventListener('close', () => {
             state.open = false;
+            state.missedOnly = false;
             clearPageCache();
             disposeCanvas(stripCanvas);
             updateTriggerButton();
@@ -2765,6 +2928,13 @@
                 return;
             }
             closeDialog();
+            return;
+        }
+        if (state.open && state.missedOnly && event.target?.classList?.contains('er-mmr-input') &&
+            event.key.toLowerCase() === 'x' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actConfirm();
             return;
         }
         if (typeof isEditorKeyboardInput === 'function' && isEditorKeyboardInput(event)) return;

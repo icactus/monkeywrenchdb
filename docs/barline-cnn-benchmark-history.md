@@ -1,5 +1,7 @@
 # Single-Staff Barline CNN Benchmark History
 
+See the [Edit Mode proofing history](edit-mode-proofing-history.md) for browser replays, failed experiments, review workload and the training inventory across models.
+
 Longitudinal benchmark log for `synpdf_182/models/barline-patch-cnn-3x6.onnx`. Append a new row and section whenever the single-staff barline CNN is retrained and promoted so accuracy, hard-case error rate, calibration, and Exception Review load can be tracked over time.
 
 ## Release Timeline

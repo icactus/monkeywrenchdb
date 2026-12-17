@@ -3725,7 +3725,7 @@ function schaalMetriek$$module$synpdf() {
         }), Array.isArray(a.reviewSignals) && a.reviewSignals.forEach(function (sig) {
             if (!sig || typeof sig !== 'object') return;
             if (typeof sig.sp === 'number') sig.sp = Math.round(sig.sp * b * 100) / 100;
-            ['acc', 'rej', 'nms'].forEach(function (key) {
+            ['acc', 'rej', 'nms', 'possibleBars'].forEach(function (key) {
                 if (!Array.isArray(sig[key])) return;
                 sig[key].forEach(function (item) {
                     if (!item || typeof item !== 'object') return;
@@ -3733,13 +3733,14 @@ function schaalMetriek$$module$synpdf() {
                     if (typeof item.wx === 'number') item.wx = Math.round(item.wx * b * 10) / 10;
                 });
             });
-            if (Array.isArray(sig.mmr)) {
-                sig.mmr.forEach(function (item) {
+            ['mmr', 'possibleRests'].forEach(function (key) {
+                if (!Array.isArray(sig[key])) return;
+                sig[key].forEach(function (item) {
                     if (!item || typeof item !== 'object') return;
                     if (typeof item.x0 === 'number') item.x0 = Math.round(item.x0 * b * 10) / 10;
                     if (typeof item.x1 === 'number') item.x1 = Math.round(item.x1 * b * 10) / 10;
                 });
-            }
+            });
         }))
     })
 }
