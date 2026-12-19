@@ -794,7 +794,9 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
 
         /* Shared code still reads these controls; this page has no media header or menu. */
         #buttons, #sync, #spdlbl, #fknp { display: none !important; }
+        #editor-sidebar-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
         #editor-sidebar-tools button { padding: 7px 12px; border: 1px solid #aaa; border-radius: 5px; background: white; cursor: pointer; }
+        #editor-sidebar-tools button:disabled { opacity: .5; cursor: not-allowed; }
         #part-count-check { border-left: 3px solid #94a3b8; padding: 6px 10px; margin-top: 10px; }
         #part-count-check h3 { font-size: 14px; margin: 0; }
         #part-count-status { margin: 4px 0 0; }
@@ -917,6 +919,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
 
         <div id="database-menus-wrapper">
             <div id="editor-sidebar-tools" style="margin-bottom:12px;">
+                <button id="exception-review-btn" type="button" aria-haspopup="dialog" title="Review uncertain barlines and structural anomalies (V)" disabled>Review exceptions</button>
                 <button id="editor-help-button" type="button" aria-haspopup="dialog">Help</button>
                 <input type="file" id="fknp" name="file" accept=".pdf,.js,.jpg" hidden />
             </div>
