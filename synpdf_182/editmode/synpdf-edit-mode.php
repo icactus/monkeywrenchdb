@@ -111,9 +111,9 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
     <script src="multimeasure-rest-detect.js?v=7"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
-    <script src="part-jump-editor.js?v=7" defer></script>
+    <script src="part-jump-editor.js?v=8" defer></script>
     <script src="part-count-check.js?v=9" defer></script>
-    <script src="exception-review.js?v=22" defer></script>
+    <script src="exception-review.js?v=23" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>
@@ -550,7 +550,6 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
         section2 {
             height: 100%;
             display: flex;
-            margin-top: 10px;
             margin-left: 20px;
             margin-right: 330px;
             /* Space for fixed sidebar */
@@ -570,12 +569,6 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
             position: relative;
             background: #f8f8f8;
             scrollbar-gutter: stable;
-        }
-
-        sidecontent {
-            margin-top: 100px;
-            padding: 1em;
-            background-color: #f3f6fc;
         }
 
         #spdlbl {
@@ -601,6 +594,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
             filter: invert(1);
         }
 
+        #tooltip:empty, #part-jump-status:empty { display: none; }
         #tooltip {
             filter: invert(1);
         }
@@ -828,52 +822,6 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
         #pdf-loading-detail { margin: 10px 0; font-size: 14px; line-height: 1.5; }
         .pdf-loading-card progress { display: block; width: 100%; height: 12px; margin-top: 18px; accent-color: #397c8a; }
         #barline-detection-progress { margin-top: 12px; font-size: 14px; }
-        #pdf-edit-toolbar {
-            display: flex;
-            flex-wrap: wrap;
-            align-items: center;
-            gap: 6px;
-            position: sticky;
-            top: 0;
-            z-index: 30;
-            padding: 10px 6px;
-            background: #f8f9fa;
-            border: 1px solid #ddd;
-            border-radius: 6px 6px 0 0;
-        }
-        #pdf-edit-toolbar button {
-            position: relative;
-            padding: 7px 10px;
-            border: 1px solid #aaa;
-            border-radius: 4px;
-            background: #fff;
-            color: #222;
-            cursor: pointer;
-        }
-        #pdf-edit-toolbar button[aria-pressed="true"] { background: #dbeafe; border-color: #2563eb; }
-        #pdf-edit-toolbar button:focus-visible { outline: 2px solid #2563eb; outline-offset: 2px; }
-        #pdf-edit-toolbar button:disabled { opacity: .5; cursor: wait; }
-        #pdf-edit-toolbar button:is(:hover, :focus-visible)::after {
-            content: attr(data-tooltip);
-            position: absolute;
-            top: calc(100% + 6px);
-            left: 0;
-            min-width: max-content;
-            max-width: 260px;
-            padding: 6px 9px;
-            color: #fff;
-            background: #222;
-            border-radius: 4px;
-            font-size: 12px;
-            font-weight: normal;
-            pointer-events: none;
-            z-index: 40;
-        }
-        .toolbar-divider { height: 24px; border-left: 1px solid #ccc; margin: 0 3px; }
-        #barline-threshold-value { min-width: 32px; text-align: center; font-size: 13px; }
-        #barline-threshold-label { font-size: 13px; }
-        #pdf-width-value { width: 76px; text-align: center; font-size: 13px; }
-        #pdf-zoom-value { min-width: 42px; text-align: center; font-size: 13px; }
 
         #match-info {
             font-size: 12px;
@@ -979,6 +927,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 </div>
                 <p id="auto-barline-status" role="status" aria-live="polite" hidden></p>
                 <button id="rerun-barline-detection" type="button" hidden title="Rebuild barlines and staff geometry on every page, replacing current barline edits">Rerun detection</button>
+                <div id="part-jump-status" role="status"></div>
                 <div id="part-count-check" data-state="idle">
                     <h3>Barline comparison</h3>
                     <p id="part-count-status" role="status" aria-live="polite">Open a PDF to see its total.</p>
@@ -1165,44 +1114,10 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                     </div>
                 </div>
             </div>
-            <div id="pdf-edit-toolbar" role="group" aria-label="PDF part editing tools">
-                <button type="button" id="toolbar-prev-page" title="Previous page (Shift+D)" data-tooltip="Previous page · Shift+D">← Page</button>
-                <button type="button" id="toolbar-next-page" title="Next page (D)" data-tooltip="Next page · D">Page →</button>
-                <span class="toolbar-divider" aria-hidden="true"></span>
-                <button type="button" data-edit-mode="q" aria-pressed="false" title="Edit barlines (Q)" data-tooltip="Edit barlines · Q">Barlines</button>
-                <button type="button" data-edit-mode="w" aria-pressed="false" title="Draw a staff with automatic line fitting (W)" data-tooltip="Draw staff · W">Draw staff</button>
-                <button type="button" data-edit-mode="$" aria-pressed="false" data-tooltip="Click inside a staff to add or refit it · $">Add / refit staff</button>
-                <button type="button" data-edit-mode="x" aria-pressed="false" data-tooltip="Click inside a detected staff to remove it · X">Remove staff</button>
-                <button type="button" data-edit-mode="y" aria-pressed="false" title="Y: click automatic divisi to restore single staves; drag to merge systems using the starting system’s barlines; Ctrl-click a system to merge the whole page" data-tooltip="Y: click divisi to split · drag to merge · Ctrl-click: merge whole page">Refit / merge</button>
-                <button type="button" data-edit-mode="s" aria-pressed="false" title="Split a multimeasure rest (S)" data-tooltip="Split rest · S, or Shift-click in barline mode">Split rest</button>
-                <button type="button" data-edit-mode="t" aria-pressed="false" data-tooltip="Mark TACET and clear its rest splits · t, then click. Repeat to remove the label.">Tacet</button>
-                <button type="button" data-edit-mode="divisi" aria-pressed="false" data-tooltip="Click each ungrouped divisi staff to toggle its CNN training exclusion">Mark divisi</button>
-                <output id="training-divisi-status" aria-live="polite" hidden></output>
-                <span class="toolbar-divider" aria-hidden="true"></span>
-                <button type="button" id="exception-review-btn" title="Review uncertain barlines and structural anomalies (V)" data-tooltip="Review uncertain barlines & anomalies · V" disabled>Review exceptions</button>
-                <span class="toolbar-divider" aria-hidden="true"></span>
-                <label for="pdf-width-value">Detection width</label>
-                <button type="button" id="pdf-width-decrease" aria-label="Decrease detection width" data-tooltip="Decrease detection width by 20 px">−</button>
-                <input type="number" id="pdf-width-value" aria-label="Detection width in pixels" min="500" max="4000" step="20" value="2000">
-                <span>px</span>
-                <button type="button" id="pdf-width-increase" aria-label="Increase detection width" data-tooltip="Increase detection width by 20 px">+</button>
-                <span class="toolbar-divider" aria-hidden="true"></span>
-                <span>Zoom</span>
-                <button type="button" id="pdf-zoom-decrease" aria-label="Zoom out" data-tooltip="Zoom out · − / _">−</button>
-                <output id="pdf-zoom-value" aria-label="View zoom">50%</output>
-                <button type="button" id="pdf-zoom-increase" aria-label="Zoom in" data-tooltip="Zoom in · + / =">+</button>
-                <span class="toolbar-divider" aria-hidden="true"></span>
-                <span id="barline-threshold-label">Barline threshold</span>
-                <button type="button" id="barline-threshold-decrease" aria-label="Decrease barline threshold" title="Decrease image-based barline threshold (.) — include weaker lines" data-tooltip="More barlines · . · Replaces this page’s barlines">−</button>
-                <output id="barline-threshold-value" aria-labelledby="barline-threshold-label">0.80</output>
-                <button type="button" id="barline-threshold-increase" aria-label="Increase barline threshold" title="Increase image-based barline threshold (/) — keep stronger lines" data-tooltip="Fewer barlines · / · Replaces this page’s barlines">+</button>
-            </div>
         <div id="notation">
         </div>
         </div><!-- pdf-workspace -->
         <!--<pre id="err"></pre> hiding error bottom console-->
-        <sidecontent>
-        </sidecontent>
     </section2>
     <div id="wait" class="dlog"></div>
     <div id="loadmsg" class="dlog"></div>

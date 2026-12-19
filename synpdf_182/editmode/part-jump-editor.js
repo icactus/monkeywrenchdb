@@ -47,9 +47,10 @@
         signature = next;
         currentTokens.forEach(node => node.remove());
         renderedTokens = [];
+        if (!undo && !data?.[1]) { status.textContent = ''; return; }
         let info;
         try { info = api.inspect(data); }
-        catch (error) { status.textContent = error.message; undo.disabled = !api.metadata(data); return; }
+        catch (error) { status.textContent = error.message; if (undo) undo.disabled = !api.metadata(data); return; }
         syncPending(data, info);
         signature = JSON.stringify([documentKey(), data?.[0], data?.[1]?.partJumps, pageNumber, page?.bxs, page?.cxs, pending, pending ? info.shape : null]);
         const unit = (Number(data?.[0]) > 0 ? Number(data[0]) : 1000) / 1000;
@@ -103,8 +104,8 @@
         const joinedText = info.joined ? ` (${info.joined} joined)` : '';
         status.textContent = pending ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
             : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'}${joinedText} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
-                : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes the last pair.';
-        undo.disabled = !pending && !info.jumps.length;
+                : !undo ? '' : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes the last pair.';
+        if (undo) undo.disabled = !pending && !info.jumps.length;
     }
     function handleLongClick(point) {
         if (window.opt$$module$synpdf?.synbox || window.WisActive || window.SisActive || window.YisActive || window.GeometryModeActive || window.NisActive) return false;
@@ -183,17 +184,20 @@
     document.addEventListener('DOMContentLoaded', function () {
         notation = document.getElementById('notation');
         if (!notation) return;
-        const panel = document.createElement('div');
-        panel.id = 'part-jump-controls';
-        panel.style.cssText = 'padding:6px 10px;font-size:12px;';
-        status = document.createElement('span');
-        status.setAttribute('role', 'status');
-        undo = document.createElement('button');
-        undo.type = 'button'; undo.textContent = 'Remove repeat marks (G)';
-        undo.style.marginLeft = '8px'; undo.addEventListener('click', removeLast);
-        panel.append(status, undo);
-        const toolbar = document.getElementById('pdf-edit-toolbar');
-        if (toolbar) toolbar.after(panel); else notation.before(panel);
+        status = document.getElementById('part-jump-status');
+        if (!status) {
+            undo = document.createElement('button');
+            const panel = document.createElement('div');
+            panel.id = 'part-jump-controls';
+            panel.style.cssText = 'padding:6px 10px;font-size:12px;';
+            status = document.createElement('span');
+            status.setAttribute('role', 'status');
+            undo.type = 'button'; undo.textContent = 'Remove repeat marks (G)';
+            undo.style.marginLeft = '8px'; undo.addEventListener('click', removeLast);
+            panel.append(status, undo);
+            const toolbar = document.getElementById('pdf-edit-toolbar');
+            if (toolbar) toolbar.after(panel); else notation.before(panel);
+        }
         notation.addEventListener('mousedown', () => { suppressClick = false; }, true);
         notation.addEventListener('touchstart', () => { suppressClick = false; }, true);
         notation.addEventListener('click', event => {

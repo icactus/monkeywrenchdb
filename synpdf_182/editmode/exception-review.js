@@ -2941,7 +2941,7 @@
         if (event.ctrlKey || event.metaKey || event.altKey) return;
 
         if (!state.open) {
-            if ((event.key === 'v' || event.key === 'V') && !window.opt$$module$synpdf?.synbox && triggerBtn && !triggerBtn.disabled) {
+            if ((event.key === 'v' || event.key === 'V') && !window.opt$$module$synpdf?.synbox && isMetricsReady()) {
                 event.preventDefault();
                 event.stopImmediatePropagation();
                 openDialog();
@@ -3085,8 +3085,7 @@
 
     document.addEventListener('DOMContentLoaded', function () {
         triggerBtn = document.getElementById('exception-review-btn');
-        if (!triggerBtn) return;
-        triggerBtn.addEventListener('click', openDialog);
+        triggerBtn?.addEventListener('click', openDialog);
         document.addEventListener('keydown', handleKeydown, true);
 
         const observer = new MutationObserver(scheduleButtonRefresh);
