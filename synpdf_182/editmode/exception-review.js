@@ -227,6 +227,593 @@
         return items;
     }
 
+    const COUNT_SOLVER_MAX_ABS_DELTA = 60;
+    const COUNT_SOLVER_SLACK = 4;
+
+    function clampProb(p, lo = 1e-4, hi = 1 - 1e-4) {
+        if (!Number.isFinite(p)) return lo;
+        return Math.max(lo, Math.min(hi, p));
+    }
+
+    function logAddExp(a, b) {
+        if (a === -Infinity) return b;
+        if (b === -Infinity) return a;
+        const m = a > b ? a : b;
+        return m + Math.log(Math.exp(a - m) + Math.exp(b - m));
+    }
+
+    function normalizeVariableOptions(rawOptions) {
+        const byDelta = new Map();
+        for (const opt of rawOptions) {
+            if (!opt || !Number.isInteger(opt.delta) || !(opt.w > 0) || !Number.isFinite(opt.w)) continue;
+            const prev = byDelta.get(opt.delta);
+            if (!prev || opt.w > prev.w) byDelta.set(opt.delta, opt);
+        }
+        const stay = byDelta.get(0);
+        if (!stay || byDelta.size < 2) return null;
+        const ordered = [stay];
+        for (const [d, opt] of byDelta.entries()) {
+            if (d !== 0) ordered.push(opt);
+        }
+        let sumW = 0;
+        for (const opt of ordered) sumW += opt.w;
+        if (!(sumW > 0)) return null;
+        return ordered.map(opt => ({
+            delta: opt.delta,
+            count: opt.count ?? null,
+            logP: Math.log(opt.w / sumW)
+        }));
+    }
+
+    /**
+     * Exact log-space Forward-Backward + Viterbi MAP solver conditioned on
+     * sum_i(delta_i) === targetDelta.
+     */
+    function runCountConstrainedDp(variables, targetDelta, slack = COUNT_SOLVER_SLACK) {
+        const n = variables.length;
+        if (!n || !Number.isInteger(targetDelta) || targetDelta === 0) {
+            return { feasible: false, logZ: -Infinity, posteriors: new Map(), mapChoices: new Map() };
+        }
+        const minS = Math.min(0, targetDelta) - slack;
+        const maxS = Math.max(0, targetDelta) + slack;
+        const numStates = maxS - minS + 1;
+        const zeroIdx = -minS;
+        const targetIdx = targetDelta - minS;
+
+        const F = new Array(n + 1);
+        const V = new Array(n + 1);
+        const VPrev = new Array(n + 1);
+        const VChoice = new Array(n + 1);
+        for (let i = 0; i <= n; i++) {
+            F[i] = new Float64Array(numStates);
+            F[i].fill(-Infinity);
+            V[i] = new Float64Array(numStates);
+            V[i].fill(-Infinity);
+        }
+        F[0][zeroIdx] = 0;
+        V[0][zeroIdx] = 0;
+
+        for (let i = 0; i < n; i++) {
+            const opts = variables[i].options;
+            const fCur = F[i];
+            const fNxt = F[i + 1];
+            const vCur = V[i];
+            const vNxt = V[i + 1];
+            const prevArr = new Int16Array(numStates).fill(-1);
+            const choiceArr = new Int16Array(numStates).fill(-1);
+            VPrev[i + 1] = prevArr;
+            VChoice[i + 1] = choiceArr;
+
+            for (let si = 0; si < numStates; si++) {
+                const fv = fCur[si];
+                if (fv === -Infinity) continue;
+                const vv = vCur[si];
+                for (let oi = 0; oi < opts.length; oi++) {
+                    const opt = opts[oi];
+                    const ns = si + opt.delta;
+                    if (ns < 0 || ns >= numStates) continue;
+                    const candF = fv + opt.logP;
+                    fNxt[ns] = logAddExp(fNxt[ns], candF);
+                    const candV = vv + opt.logP;
+                    if (candV > vNxt[ns]) {
+                        vNxt[ns] = candV;
+                        prevArr[ns] = si;
+                        choiceArr[ns] = oi;
+                    }
+                }
+            }
+        }
+
+        const logZ = F[n][targetIdx];
+        if (!Number.isFinite(logZ)) {
+            return { feasible: false, logZ: -Infinity, posteriors: new Map(), mapChoices: new Map() };
+        }
+
+        // Exact Viterbi MAP edit set
+        const mapChoices = new Map();
+        if (Number.isFinite(V[n][targetIdx])) {
+            let curS = targetIdx;
+            for (let i = n; i >= 1; i--) {
+                const oi = VChoice[i][curS];
+                const ps = VPrev[i][curS];
+                if (oi < 0 || ps < 0) break;
+                const opt = variables[i - 1].options[oi];
+                if (opt && opt.delta !== 0) {
+                    mapChoices.set(variables[i - 1].id, opt);
+                }
+                curS = ps;
+            }
+        }
+
+        // Exact backward sweep computing per-variable marginal posteriors on the fly
+        let bNext = new Float64Array(numStates);
+        bNext.fill(-Infinity);
+        bNext[targetIdx] = 0;
+        const posteriors = new Map();
+
+        for (let i = n - 1; i >= 0; i--) {
+            const v = variables[i];
+            const opts = v.options;
+            const fCur = F[i];
+            const bCur = new Float64Array(numStates);
+            bCur.fill(-Infinity);
+            const optLogMarg = new Float64Array(opts.length);
+            optLogMarg.fill(-Infinity);
+
+            for (let si = 0; si < numStates; si++) {
+                const fv = fCur[si];
+                if (fv === -Infinity) continue;
+                let accB = -Infinity;
+                for (let oi = 0; oi < opts.length; oi++) {
+                    const opt = opts[oi];
+                    const ns = si + opt.delta;
+                    if (ns < 0 || ns >= numStates) continue;
+                    const bn = bNext[ns];
+                    if (bn === -Infinity) continue;
+                    const stepLog = opt.logP + bn;
+                    accB = logAddExp(accB, stepLog);
+                    optLogMarg[oi] = logAddExp(optLogMarg[oi], fv + stepLog);
+                }
+                bCur[si] = accB;
+            }
+            bNext = bCur;
+
+            const pStay = optLogMarg[0] === -Infinity ? 0 : Math.min(1, Math.max(0, Math.exp(optLogMarg[0] - logZ)));
+            const posterior = Math.min(1, Math.max(0, 1 - pStay));
+            let bestOpt = null;
+            let bestOptProb = -1;
+            for (let oi = 1; oi < opts.length; oi++) {
+                if (optLogMarg[oi] === -Infinity) continue;
+                const op = Math.exp(optLogMarg[oi] - logZ);
+                if (op > bestOptProb) {
+                    bestOptProb = op;
+                    bestOpt = opts[oi];
+                }
+            }
+            const mapOpt = mapChoices.get(v.id) || null;
+            if (bestOpt || mapOpt) {
+                const chosen = mapOpt || bestOpt;
+                posteriors.set(v.id, {
+                    id: v.id,
+                    posterior: Math.round(posterior * 10000) / 10000,
+                    inMap: Boolean(mapOpt),
+                    bestDelta: chosen.delta,
+                    bestCount: chosen.count ?? null,
+                    bestOptionProb: Math.round(Math.max(0, bestOptProb) * 10000) / 10000,
+                    makeItem: v.makeItem
+                });
+            }
+        }
+
+        return {
+            feasible: true,
+            logZ,
+            backwardLogZ: bNext[zeroIdx],
+            posteriors,
+            mapChoices
+        };
+    }
+
+    function solveCountConstrainedPosteriors(metrics, referenceDelta, options) {
+        options = options || {};
+        if (!Array.isArray(metrics) || metrics.length < 2 || !(metrics[0] > 0)) {
+            return { feasible: false, logZ: -Infinity, posteriors: new Map(), mapChoices: new Map() };
+        }
+        const refDelta = Number.isFinite(referenceDelta) ? Math.round(referenceDelta) : 0;
+        if (!refDelta || Math.abs(refDelta) > COUNT_SOLVER_MAX_ABS_DELTA) {
+            return { feasible: false, logZ: -Infinity, posteriors: new Map(), mapChoices: new Map() };
+        }
+        const targetDelta = -refDelta;
+        const dismissed = options.dismissed instanceof Set ? options.dismissed : new Set();
+        const width = metrics[0];
+        const medianSingleHeight = estimateMedianSingleStaffHeight(metrics);
+        const variables = [];
+        const seenIds = new Set();
+
+        function pushVar(id, rawOptions, makeItem) {
+            if (seenIds.has(id) || dismissed.has(id)) return;
+            const normalized = normalizeVariableOptions(rawOptions);
+            if (!normalized) return;
+            seenIds.add(id);
+            variables.push({ id, options: normalized, makeItem });
+        }
+
+        for (let pageNumber = 1; pageNumber < metrics.length; pageNumber++) {
+            const page = metrics[pageNumber];
+            if (!page || !Array.isArray(page.cxs) || !Array.isArray(page.bxs)) continue;
+            const signals = Array.isArray(page.reviewSignals) ? page.reviewSignals : [];
+
+            for (let systemIndex = 0; systemIndex < page.cxs.length; systemIndex++) {
+                const system = page.cxs[systemIndex];
+                const bars = page.bxs[systemIndex];
+                if (!system || !Array.isArray(bars) || bars.length < 2) continue;
+                const sig = signals[systemIndex] || null;
+                if (isDivisiSystem(system, sig, medianSingleHeight)) continue;
+
+                // Mirror buildExceptionQueue: defer systems with unconfirmed grouping checks
+                const isDiv2 = isTwoStaffCnnDivisi(system, sig);
+                const pairProbVal = Number.isFinite(sig?.pairProb) ? sig.pairProb
+                    : (Number.isFinite(system?.autoDivisi?.pairProb) ? system.autoDivisi.pairProb : null);
+                if (isDiv2 && pairProbVal !== null && pairProbVal < 0.85 &&
+                    !dismissed.has(`p${pageNumber}:s${systemIndex}:divisi_pair_check`)) continue;
+                const isFsCnn = isFullScoreCnnSystem(system, sig);
+                const sysConfVal = Number.isFinite(sig?.systemConf) ? sig.systemConf
+                    : (Number.isFinite(system?.autoFullScore?.systemConf) ? system.autoFullScore.systemConf : null);
+                if (isFsCnn && sysConfVal !== null && sysConfVal < 0.85 &&
+                    !dismissed.has(`p${pageNumber}:s${systemIndex}:fullscore_system_check`)) continue;
+
+                const spatium = estimateSpatium(system, sig, width);
+                const minGap = Math.max(3, 2 * spatium);
+                const matchTol = Math.max(4, 0.6 * spatium);
+                const absBars = bars.map(Math.abs);
+                const internal = absBars.slice(1, -1);
+                const leftAbs = absBars[0];
+                const rightAbs = absBars[absBars.length - 1];
+                const barThreshold = sig?.t || 0.534;
+
+                // 1. Accepted interior barlines -> removal (-1 measure)
+                if (sig && Array.isArray(sig.acc)) {
+                    for (const entry of sig.acc) {
+                        if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
+                        const liveBar = internal.find(bx => Math.abs(bx - entry.x) <= matchTol);
+                        if (liveBar === undefined) continue;
+                        const pKeep = clampProb(entry.s, 1e-4, 0.9999);
+                        const id = `p${pageNumber}:s${systemIndex}:low_accept:${Math.round(liveBar)}`;
+                        pushVar(id, [
+                            { delta: 0, w: pKeep },
+                            { delta: -1, w: 1 - pKeep }
+                        ], () => ({
+                            id,
+                            kind: 'low_accept',
+                            page: pageNumber,
+                            systemIndex,
+                            x: liveBar,
+                            score: entry.s,
+                            threshold: barThreshold,
+                            spatium,
+                            risk: 1 - entry.s,
+                            label: 'Low-confidence barline',
+                            detail: `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${(barThreshold * 100).toFixed(1)}%). Keep if real or remove if false.`
+                        }));
+                    }
+                }
+
+                // 2. Rejected + rescued interior barlines -> addition (+1 measure)
+                const proposedBarXs = [];
+                if (sig && Array.isArray(sig.rej)) {
+                    for (const entry of sig.rej) {
+                        if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
+                        if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
+                        if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue;
+                        const pAdd = clampProb(entry.s, 1e-4, 0.95);
+                        const id = `p${pageNumber}:s${systemIndex}:borderline_reject:${Math.round(entry.x)}`;
+                        proposedBarXs.push(entry.x);
+                        pushVar(id, [
+                            { delta: 0, w: 1 - pAdd },
+                            { delta: 1, w: pAdd }
+                        ], () => ({
+                            id,
+                            kind: 'borderline_reject',
+                            page: pageNumber,
+                            systemIndex,
+                            x: entry.x,
+                            score: entry.s,
+                            threshold: barThreshold,
+                            spatium,
+                            risk: 0.4 + entry.s,
+                            label: 'Possible missed barline',
+                            detail: `Rejected candidate scored ${(entry.s * 100).toFixed(1)}%. Add if this is a real barline, or ignore.`
+                        }));
+                    }
+                }
+                if (sig && Array.isArray(sig.possibleBars)) {
+                    for (const entry of sig.possibleBars) {
+                        if (!entry || !Number.isFinite(entry.x)) continue;
+                        if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
+                        if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue;
+                        if (proposedBarXs.some(px => Math.abs(px - entry.x) < minGap)) continue;
+                        const rawS = Number.isFinite(entry.s) ? entry.s : 0.80;
+                        const pAdd = clampProb(rawS * 0.65, 0.05, 0.80);
+                        const id = `p${pageNumber}:s${systemIndex}:borderline_reject:${Math.round(entry.x)}`;
+                        proposedBarXs.push(entry.x);
+                        pushVar(id, [
+                            { delta: 0, w: 1 - pAdd },
+                            { delta: 1, w: pAdd }
+                        ], () => ({
+                            id,
+                            kind: 'borderline_reject',
+                            page: pageNumber,
+                            systemIndex,
+                            x: entry.x,
+                            score: rawS,
+                            threshold: barThreshold,
+                            spatium,
+                            risk: 0.4 + rawS,
+                            label: 'Possible missed barline',
+                            detail: 'The initial scan skipped this position. The barline model recognized it on a wider search. Check the pink marker.'
+                        }));
+                    }
+                }
+
+                // 3. Suppressed NMS competing barlines -> keeping both (+1 measure)
+                if (sig && Array.isArray(sig.nms)) {
+                    for (const entry of sig.nms) {
+                        if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.wx)) continue;
+                        if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
+                        const hasWinner = internal.some(bx => Math.abs(bx - entry.wx) <= matchTol);
+                        const hasAlt = internal.some(bx => Math.abs(bx - entry.x) <= matchTol);
+                        if (!hasWinner || hasAlt) continue;
+                        const pBoth = clampProb((Number.isFinite(entry.s) ? entry.s : 0.5) * 0.35, 0.01, 0.40);
+                        const id = `p${pageNumber}:s${systemIndex}:nms_conflict:${Math.round(entry.wx)}:${Math.round(entry.x)}`;
+                        pushVar(id, [
+                            { delta: 0, w: 1 - pBoth },
+                            { delta: 1, w: pBoth }
+                        ], () => ({
+                            id,
+                            kind: 'nms_conflict',
+                            page: pageNumber,
+                            systemIndex,
+                            x: entry.wx,
+                            altX: entry.x,
+                            score: entry.ws,
+                            altScore: entry.s,
+                            threshold: barThreshold,
+                            spatium,
+                            risk: 0.75 * (Number.isFinite(entry.s) ? entry.s : 0.5),
+                            label: 'Competing nearby barline',
+                            detail: `Suppressed nearby candidate (${((entry.s || 0) * 100).toFixed(1)}%) ${Math.round(Math.abs(entry.x - entry.wx))} px from accepted barline.`
+                        }));
+                    }
+                }
+
+                // 4. Multimeasure rest entries (auto-filled counts, alternate digits, suggestions, TACET)
+                const mmrSpanIds = new Set();
+                if (sig && Array.isArray(sig.mmr)) {
+                    for (const entry of sig.mmr) {
+                        if (!entry || !Number.isFinite(entry.x0) || !Number.isFinite(entry.x1) || entry.x1 <= entry.x0) continue;
+                        if (system.tacetXs?.some(x => x > entry.x0 && x < entry.x1)) continue;
+                        const currentSplits = (Array.isArray(system.restSplitXs) ? system.restSplitXs : [])
+                            .filter(rx => rx > entry.x0 + 1 && rx < entry.x1 - 1).length;
+                        const currentCount = currentSplits + 1;
+                        const isTacet = entry.k === 'tacet' || !entry.c;
+                        const isAuto = Boolean(entry.auto) || currentCount >= 2;
+                        const prob = Number.isFinite(entry.p) ? entry.p : 0;
+                        const id = `p${pageNumber}:s${systemIndex}:mmr:${Math.round(entry.x0)}:${Math.round(entry.x1)}`;
+                        mmrSpanIds.add(id);
+
+                        const rawOpts = [];
+                        if (isTacet && currentCount === 1) {
+                            const pRest = clampProb(prob > 0 ? prob : 0.35, 0.10, 0.90);
+                            rawOpts.push({ delta: 0, count: 1, w: 1 - pRest });
+                            const maxTacetDelta = Math.min(24, Math.max(8, Math.abs(targetDelta)));
+                            let weightSum = 0;
+                            const weights = [];
+                            for (let d = 1; d <= maxTacetDelta; d++) {
+                                const wd = 1 / (1 + 0.35 * (d - 1));
+                                weights.push(wd);
+                                weightSum += wd;
+                            }
+                            for (let d = 1; d <= maxTacetDelta; d++) {
+                                rawOpts.push({ delta: d, count: d + 1, w: pRest * (weights[d - 1] / weightSum) });
+                            }
+                        } else if (!isTacet && entry.c >= 2) {
+                            const altPairs = [];
+                            if (Array.isArray(entry.alt) && Number.isInteger(entry.alt[0]) && entry.alt[0] >= 2) {
+                                altPairs.push([entry.alt[0], Number.isFinite(entry.alt[1]) ? entry.alt[1] : 0.05]);
+                            }
+                            if (Array.isArray(entry.alts)) {
+                                for (const pair of entry.alts) {
+                                    if (Array.isArray(pair) && Number.isInteger(pair[0]) && pair[0] >= 2) {
+                                        altPairs.push([pair[0], Number.isFinite(pair[1]) ? pair[1] : 0.03]);
+                                    }
+                                }
+                            }
+                            if (currentCount === entry.c) {
+                                rawOpts.push({ delta: 0, count: currentCount, w: clampProb(prob, 0.05, 0.999) });
+                                rawOpts.push({ delta: 1 - currentCount, count: 1, w: clampProb((1 - prob) * 0.6, 1e-4, 0.45) });
+                                for (const [altC, altP] of altPairs) {
+                                    if (altC !== currentCount) {
+                                        rawOpts.push({ delta: altC - currentCount, count: altC, w: clampProb(altP, 1e-4, 0.90) });
+                                    }
+                                }
+                            } else if (currentCount === 1) {
+                                rawOpts.push({ delta: 0, count: 1, w: clampProb(1 - prob, 0.05, 0.999) });
+                                rawOpts.push({ delta: entry.c - 1, count: entry.c, w: clampProb(prob, 0.01, 0.99) });
+                                for (const [altC, altP] of altPairs) {
+                                    if (altC !== 1) {
+                                        rawOpts.push({ delta: altC - 1, count: altC, w: clampProb(altP, 1e-4, 0.90) });
+                                    }
+                                }
+                            }
+                        }
+
+                        if (rawOpts.length >= 2) {
+                            const altCount = Array.isArray(entry.alt) && Number.isInteger(entry.alt[0]) ? entry.alt[0] : null;
+                            const altProb = Array.isArray(entry.alt) && Number.isFinite(entry.alt[1]) ? entry.alt[1] : 0;
+                            const kind = isTacet ? 'mmr_tacet' : (isAuto ? 'mmr_verify' : 'mmr_suggest');
+                            const suggestedCount = isTacet ? 0 : (currentCount >= 2 ? currentCount : entry.c);
+                            pushVar(id, rawOpts, () => ({
+                                id,
+                                kind,
+                                page: pageNumber,
+                                systemIndex,
+                                x: (entry.x0 + entry.x1) / 2,
+                                x0: entry.x0,
+                                x1: entry.x1,
+                                mmrCount: suggestedCount,
+                                mmrCurrentCount: currentCount,
+                                mmrProb: prob,
+                                mmrAltCount: altCount,
+                                mmrAltProb: altProb,
+                                mmrAltMatchesRef: false,
+                                spatium,
+                                risk: isTacet ? 0.90 : (1 - prob),
+                                label: isTacet
+                                    ? 'Multimeasure rest (TACET / no number)'
+                                    : (kind === 'mmr_verify'
+                                        ? `Auto-filled rest (${currentCount} bars)`
+                                        : `Suggested multimeasure rest (${entry.c} bars)`),
+                                detail: isTacet
+                                    ? 'Detected a multimeasure rest bar with no readable numeral above it (likely TACET or smudged). Type the bar count and press Enter, or skip.'
+                                    : (kind === 'mmr_verify'
+                                        ? `Auto-split as ${currentCount} bars (${(prob * 100).toFixed(1)}% confidence). Press A to keep, X to revert to 1 bar, or type a different count.`
+                                        : `Detected ${entry.c}-bar rest (${(prob * 100).toFixed(1)}% confidence, not auto-applied). Press A to apply ${entry.c}, X to ignore, or type a count.`)
+                            }));
+                        }
+                    }
+                }
+
+                // 5. Weak / possible multimeasure rests (p below presence trigger, usually 2-4 bar rests)
+                if (sig && Array.isArray(sig.possibleRests)) {
+                    for (const entry of sig.possibleRests) {
+                        if (!entry || !Number.isFinite(entry.x0) || !Number.isFinite(entry.x1) || !Number.isFinite(entry.p)) continue;
+                        const bi = bars.findIndex(x => Math.abs(x - entry.x1) < 1);
+                        if (!isUnsplitSpan(system, bars, bi) || Math.abs(bars[bi - 1] - entry.x0) >= 1) continue;
+                        const x0 = bars[bi - 1], x1 = bars[bi];
+                        const id = `p${pageNumber}:s${systemIndex}:mmr:${Math.round(x0)}:${Math.round(x1)}`;
+                        if (mmrSpanIds.has(id)) continue;
+                        const pRest = clampProb(entry.p, 0.01, 0.65);
+                        const rawOpts = [
+                            { delta: 0, count: 1, w: 1 - pRest },
+                            { delta: 1, count: 2, w: pRest * 0.50 },
+                            { delta: 2, count: 3, w: pRest * 0.28 },
+                            { delta: 3, count: 4, w: pRest * 0.12 },
+                            { delta: 4, count: 5, w: pRest * 0.04 },
+                            { delta: 5, count: 6, w: pRest * 0.03 },
+                            { delta: 6, count: 7, w: pRest * 0.015 },
+                            { delta: 7, count: 8, w: pRest * 0.015 }
+                        ];
+                        pushVar(id, rawOpts, () => ({
+                            id,
+                            kind: 'mmr_tacet',
+                            page: pageNumber,
+                            systemIndex,
+                            x: (x0 + x1) / 2,
+                            x0,
+                            x1,
+                            mmrCount: 0,
+                            mmrCurrentCount: 1,
+                            mmrProb: entry.p,
+                            spatium,
+                            risk: entry.p,
+                            label: 'Possible missed rest',
+                            detail: 'Check for a rest count above, below or between the staves. Type the printed count and press Enter, or press X to skip.'
+                        }));
+                    }
+                }
+
+                // 6. Wide unsplit measures (potential skipped-proposal missed barline, +1) when missing measures
+                const restSplitSet = new Set(
+                    Array.isArray(system.restSplitXs) ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10) : []
+                );
+                const printedAbsBars = absBars.filter((bx, idx) =>
+                    idx === 0 || idx === absBars.length - 1 || !restSplitSet.has(Math.round(bx * 10) / 10)
+                );
+                const measureWidths = [];
+                for (let b = 1; b < printedAbsBars.length; b++) {
+                    const mw = printedAbsBars[b] - printedAbsBars[b - 1];
+                    if (Number.isFinite(mw) && mw > 0) measureWidths.push(mw);
+                }
+                const medWidth = median(measureWidths);
+                if (targetDelta > 0 && measureWidths.length >= 3 && medWidth > 0) {
+                    for (let b = 1; b < bars.length; b++) {
+                        const x0 = absBars[b - 1];
+                        const x1 = absBars[b];
+                        const mw = x1 - x0;
+                        const touchesRestSplit = restSplitSet.has(Math.round(x0 * 10) / 10) || restSplitSet.has(Math.round(x1 * 10) / 10);
+                        if (touchesRestSplit || !Number.isFinite(mw)) continue;
+                        if (mw < Math.max(1.75 * medWidth, 16 * spatium)) continue;
+                        // Avoid double-counting spans that already hold a rejected barline candidate
+                        if (proposedBarXs.some(px => px > x0 + minGap && px < x1 - minGap)) continue;
+                        const ratio = mw / medWidth;
+                        const pWide = clampProb(0.02 + 0.12 * (ratio - 1.75), 0.02, 0.35);
+                        const id = `p${pageNumber}:s${systemIndex}:wide_measure:${Math.round(x0)}:${Math.round(x1)}`;
+                        pushVar(id, [
+                            { delta: 0, w: 1 - pWide },
+                            { delta: 1, w: pWide }
+                        ], () => ({
+                            id,
+                            kind: 'wide_measure',
+                            page: pageNumber,
+                            systemIndex,
+                            x: (x0 + x1) / 2,
+                            x0,
+                            x1,
+                            spatium,
+                            risk: 0.35,
+                            label: 'Unusually wide measure',
+                            detail: `${Math.round(mw)} px wide (${ratio.toFixed(1)}× system median). Check for a missed barline or multimeasure rest.`
+                        }));
+                    }
+                }
+
+                // 7. Short line endings (potential courtesy signature, -1) when extra measures exist
+                if (targetDelta < 0 && !sig?.trim) {
+                    const shortEnd = shortEndingItem(system, bars, sig, pageNumber, systemIndex, width, dismissed);
+                    if (shortEnd) {
+                        pushVar(shortEnd.id, [
+                            { delta: 0, w: 0.65 },
+                            { delta: -1, w: 0.35 }
+                        ], () => shortEnd);
+                    }
+                }
+            }
+        }
+
+        return runCountConstrainedDp(variables, targetDelta);
+    }
+
+    function formatCountSolverNote(entry, refDelta) {
+        const pct = Math.round(entry.posterior * 100);
+        const dir = refDelta > 0 ? `${refDelta} extra` : `${Math.abs(refDelta)} missing`;
+        const action = entry.bestCount != null && entry.bestCount >= 2
+            ? `use ${entry.bestCount} bars`
+            : (entry.bestCount === 1
+                ? 'revert to 1 bar'
+                : (entry.bestDelta > 0 ? `+${entry.bestDelta} bar${entry.bestDelta === 1 ? '' : 's'}` : `${entry.bestDelta} bar${entry.bestDelta === -1 ? '' : 's'}`));
+        return ` Count solver (${pct}% likelihood for ${dir}): ${action}.`;
+    }
+
+    function applyCountSolverToItem(item, entry, refDelta) {
+        item.countPosterior = entry.posterior;
+        item.countMapMatch = entry.inMap;
+        item.countSuggestedDelta = entry.bestDelta;
+        item.countSuggestedCount = entry.bestCount;
+        const boostedRisk = Math.min(0.995, (entry.inMap ? 0.92 : 0.84) + 0.075 * entry.posterior);
+        if (boostedRisk > item.risk) item.risk = boostedRisk;
+        if (MMR_KINDS.has(item.kind) && entry.bestCount !== null && entry.bestCount >= 2 &&
+            entry.bestCount !== item.mmrCurrentCount) {
+            if (!item.mmrAltMatchesRef) {
+                item.mmrAltCount = entry.bestCount;
+                item.mmrAltMatchesRef = true;
+            }
+        }
+        const note = formatCountSolverNote(entry, refDelta);
+        if (typeof item.detail === 'string' && !item.detail.includes('Count solver (')) {
+            item.detail += note;
+        }
+    }
+
     function buildExceptionQueue(metrics, options) {
         options = options || {};
         const presetName = PRESETS[options.preset] ? options.preset : 'balanced';
@@ -596,6 +1183,42 @@
             }
         }
 
+        const refDelta = Number.isFinite(options.referenceDelta) ? Math.round(options.referenceDelta) : 0;
+        if (refDelta !== 0 && Math.abs(refDelta) <= COUNT_SOLVER_MAX_ABS_DELTA) {
+            const solved = solveCountConstrainedPosteriors(metrics, refDelta, { dismissed });
+            if (solved.feasible) {
+                const itemsById = new Map();
+                for (const it of items) itemsById.set(it.id, it);
+                const newlySurfaced = [];
+
+                for (const entry of solved.posteriors.values()) {
+                    const actionable = entry.posterior >= 0.12 || (entry.inMap && entry.posterior >= 0.05);
+                    if (!actionable) continue;
+                    const existing = itemsById.get(entry.id);
+                    if (existing) {
+                        applyCountSolverToItem(existing, entry, refDelta);
+                    } else if (!options.missedOnly && typeof entry.makeItem === 'function') {
+                        newlySurfaced.push(entry);
+                    }
+                }
+
+                if (newlySurfaced.length) {
+                    newlySurfaced.sort((a, b) =>
+                        ((b.inMap ? 1 : 0) - (a.inMap ? 1 : 0)) ||
+                        (b.posterior - a.posterior)
+                    );
+                    const surfaceCap = Math.min(18, Math.max(6, Math.abs(refDelta) * 3));
+                    for (const entry of newlySurfaced.slice(0, surfaceCap)) {
+                        const created = entry.makeItem();
+                        if (!created || itemsById.has(created.id)) continue;
+                        applyCountSolverToItem(created, entry, refDelta);
+                        itemsById.set(created.id, created);
+                        items.push(created);
+                    }
+                }
+            }
+        }
+
         if (sortMode === 'risk') {
             items.sort((a, b) => (b.risk - a.risk) || (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x));
         } else if (sortMode === 'page') {
@@ -608,7 +1231,9 @@
         } else {
             items.sort((a, b) =>
                 ((KIND_ORDER[a.kind] || 99) - (KIND_ORDER[b.kind] || 99)) ||
+                ((b.countMapMatch ? 1 : 0) - (a.countMapMatch ? 1 : 0)) ||
                 ((b.mmrAltMatchesRef ? 1 : 0) - (a.mmrAltMatchesRef ? 1 : 0)) ||
+                ((b.countPosterior || 0) - (a.countPosterior || 0)) ||
                 (a.page - b.page) || (a.systemIndex - b.systemIndex) || (a.x - b.x)
             );
         }
@@ -993,6 +1618,7 @@
             CLOSENESS_KINDS,
             MMR_KINDS,
             hasReviewSignals,
+            solveCountConstrainedPosteriors,
             buildExceptionQueue,
             addBarlineToMetrics,
             removeBarlineFromMetrics,
@@ -1085,6 +1711,10 @@
     }
 
     function getReferenceCountDelta() {
+        if (window.SynpdfPartCountCheck && typeof window.SynpdfPartCountCheck.getDelta === 'function') {
+            const liveDelta = window.SynpdfPartCountCheck.getDelta();
+            if (Number.isFinite(liveDelta)) return liveDelta;
+        }
         const panel = document.getElementById('part-count-check');
         const status = document.getElementById('part-count-status');
         if (!panel || panel.dataset.state !== 'mismatch' || !status) return null;
@@ -2646,7 +3276,7 @@
             btnRow.className = 'er-action-group';
             const refDelta = !state.missedOnly ? getReferenceCountDelta() : null;
             const missedFallback = !state.missedOnly && refDelta
-                ? buildExceptionQueue(metrics, { missedOnly: true, dismissed: state.dismissed, sort: state.sort })
+                ? buildExceptionQueue(metrics, { missedOnly: true, dismissed: state.dismissed, sort: state.sort, referenceDelta: refDelta })
                 : [];
             if (missedFallback.length > 0) {
                 const missedFallbackBtn = document.createElement('button');
@@ -3075,6 +3705,7 @@
     window.SynpdfExceptionReview = {
         PRESETS,
         hasReviewSignals,
+        solveCountConstrainedPosteriors,
         buildExceptionQueue,
         computeStripDisplayLayout,
         recordHardCaseInMetrics,
@@ -3100,6 +3731,19 @@
             if (el) observer.observe(el, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'aria-busy'] });
         }
         document.addEventListener('synpdf:part-jumps-changed', scheduleButtonRefresh);
+        document.addEventListener('synpdf:part-count-updated', () => {
+            if (!state.open) {
+                scheduleButtonRefresh();
+                return;
+            }
+            const prevIds = state.queue.map(it => it.id).join('|');
+            recomputeQueue(true);
+            const nextIds = state.queue.map(it => it.id).join('|');
+            if (prevIds !== nextIds) {
+                renderDialog();
+            }
+            updateTriggerButton();
+        });
         document.addEventListener('synpdf:part-submitted', () => {
             state.dismissed.clear();
             state.undoStack = [];

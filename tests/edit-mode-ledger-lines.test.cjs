@@ -45,3 +45,31 @@ for (const ledgerAbove of [true, false]) {
         }
     });
 }
+
+test('scoreStaffLines samples page interior so wide blank left margins do not blind 5th-line reconstruction', () => {
+    const width = 2400, height = 360;
+    const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+    function ink(x, y, gray = 0) {
+        pixels.set([gray, gray, gray, 255], (y * width + x) * 4);
+    }
+    // Wide blank left margin x = 0..319 (completely white beyond the old 200px cap).
+    // Four strong lines at y = 100, 112, 124, 136 and a fainter 5th bottom line at y = 148.
+    for (let line = 0; line < 5; line++) {
+        const gray = line === 4 ? 175 : 0;
+        for (let x = 320; x <= 2080; x++) ink(x, 100 + line * 12, gray);
+    }
+    const c = vm.createContext({
+        window: {}, skipn$$module$synpdf: 0,
+        opt$$module$synpdf: { drmpl: .4, drmpl2: .1, onestf: 1, eerst: 0, skipn: 0,
+            mtdrmpl: .8, voorna: .9, dx: 5, zwgrens: .7 },
+        $: () => ({ prop: () => false })
+    });
+    vm.runInContext(core.slice(core.indexOf('function drawRes$$module$synpdf('),
+        core.indexOf('function markNarrowMeasure$$module$synpdf(')), c);
+    const canvas = { width, height, getContext: () => ({ getImageData: () => ({ data: pixels }) }) };
+    const raw = c.countPix$$module$synpdf(canvas, 0);
+    assert.equal(raw.cxs.length, 1);
+    const staff = raw.cxs[0];
+    assert(Math.abs(staff.cs[0] - 100) <= 2, `expected top line near 100, got ${staff.cs[0]}`);
+    assert(Math.abs(staff.cs.at(-1) - 148) <= 2, `expected bottom 5th line near 148, got ${staff.cs.at(-1)}`);
+});

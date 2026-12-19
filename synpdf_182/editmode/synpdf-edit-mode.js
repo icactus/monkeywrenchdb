@@ -1557,11 +1557,16 @@ function drawRes$$module$synpdf(colorIntensityArr, imgWidth, imgHeight, pixelDat
 
     // Helper function to score how well staff lines align with actual black pixels
     function scoreStaffLines(lines, imageWidth, pixelData) {
-        if (!pixelData) return -1;
+        if (!pixelData || !(imageWidth > 0)) return -1;
 
         var totalBlackness = 0;
-        var sampleWidth = Math.min(imageWidth, 200); // Sample across 200 pixels width
         var stride = 4 * imageWidth; // Bytes per row (RGBA)
+        // Sample evenly across the interior of the page rather than only x = 0..199,
+        // which falls inside the blank left margin on 2000-4000px renders.
+        var xStart = imageWidth > 250 ? Math.floor(imageWidth * 0.12) : 0;
+        var xEnd = imageWidth > 250 ? Math.ceil(imageWidth * 0.88) : imageWidth;
+        var span = Math.max(1, xEnd - xStart);
+        var sampleStep = Math.max(1, Math.floor(span / 200));
 
         for (var i = 0; i < lines.length; i++) {
             var y = Math.round(lines[i]);
@@ -1577,10 +1582,10 @@ function drawRes$$module$synpdf(colorIntensityArr, imgWidth, imgHeight, pixelDat
             }
 
             var lineBlackness = 0;
-            // Sample pixels horizontally across the line
-            for (var x = 0; x < sampleWidth; x++) {
-                var pixelIndex = rowOffset + (x * 4);
-
+            var inkSamples = 0;
+            var samples = 0;
+            // Sample pixels horizontally across the interior of the line
+            for (var x = xStart; x < xEnd; x += sampleStep) {
                 // ROBUST SAMPLING: Check current pixel, pixel above, and pixel below
                 // This handles slightly tilted or curved lines by following the darkest path
                 var bestPixelBlackness = 0;
@@ -1601,9 +1606,14 @@ function drawRes$$module$synpdf(colorIntensityArr, imgWidth, imgHeight, pixelDat
                 }
 
                 lineBlackness += bestPixelBlackness;
+                if (bestPixelBlackness > 39) inkSamples++; // brightness < 216
+                samples++;
             }
-            // Normalize by sample width (average blackness per pixel on the line)
-            rowScores[y] = lineBlackness / sampleWidth;
+            // Coverage of printed ink distinguishes full-width faint staff lines from
+            // dark partial ledger strokes, with darkness as a gentle tie-breaker.
+            rowScores[y] = samples > 0
+                ? ((inkSamples / samples) * 220 + (lineBlackness / samples) * 0.15)
+                : 0;
             totalBlackness += rowScores[y];
         }
 

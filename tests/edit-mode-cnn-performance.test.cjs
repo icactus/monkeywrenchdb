@@ -362,3 +362,51 @@ test('Interrupted lines auto-accept at high CNN confidence without shifting prim
         else global.BarlinePatchCNN = prev;
     }
 });
+
+test('A barline with a tiny 1-2px vertical scan dropout (>=85% dark) is proposed directly without waiting for rescue', async () => {
+    const page = makeSyntheticStaffPage();
+    const system = { cs: page.staves[0].lines, xs: { x1: 50, x2: 740 } };
+    // Draw a solid barline at x=260 with a single 1px white scan dropout right at the middle (y=82)
+    for (let y = 64; y <= 101; y++) {
+        if (y === 82) continue;
+        const offset = page.stride * y + 260 * 4;
+        page.pixels.fill(0, offset, offset + 3);
+    }
+    const prev = global.BarlinePatchCNN;
+    global.BarlinePatchCNN = {
+        async predictBatchCandidatesAsync(_pixels, _stride, _width, candidates) {
+            return candidates.map(c => (Math.abs(c.xCol - 260) <= 2 ? 0.96 : 0.01));
+        }
+    };
+    try {
+        // Note: NO reviewCandidates passed (pure primary pass)
+        const detected = await detector.findPageBarLinesCnnOnlyAsync(
+            [system], page.stride, page.pixels, page.width, [{ allowV1Fallback: false }]);
+        assert.ok(detected[0].some(x => Math.abs(x - 260) <= 2),
+            `expected barline with 1px scan dropout at x=260 to be proposed in primary pass, got ${JSON.stringify(detected[0])}`);
+    } finally {
+        if (prev === undefined) delete global.BarlinePatchCNN;
+        else global.BarlinePatchCNN = prev;
+    }
+});
+
+test('cropCandidatePatch pads out-of-bounds page edges with white instead of shifting xCol off center', () => {
+    const sandbox = { window: {} };
+    vm.runInNewContext(runtimeSource, sandbox);
+    const cnn = sandbox.window.BarlinePatchCNN;
+    const width = 400, height = 100, stride = width * 4;
+    const pixels = new Uint8ClampedArray(width * height * 4).fill(255);
+    // Staff near top of page (staffTop = 4 < yMargin = 10) and barline near left edge (xCol = 6 < xMargin = 15)
+    for (let y = 4; y <= 44; y++) {
+        const off = y * stride + 6 * 4;
+        pixels[off] = pixels[off + 1] = pixels[off + 2] = 0;
+    }
+    const patch = cnn.cropCandidatePatch(pixels, stride, width, 6, 4, 44, 10, 1.5, 1.0, 32, 64);
+    assert.ok(patch);
+    // Center columns (15..16) should hold the barline ink, NOT shifted left/right by border clamping
+    let centerHits = 0;
+    for (let r = 12; r < 52; r++) {
+        if (patch[r * 32 + 15] > 0.5 || patch[r * 32 + 16] > 0.5) centerHits++;
+    }
+    assert.ok(centerHits >= 35, `expected barline centered at cols 15-16 despite edge clip, got ${centerHits} hits`);
+});

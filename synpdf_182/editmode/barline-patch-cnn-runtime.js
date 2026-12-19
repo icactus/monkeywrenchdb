@@ -143,11 +143,11 @@
         var height = Math.floor(pixelLen / stride);
         var xMargin = Math.max(1, Math.round(xSpatiums * spatium));
         var yMargin = Math.max(1, Math.round(ySpatiums * spatium));
-        var x0 = clamp(Math.round(xCol - xMargin), 0, width - 1);
-        var x1 = clamp(Math.round(xCol + xMargin), 0, width - 1);
-        var y0 = clamp(Math.round(staffTop - yMargin), 0, height - 1);
-        var y1 = clamp(Math.round(staffBot + yMargin), 0, height - 1);
-        if (x1 <= x0 || y1 <= y0) return null;
+        var x0 = Math.round(xCol - xMargin);
+        var x1 = Math.round(xCol + xMargin);
+        var y0 = Math.round(staffTop - yMargin);
+        var y1 = Math.round(staffBot + yMargin);
+        if (x1 <= x0 || y1 <= y0 || x1 < 0 || x0 >= width || y1 < 0 || y0 >= height) return null;
 
         var srcW = x1 - x0 + 1;
         var srcH = y1 - y0 + 1;
@@ -165,15 +165,17 @@
             for (var cxi = 0; cxi < scaledW; cxi++) {
                 var sxStart = x0 + Math.min(srcW - 1, Math.floor(cxi / scale));
                 var sxEnd = x0 + Math.min(srcW, Math.max(Math.floor(cxi / scale) + 1, Math.floor((cxi + 1) / scale)));
-                cellX0[cxi] = clamp(sxStart, 0, width - 1);
-                cellX1[cxi] = clamp(sxEnd, cellX0[cxi] + 1, width);
+                cellX0[cxi] = Math.max(0, sxStart);
+                cellX1[cxi] = Math.min(width, sxEnd);
             }
             for (var pyArea = 0; pyArea < scaledH; pyArea++) {
-                var syStart = clamp(y0 + Math.min(srcH - 1, Math.floor(pyArea / scale)), 0, height - 1);
-                var syEnd = clamp(y0 + Math.min(srcH, Math.max(Math.floor(pyArea / scale) + 1, Math.floor((pyArea + 1) / scale))), syStart + 1, height);
+                var syStart = Math.max(0, y0 + Math.min(srcH - 1, Math.floor(pyArea / scale)));
+                var syEnd = Math.min(height, y0 + Math.min(srcH, Math.max(Math.floor(pyArea / scale) + 1, Math.floor((pyArea + 1) / scale))));
+                if (syEnd <= syStart) continue;
                 var dstRowArea = (pyArea + yOff) * patchWidth + xOff;
                 for (var pxArea = 0; pxArea < scaledW; pxArea++) {
                     var cx0 = cellX0[pxArea], cx1 = cellX1[pxArea];
+                    if (cx1 <= cx0) continue;
                     var darkFound = false;
                     for (var sy = syStart; sy < syEnd && !darkFound; sy++) {
                         var rOff = sy * stride;

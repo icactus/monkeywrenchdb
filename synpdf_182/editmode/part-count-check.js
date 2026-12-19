@@ -147,7 +147,25 @@
         show(difference ? 'mismatch' : 'match', (difference
             ? `Current: ${count} detix values · saved: ${saved.count} · ${Math.abs(difference)} ${difference > 0 ? 'more' : 'fewer'}. Reference: ${ref}.`
             : `Counts match: ${count} detix values. Reference: ${ref}.`) + jumpText);
+        if (typeof CustomEvent === 'function' && typeof document.dispatchEvent === 'function') {
+            document.dispatchEvent(new CustomEvent('synpdf:part-count-updated', { detail: { count, savedCount: saved.count, delta: difference } }));
+        }
     }
+    function getLiveDelta() {
+        const savedCount = reference && !reference.pending && reference.data ? reference.data.count : null;
+        if (!(savedCount > 0)) return null;
+        const metrics = window.deMetriek$$module$synpdf;
+        const pages = window.pdfDoc$$module$synpdf?.numPages;
+        if (!pages || metrics?.length !== pages + 1) return null;
+        const count = countDetixValues(metrics);
+        if (!(count > 0)) return null;
+        return count - savedCount;
+    }
+    window.SynpdfPartCountCheck = {
+        getDelta: getLiveDelta,
+        getReferenceCount: () => (reference && !reference.pending && reference.data ? reference.data.count : null),
+        refresh
+    };
     function schedule() { clearTimeout(timer); timer = setTimeout(refresh, 120); }
     recheck?.addEventListener('click', () => { reference = null; refresh(); });
     document.addEventListener('synpdf:part-submitted', () => { reference = null; refresh(); });

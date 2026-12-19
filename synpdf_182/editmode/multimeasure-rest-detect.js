@@ -1025,17 +1025,21 @@
 
     function decodeSingleProb(pr) {
         var pNonDig = Number(pr[10]);
-        var best1Idx = 0, best1Val = -1, best2Idx = 1, best2Val = -1;
+        var best1Idx = 0, best1Val = -1, best2Idx = 1, best2Val = -1, best3Idx = 2, best3Val = -1;
         for (var d = 0; d < 10; d++) {
             var v = Number(pr[d]);
             if (v > best1Val) {
+                best3Idx = best2Idx; best3Val = best2Val;
                 best2Idx = best1Idx; best2Val = best1Val;
                 best1Idx = d; best1Val = v;
             } else if (v > best2Val) {
+                best3Idx = best2Idx; best3Val = best2Val;
                 best2Idx = d; best2Val = v;
+            } else if (v > best3Val) {
+                best3Idx = d; best3Val = v;
             }
         }
-        return { pNonDig: pNonDig, top2: [[best1Idx, best1Val], [best2Idx, best2Val]] };
+        return { pNonDig: pNonDig, top2: [[best1Idx, best1Val], [best2Idx, best2Val], [best3Idx, best3Val]] };
     }
 
     function decodeNumeralFromProbs(ctx, probsList, useClutterGuard) {
@@ -1220,7 +1224,7 @@
 
         var nd = bestCl.length;
         var valid = [];
-        for (var vi = 0; vi < hyps.length && valid.length < 3; vi++) {
+        for (var vi = 0; vi < hyps.length && valid.length < 4; vi++) {
             var val = hyps[vi][0];
             if (val >= 2 && val <= 299) {
                 valid.push([val, Math.pow(hyps[vi][1], 1.0 / nd)]);
@@ -1277,6 +1281,30 @@
         bars.sort(function (a, b) { return Math.abs(a) - Math.abs(b); });
     }
 
+    function collectAltHyps(hyps, primaryCount, probScale, extraAlts) {
+        var byCount = {};
+        if (Array.isArray(hyps)) {
+            for (var i = 0; i < hyps.length; i++) {
+                var c = Math.round(hyps[i][0]);
+                var rawP = hyps[i][1];
+                if (c < 2 || c === primaryCount || rawP < 0.015) continue;
+                var sp = Math.round(probScale * rawP * 10000) / 10000;
+                if (sp > 0 && (!byCount[c] || sp > byCount[c])) byCount[c] = sp;
+            }
+        }
+        if (Array.isArray(extraAlts)) {
+            for (var j = 0; j < extraAlts.length; j++) {
+                var ec = Math.round(extraAlts[j][0]);
+                var ep = extraAlts[j][1];
+                if (ec < 2 || ec === primaryCount || ep < 0.01) continue;
+                if (!byCount[ec] || ep > byCount[ec]) byCount[ec] = ep;
+            }
+        }
+        var list = Object.keys(byCount).map(function (k) { return [Number(k), byCount[k]]; });
+        list.sort(function (a, b) { return b[1] - a[1]; });
+        return list.length ? list.slice(0, 3) : null;
+    }
+
     function fuseTwoZoneDivisiHyps(hypsA, hypsB, pPres) {
         var hasA = hypsA && hypsA.length && hypsA[0][1] >= SUGGEST_PROB;
         var hasB = hypsB && hypsB.length && hypsB[0][1] >= SUGGEST_PROB;
@@ -1286,28 +1314,33 @@
             if (cA === cB) {
                 var boosted = 1.0 - (1.0 - pA) * (1.0 - pB);
                 var altAgree = (hypsA.length > 1 && hypsA[1][1] >= 0.10) ? [Math.round(hypsA[1][0]), Math.round(pPres * hypsA[1][1] * 10000) / 10000] : null;
-                return { count: cA, p: Math.round(pPres * boosted * 10000) / 10000, kind: 'cnn', alt: altAgree };
+                var altsAgree = collectAltHyps(hypsA, cA, pPres, collectAltHyps(hypsB, cA, pPres));
+                return { count: cA, p: Math.round(pPres * boosted * 10000) / 10000, kind: 'cnn', alt: altAgree, alts: altsAgree };
             }
             // Disagreement between above-upper and in-between gap: pick stronger, cap below auto-apply for review
             if (pA >= pB) {
-                return { count: cA, p: Math.round(Math.min(0.80, pPres * pA) * 10000) / 10000, kind: 'cnn', alt: [cB, Math.round(pPres * pB * 10000) / 10000] };
+                var altFromB = [cB, Math.round(pPres * pB * 10000) / 10000];
+                return { count: cA, p: Math.round(Math.min(0.80, pPres * pA) * 10000) / 10000, kind: 'cnn', alt: altFromB, alts: collectAltHyps(hypsA, cA, pPres, [altFromB]) };
             }
-            return { count: cB, p: Math.round(Math.min(0.80, pPres * pB) * 10000) / 10000, kind: 'cnn', alt: [cA, Math.round(pPres * pA * 10000) / 10000] };
+            var altFromA = [cA, Math.round(pPres * pA * 10000) / 10000];
+            return { count: cB, p: Math.round(Math.min(0.80, pPres * pB) * 10000) / 10000, kind: 'cnn', alt: altFromA, alts: collectAltHyps(hypsB, cB, pPres, [altFromA]) };
         }
         var chosen = hasB ? hypsB : (hasA ? hypsA : null);
         if (chosen) {
+            var chosenCount = Math.round(chosen[0][0]);
             var altOne = (chosen.length > 1 && chosen[1][1] >= 0.10)
                 ? [Math.round(chosen[1][0]), Math.round(pPres * chosen[1][1] * 10000) / 10000]
                 : null;
             return {
-                count: Math.round(chosen[0][0]),
+                count: chosenCount,
                 p: Math.round(pPres * chosen[0][1] * 10000) / 10000,
                 kind: 'cnn',
-                alt: altOne
+                alt: altOne,
+                alts: collectAltHyps(chosen, chosenCount, pPres)
             };
         }
         if (pPres >= PRESENCE_TACET_PROB) {
-            return { count: 0, p: Math.round(pPres * 10000) / 10000, kind: 'tacet', alt: null };
+            return { count: 0, p: Math.round(pPres * 10000) / 10000, kind: 'tacet', alt: null, alts: null };
         }
         return null;
     }
@@ -1463,7 +1496,7 @@
                 var bAlt = item.hypsBelow.length > 1 && item.hypsBelow[1][1] >= 0.10
                     ? [Math.round(item.hypsBelow[1][0]), Math.round(item.pPres * item.hypsBelow[1][1] * 10000) / 10000]
                     : null;
-                fused = { count: bCount, p: bProb, kind: 'cnn', alt: bAlt };
+                fused = { count: bCount, p: bProb, kind: 'cnn', alt: bAlt, alts: collectAltHyps(item.hypsBelow, bCount, item.pPres) };
             }
             if (!fused) continue;
             if (!bySystem[item.m.sIdx]) bySystem[item.m.sIdx] = { edges: item.m.edges, dets: [] };
@@ -1474,7 +1507,8 @@
                 count: fused.count,
                 p: fused.p,
                 kind: fused.kind,
-                alt: fused.alt
+                alt: fused.alt,
+                alts: fused.alts
             });
         }
         commitSystemDetections(pageData, cxs, bxs, signals, bySystem, autoApply, false);
@@ -1504,6 +1538,7 @@
                     auto: auto ? 1 : 0
                 };
                 if (dItem.alt) entry.alt = dItem.alt;
+                if (dItem.alts && dItem.alts.length) entry.alts = dItem.alts;
                 mmrEntries.push(entry);
             }
 
@@ -1730,6 +1765,7 @@
                             if (hyps.length > 1 && hyps[1][1] >= 0.10) {
                                 alt = [Math.round(hyps[1][0]), Math.round(fl.pPres * hyps[1][1] * 10000) / 10000];
                             }
+                            var alts = collectAltHyps(hyps, Math.round(candC), fl.pPres);
                             det = {
                                 bar_idx: fl.m.barIdx,
                                 x0: Math.round(fl.m.left * 10) / 10,
@@ -1737,7 +1773,8 @@
                                 count: Math.round(candC),
                                 p: Math.round(combP * 10000) / 10000,
                                 kind: 'cnn',
-                                alt: alt
+                                alt: alt,
+                                alts: alts
                             };
                         } else if (fl.pPres >= PRESENCE_TACET_PROB) {
                             det = {
@@ -1842,6 +1879,7 @@
                 if (decoded.hyps.length > 1 && decoded.hyps[1][1] >= 0.10) {
                     gAlt = [Math.round(decoded.hyps[1][0]), Math.round(decoded.hyps[1][1] * 10000) / 10000];
                 }
+                var gAlts = collectAltHyps(decoded.hyps, Math.round(gCandC), 1.0);
                 gDet = {
                     bar_idx: item.barIdx,
                     x0: Math.round(item.left * 10) / 10,
@@ -1849,7 +1887,8 @@
                     count: Math.round(gCandC),
                     p: Math.round(gCandP * 10000) / 10000,
                     kind: baseKind,
-                    alt: gAlt
+                    alt: gAlt,
+                    alts: gAlts
                 };
             } else if (item.symKind === 'hbar_strong') {
                 gDet = {

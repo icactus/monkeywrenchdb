@@ -756,3 +756,177 @@ test('A below-threshold rest can be reviewed without auto-splitting or reading d
     assert.equal(review.buildExceptionQueue([width, page]).length, 0);
     assert.equal(review.buildExceptionQueue([width, page], {missedOnly:true}).length, 1);
 });
+
+test('Count-constrained DP solver has exact forward/backward parity and jointly surfaces weak missed barline + weak rest', () => {
+    const metrics = [
+        1000,
+        {
+            cxs: [
+                { cs: [60, 70, 80, 90, 100], xs: { x1: 50, x2: 950 } },
+                { cs: [160, 170, 180, 190, 200], xs: { x1: 50, x2: 950 } }
+            ],
+            bxs: [
+                [50, 350, 650, 950],
+                [50, 350, 650, 950]
+            ],
+            reviewSignals: [
+                {
+                    t: 0.50, sp: 10, gap: 0, trim: 0, divisi: 0,
+                    acc: [{ x: 350, s: 0.999 }, { x: 650, s: 0.999 }],
+                    rej: [{ x: 200, s: 0.07 }, { x: 800, s: 0.001 }],
+                    nms: []
+                },
+                {
+                    t: 0.50, sp: 10, gap: 0, trim: 0, divisi: 0,
+                    acc: [{ x: 350, s: 0.999 }, { x: 650, s: 0.999 }],
+                    rej: [],
+                    nms: [],
+                    possibleRests: [{ x0: 350, x1: 650, p: 0.32 }]
+                }
+            ]
+        }
+    ];
+    // Without a reference delta (or when delta === 0), Balanced stays completely clean.
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced' }).length, 0);
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: 0 }).length, 0);
+
+    // 3 measures short (referenceDelta = -3 => targetDelta = +3):
+    // weak rejected barline at x=200 (+1) + weak possibleRest (+2 -> 3-bar rest) jointly explain +3!
+    const sol = review.solveCountConstrainedPosteriors(metrics, -3);
+    assert.ok(sol && sol.feasible, 'solver should find a feasible joint assignment');
+    assert.ok(Math.abs(sol.logZ - sol.backwardLogZ) < 1e-9,
+        `forward/backward logZ mismatch: ${sol.logZ} vs ${sol.backwardLogZ}`);
+
+    const q = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -3 });
+    assert.ok(q.some(it => it.kind === 'borderline_reject' && it.x === 200 && it.countPosterior > 0.12),
+        'expected weak rejected barline at x=200 surfaced by count solver');
+    assert.ok(q.some(it => it.kind === 'mmr_tacet' && it.systemIndex === 1 && it.countPosterior > 0.50),
+        'expected weak possible rest surfaced by count solver');
+    assert.ok(!q.some(it => it.x === 800), 'very low-probability reject should not displace real explanation');
+});
+
+test('Count-constrained DP solver jointly resolves opposite-sign canceling errors (MMR alts + false barline)', () => {
+    const metrics = [
+        1000,
+        {
+            cxs: [
+                { cs: [60, 70, 80, 90, 100], xs: { x1: 50, x2: 950 }, restSplitXs: Array.from({ length: 10 }, (_, i) => 100 + i * 20) }
+            ],
+            bxs: [
+                [50, 350, 500, 650, 950]
+            ],
+            reviewSignals: [
+                {
+                    t: 0.50, sp: 10, gap: 0, trim: 0, divisi: 0,
+                    // Barline at x=500 is weaker (0.72), others near-certain
+                    acc: [{ x: 350, s: 0.999 }, { x: 500, s: 0.72 }, { x: 650, s: 0.999 }],
+                    rej: [],
+                    nms: [],
+                    // Auto-filled 11-bar rest whose 2nd digit hypothesis is 14 (prob 0.04, below old 0.10 alt cutoff!)
+                    mmr: [{ x0: 50, x1: 350, c: 11, p: 0.93, auto: 1, alts: [[14, 0.04], [12, 0.002]] }]
+                }
+            ]
+        }
+    ];
+    // Net count is 2 short (referenceDelta = -2 => targetDelta = +2):
+    // MMR 11 -> 14 (+3) plus deleting false barline at x=500 (-1) = +2!
+    const sol = review.solveCountConstrainedPosteriors(metrics, -2);
+    assert.ok(sol && sol.feasible);
+    assert.ok(Math.abs(sol.logZ - sol.backwardLogZ) < 1e-9);
+
+    const q = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -2 });
+    const mmrItem = q.find(it => it.kind === 'mmr_verify');
+    const barItem = q.find(it => it.kind === 'low_accept' && it.x === 500);
+    assert.ok(mmrItem, 'expected auto-filled MMR card surfaced via alts');
+    assert.equal(mmrItem.countSuggestedCount, 14);
+    assert.equal(mmrItem.mmrAltCount, 14);
+    assert.equal(mmrItem.mmrAltMatchesRef, true);
+    assert.ok(barItem && barItem.countPosterior > 0.3, 'expected canceling false barline at x=500 surfaced');
+});
+
+test('Count-constrained DP solver surfaces weakest high-confidence barline when extra (+1) and respects dismissal', () => {
+    const metrics = [
+        1000,
+        {
+            cxs: [{ cs: [60, 70, 80, 90, 100], xs: { x1: 50, x2: 950 } }],
+            bxs: [[50, 300, 600, 950]],
+            reviewSignals: [{
+                t: 0.50, sp: 10, gap: 0, trim: 0, divisi: 0,
+                acc: [{ x: 300, s: 0.988 }, { x: 600, s: 0.999 }],
+                rej: [], nms: []
+            }]
+        }
+    ];
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced' }).length, 0);
+
+    const q1 = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: +1 });
+    assert.equal(q1.length, 1);
+    assert.equal(q1[0].kind, 'low_accept');
+    assert.equal(q1[0].x, 300);
+    assert.ok(q1[0].countPosterior > 0.85);
+
+    // Dismissing x=300 shifts the solver posterior onto x=600
+    const q2 = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: +1, dismissed: new Set([q1[0].id]) });
+    assert.equal(q2.length, 1);
+    assert.equal(q2[0].kind, 'low_accept');
+    assert.equal(q2[0].x, 600);
+});
+
+test('Count-constrained DP solver surfaces wide unsplit measure when 1 short and no barline candidate exists', () => {
+    const metrics = [
+        1200,
+        {
+            cxs: [{ cs: [60, 70, 80, 90, 100], xs: { x1: 50, x2: 1150 } }],
+            // Measures: 180, 180, 380 (~2.1x median), 180, 180
+            bxs: [[50, 230, 410, 790, 970, 1150]],
+            reviewSignals: [{
+                t: 0.50, sp: 10, gap: 0, trim: 0, divisi: 0,
+                acc: [230, 410, 790, 970].map(x => ({ x, s: 0.999 })),
+                rej: [], nms: []
+            }]
+        }
+    ];
+    // Below the 2.4x missedFallback threshold, so Balanced without delta is empty
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced' }).length, 0);
+    const q = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -1 });
+    const wide = q.find(it => it.kind === 'wide_measure');
+    assert.ok(wide, 'expected wide 2.1x measure surfaced when 1 measure short');
+    assert.equal(wide.x, 600);
+    assert.ok(wide.countPosterior > 0.5);
+});
+
+test('Multimeasure rest detector preserves sub-0.10 secondary digit hypotheses in sig.mmr[].alts', async () => {
+    const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
+    const width = 600, height = 240;
+    const gray = new Uint8Array(width * height).fill(255);
+    for (let k = 0; k < 5; k++) {
+        const y = 100 + k * 12;
+        for (let x = 50; x < 550; x++) gray[y * width + x] = 20;
+    }
+    // Single numeral blob above the staff
+    for (let y = 72; y < 90; y++) {
+        for (let x = 294; x < 306; x++) gray[y * width + x] = 0;
+    }
+    const page = {
+        cxs: [{ cs: [100, 112, 124, 136, 148], xs: { x1: 50, x2: 550 } }],
+        bxs: [[50, 550]],
+        reviewSignals: [{}]
+    };
+    await detector.detectPage({ gray, width, height }, page, width, {
+        autoApply: true,
+        presencePredictFn: async () => [0.99],
+        predictFn: async (blobs) => blobs.map(() => {
+            const p = new Float32Array(11);
+            p[8] = 0.91;
+            p[6] = 0.05;
+            p[3] = 0.025;
+            return p;
+        })
+    });
+    const entry = page.reviewSignals[0].mmr[0];
+    assert.equal(entry.c, 8);
+    assert.equal(entry.alt, undefined, 'alt remains unset below 0.10 for backwards compatibility');
+    assert.ok(Array.isArray(entry.alts) && entry.alts.length === 2, 'alts preserves 2nd and 3rd hypotheses >= 0.015');
+    assert.equal(entry.alts[0][0], 6);
+    assert.equal(entry.alts[1][0], 3);
+});

@@ -350,3 +350,26 @@ test('no-bracket divisi rescue requires solid continuous gap barlines and reject
     assert.equal(truePairs.length, 1, 'Genuine continuous-barline no-bracket divisi should still be rescued');
     assert.ok(truePairs[0].effP < 0.85, 'Rescued no-bracket pair should have effP < 0.85 so Exception Review verifies it');
 });
+
+test('proposeDivisiBarlineCandidates scales mergeDist from staff geometry when .spatium is absent (high-res)', () => {
+    const sp = 28; // High-res ~4000px scan scale => mergeDist = round(28 * 0.15) = 4
+    const img = makeWhiteImage(1200, 620);
+    const upperSys = makeStaffObj(80, 1120, 80, 80, sp);
+    const lowerSys = makeStaffObj(80, 1120, 320, 320, sp);
+    draw5Lines(img, 80, 1120, 80, 80, sp);
+    draw5Lines(img, 80, 1120, 320, 320, sp);
+
+    const upper = divisiCnn.staffGeomFromSystem(upperSys);
+    const lower = divisiCnn.staffGeomFromSystem(lowerSys);
+    // staffGeomFromSystem does not attach .spatium; mergeDist must still derive sp = 28 from ltop/lbot/rtop/rbot
+    assert.equal(upper.spatium, undefined);
+    assert.equal(lower.spatium, undefined);
+
+    // Draw two close split-barline peaks 4px apart (x=500 and x=504) representing a thick/double stroke at high DPI
+    drawRect(img, 500, 80, 500, 432, 10);
+    drawRect(img, 504, 80, 504, 432, 10);
+
+    const cands = divisiCnn.proposeDivisiBarlineCandidates(img.gray, img.width, img.height, upper, lower);
+    const near500 = cands.filter(x => Math.abs(x - 502) <= 10);
+    assert.equal(near500.length, 1, `Expected 4px-apart peaks to merge at sp=28 (mergeDist=4), got ${JSON.stringify(near500)}`);
+});

@@ -487,7 +487,9 @@
         items.sort(function (a, b) { return a.x - b.x; });
         var xLo = Math.round(Math.max(upper.x1, lower.x1)) + 2;
         var xHi = Math.round(Math.min(upper.x2, lower.x2)) - 2;
-        var sp = 0.5 * (upper.spatium + lower.spatium);
+        var spU = Number.isFinite(upper.spatium) ? upper.spatium : 0.5 * ((upper.lbot - upper.ltop) + (upper.rbot - upper.rtop)) / 4.0;
+        var spL = Number.isFinite(lower.spatium) ? lower.spatium : 0.5 * ((lower.lbot - lower.ltop) + (lower.rbot - lower.rtop)) / 4.0;
+        var sp = 0.5 * (spU + spL);
         var mergeDist = sp > 16 ? Math.max(2, Math.round(sp * 0.15)) : 2;
         var merged = [];
         for (var m = 0; m < items.length; m++) {

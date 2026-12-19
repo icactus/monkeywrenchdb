@@ -1881,6 +1881,7 @@ var BarlineDetectV2 = (function () {
             }
         }
         var witThreshold = 3 * maxWit * zwgrens;
+        var maxVertGap = Math.max(1, Math.floor(0.16 * spatium));
 
         for (var dataCol = 0; dataCol < numCols; dataCol++) {
             var localTop2 = colTops[dataCol];
@@ -1966,6 +1967,10 @@ var BarlineDetectV2 = (function () {
 
             var consecutiveDark = 0;
             var maxConsecutive = 0;
+            var bridgedDark = 0;
+            var maxBridged = 0;
+            var totalDarkRows = 0;
+            var whiteGap = 0;
             var geom = getStaffGeometry(scanCol);
             var localTop = geom.top;
             var localBot = geom.bot;
@@ -1986,10 +1991,20 @@ var BarlineDetectV2 = (function () {
                         }
                     }
                     if (isDark) {
+                        totalDarkRows++;
                         consecutiveDark++;
                         if (consecutiveDark > maxConsecutive) maxConsecutive = consecutiveDark;
+                        bridgedDark += 1 + (bridgedDark > 0 ? whiteGap : 0);
+                        whiteGap = 0;
+                        if (bridgedDark > maxBridged) maxBridged = bridgedDark;
                     } else {
                         consecutiveDark = 0;
+                        if (bridgedDark > 0 && whiteGap < maxVertGap) {
+                            whiteGap++;
+                        } else {
+                            bridgedDark = 0;
+                            whiteGap = 0;
+                        }
                     }
                 }
             } else {
@@ -2010,16 +2025,31 @@ var BarlineDetectV2 = (function () {
                     }
 
                     if (isDark) {
+                        totalDarkRows++;
                         consecutiveDark++;
                         if (consecutiveDark > maxConsecutive) maxConsecutive = consecutiveDark;
+                        bridgedDark += 1 + (bridgedDark > 0 ? whiteGap : 0);
+                        whiteGap = 0;
+                        if (bridgedDark > maxBridged) maxBridged = bridgedDark;
                     } else {
                         consecutiveDark = 0;
+                        if (bridgedDark > 0 && whiteGap < maxVertGap) {
+                            whiteGap++;
+                        } else {
+                            bridgedDark = 0;
+                            whiteGap = 0;
+                        }
                     }
                 }
             }
 
             var effectiveConnectMin = geom.usedTraceFallback ? Math.max(0.62, connectMin - 0.08) : connectMin;
-            if (localHeight > 0 && (maxConsecutive / localHeight) < effectiveConnectMin) {
+            // Allow bridging tiny 1-3px scan dropouts ONLY when the stroke is overwhelmingly dark (>=85% of staff height)
+            // so genuine broken-ink barlines reach the CNN without letting scattered ink or intentionally broken review strokes bypass reviewOnly.
+            var passesConnect = localHeight <= 0 ||
+                (maxConsecutive / localHeight) >= effectiveConnectMin ||
+                ((maxBridged / localHeight) >= effectiveConnectMin && (totalDarkRows / localHeight) >= 0.85);
+            if (!passesConnect) {
                 if (!canReview || maxConsecutive / localHeight < 0.35) continue;
                 reviewOnly = true;
             }
