@@ -1007,3 +1007,41 @@ test('Possible barline rescue candidates between 0.534 and 0.75 surface in Thoro
     assert.deepEqual(tho.map(i => i.x).sort((a, b) => a - b), [320, 640]);
     assert.deepEqual(mis.map(i => i.x).sort((a, b) => a - b), [320, 640]);
 });
+
+test('Courtesy signature trimmed_end review supports removing end barline and restoring staff edge safely', () => {
+    const system = { cs: [100, 110, 120, 130, 140], xs: { x1: 50, x2: 950 } };
+    const metrics = [1000, {
+        cxs: [system],
+        bxs: [[50, 350, 650, 922, 950]],
+        reviewSignals: [{
+            t: 0.45, sp: 10, gap: 0, trim: 0, divisi: 0,
+            acc: [], rej: [], nms: []
+        }]
+    }];
+    const bal = review.buildExceptionQueue(metrics, { preset: 'balanced' });
+    assert.equal(bal.length, 1);
+    assert.equal(bal[0].kind, 'trimmed_end');
+    assert.equal(bal[0].x, 950);
+
+    // Removing the trailing courtesy-sig barline drops 950, keeps xs.x2=950, and clears the card
+    const removed = review.removeEndBarlineFromMetrics(metrics, 1, 0);
+    assert.ok(removed);
+    assert.equal(removed.removedX, 950);
+    assert.equal(removed.newRightX, 922);
+    assert.deepEqual(metrics[1].bxs[0], [50, 350, 650, 922]);
+    assert.equal(metrics[1].cxs[0].xs.x2, 950);
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced' }).length, 0);
+
+    // Restoring the staff edge brings 950 back if an auto-trim cut off a real final measure
+    const restored = review.restoreEndBarlineInMetrics(metrics, 1, 0);
+    assert.ok(restored);
+    assert.equal(restored.addedX, 950);
+    assert.deepEqual(metrics[1].bxs[0], [50, 350, 650, 922, 950]);
+    assert.equal(review.restoreEndBarlineInMetrics(metrics, 1, 0), null, 'cannot restore past xs.x2');
+
+    // Guardrails: never remove from a single-measure system or a negative continuation endpoint
+    const oneBar = [1000, { cxs: [{ cs: [100, 140], xs: { x1: 50, x2: 950 } }], bxs: [[50, 950]] }];
+    assert.equal(review.removeEndBarlineFromMetrics(oneBar, 1, 0), null);
+    const contEnd = [1000, { cxs: [{ cs: [100, 140], xs: { x1: 50, x2: 950 } }], bxs: [[50, 500, -950]] }];
+    assert.equal(review.removeEndBarlineFromMetrics(contEnd, 1, 0), null);
+});

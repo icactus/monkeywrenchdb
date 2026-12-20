@@ -98,6 +98,35 @@ test('a distant last detection or an early staff scan does not remove the final 
     }
 });
 
+test('a courtesy key signature with no time signature still trims the open end to the printed close', () => {
+    const detector = require('../synpdf_182/editmode/barline-detect-v2.js');
+    const width = 640, height = 185;
+    const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
+    const cs = [70, 80, 90, 100, 110];
+    const ink = (x, y) => pixelData.set([0, 0, 0, 255], (y * width + x) * 4);
+    const xs = { x1: 40, x2: 580 };
+    for (const y of cs) for (let x = xs.x1; x <= xs.x2; x++) ink(x, y);
+    for (const x of [510, 514]) for (let y = cs[0]; y <= cs.at(-1); y++) ink(x, y);
+    // Courtesy key signature: thick accidentals spanning several columns, ending short of x2
+    for (let x = 530; x <= 568; x++) for (let y = 66; y <= 114; y += 1) if ((x % 6) < 4 && ((y - 66) % 16) < 12) ink(x, y);
+    const system = { xs, cs };
+    const bars = [40, 300, 514, 580];
+    const res = detector.findOpenStaffEndBoundary(system, bars, pixelData, width * 4, width);
+    assert.ok(res !== null && Math.abs(res - 514) <= 4, `expected trim to the printed close near 514, got ${res}`);
+
+    // A real closing barline at x2 must never be treated as open
+    for (let y = cs[0]; y <= cs.at(-1); y++) ink(580, y);
+    assert.equal(detector.findOpenStaffEndBoundary(system, bars, pixelData, width * 4, width), null);
+});
+
+test('a verified printed right bar and its open staff edge yield separate training labels', () => {
+    const detector = require('../synpdf_182/editmode/barline-detect-v2.js');
+    const { system, image } = staffWithCourtesyTimeSignature();
+    const examples = detector.rightEndpointTrainingCandidates(system, 550, image.pixelData, image.stride, image.width);
+    assert.deepEqual(examples.map(row => [row.crop.xCol, row.trainingLabel]), [[550, 1], [580, 0]]);
+    assert.deepEqual(detector.rightEndpointTrainingCandidates(system, 580, image.pixelData, image.stride, image.width), []);
+});
+
 test('fresh CNN preparation retains the measured staff edge when the legacy barline scan stops early', () => {
     const c = harness(), system = {cs: [844,860,877,893,910], xs: {x1: 93,x2: 1907}};
     c.opt$$module$synpdf = {onestf: 0,seln: 0};

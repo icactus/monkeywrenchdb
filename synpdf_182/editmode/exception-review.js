@@ -205,7 +205,7 @@
             !dismissed.has(prefix + 'trimmed_end')) {
             return { page, systemIndex, spatium, id, kind: 'trimmed_end', x: x1, x0, x1,
                 risk: 0.5, label: 'Short line ending',
-                detail: 'Check whether the last narrow span is a measure or a courtesy signature. Use Open on page to adjust the line ending.' };
+                detail: 'Check whether the last narrow span is a measure or a courtesy signature. Press A to keep it, or X to remove the end barline.' };
         }
         return null;
     }
@@ -1217,7 +1217,7 @@
                                 spatium,
                                 risk: 0.30,
                                 label: 'Shortened staff ending',
-                                detail: 'Right staff boundary was trimmed before a courtesy key/time signature or open end. Confirm final barline.'
+                                detail: 'Right staff boundary was trimmed before a courtesy key/time signature or open end. Press A to keep, X to remove the end barline, or R to restore the staff edge.'
                             });
                         }
                     } else if (presetName !== 'tight') {
@@ -1324,6 +1324,37 @@
             staff.restSplitXs = beforeRestSplits.filter(rx => Math.abs(rx - removedX) > 0.5);
         }
         return { pageNumber, systemIndex, before, beforeRestSplits, removedX, wasRestSplit };
+    }
+
+    function removeEndBarlineFromMetrics(metrics, pageNumber, systemIndex) {
+        const bars = metrics?.[pageNumber]?.bxs?.[systemIndex];
+        const staff = metrics?.[pageNumber]?.cxs?.[systemIndex];
+        if (!Array.isArray(bars) || bars.length <= 2) return null;
+        if (!(bars[bars.length - 1] > 0)) return null;
+        const before = bars.slice();
+        const beforeRestSplits = Array.isArray(staff?.restSplitXs) ? staff.restSplitXs.slice() : null;
+        const removedX = Math.abs(bars.pop());
+        const newRightX = Math.abs(bars[bars.length - 1]);
+        if (beforeRestSplits) {
+            const nextSplits = beforeRestSplits.filter(rx => Math.abs(rx) < newRightX - 0.5);
+            if (nextSplits.length > 0) staff.restSplitXs = nextSplits;
+            else delete staff.restSplitXs;
+        }
+        return { pageNumber, systemIndex, before, beforeRestSplits, removedX, newRightX };
+    }
+
+    function restoreEndBarlineInMetrics(metrics, pageNumber, systemIndex) {
+        const bars = metrics?.[pageNumber]?.bxs?.[systemIndex];
+        const staff = metrics?.[pageNumber]?.cxs?.[systemIndex];
+        const edgeX = Number(staff?.xs?.x2);
+        if (!Array.isArray(bars) || bars.length < 2 || !Number.isFinite(edgeX)) return null;
+        const currentRight = Math.abs(bars[bars.length - 1]);
+        if (!(edgeX > currentRight + 2)) return null;
+        const before = bars.slice();
+        const beforeRestSplits = Array.isArray(staff?.restSplitXs) ? staff.restSplitXs.slice() : null;
+        const addedX = Math.round(edgeX * 10) / 10;
+        bars.push(addedX);
+        return { pageNumber, systemIndex, before, beforeRestSplits, addedX };
     }
 
     function swapBarlineInMetrics(metrics, pageNumber, systemIndex, oldX, newX, tolerance) {
@@ -1671,6 +1702,8 @@
             buildExceptionQueue,
             addBarlineToMetrics,
             removeBarlineFromMetrics,
+            removeEndBarlineFromMetrics,
+            restoreEndBarlineInMetrics,
             swapBarlineInMetrics,
             setRestSplitCountInMetrics,
             systemCenterAtX,
@@ -2483,6 +2516,83 @@
         updateTriggerButton();
     }
 
+    function actRemoveEndBarline() {
+        const item = getActiveItem();
+        if (!item || item.kind !== 'trimmed_end') return;
+        clearTransientModes();
+        const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
+        const res = removeEndBarlineFromMetrics(metrics, item.page, item.systemIndex);
+        if (!res) {
+            state.pinnedItem = null;
+            actOpenOnPage();
+            return;
+        }
+        if (!preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        state.pinnedItem = null;
+        const beforeDismissed = Array.from(state.dismissed);
+        state.dismissed.add(item.id);
+        state.dismissed.add(`p${item.page}:s${item.systemIndex}:trimmed_end`);
+        state.stats.removed++;
+        recordUndo({
+            type: 'edit',
+            id: item.id,
+            stat: 'removed',
+            beforeDismissed,
+            ...res,
+            hasHardCase: false
+        });
+        const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+        persistMetricsAfterEdit(item.page, {
+            pageNumber: item.page,
+            systemIndex: item.systemIndex,
+            action: 'delete',
+            reason: 'end_of_line_no_barline',
+            xJson: res.removedX,
+            yJson: Math.round((bounds.top + bounds.bottom) / 2)
+        });
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
+    function actRestoreEndBarline() {
+        const item = getActiveItem();
+        if (!item || item.kind !== 'trimmed_end') return;
+        clearTransientModes();
+        const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
+        const res = restoreEndBarlineInMetrics(metrics, item.page, item.systemIndex);
+        if (!res) return;
+        if (!preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        state.pinnedItem = null;
+        const beforeDismissed = Array.from(state.dismissed);
+        state.dismissed.add(item.id);
+        state.dismissed.add(`p${item.page}:s${item.systemIndex}:trimmed_end`);
+        state.dismissed.add(`p${item.page}:s${item.systemIndex}:short_end:${Math.round(res.addedX)}`);
+        state.stats.added++;
+        recordUndo({
+            type: 'edit',
+            id: item.id,
+            stat: 'added',
+            beforeDismissed,
+            ...res,
+            hasHardCase: false
+        });
+        const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+        persistMetricsAfterEdit(item.page, {
+            pageNumber: item.page,
+            systemIndex: item.systemIndex,
+            action: 'add',
+            reason: 'restore_staff_edge',
+            xJson: res.addedX,
+            yJson: Math.round((bounds.top + bounds.bottom) / 2)
+        });
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
     function actSetRestCount(newCount) {
         const item = getActiveItem();
         if (!item || !MMR_KINDS.has(item.kind)) return;
@@ -3075,6 +3185,34 @@
 
         const isCloseness = CLOSENESS_KINDS.has(item.kind);
         const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
+        const activeBars = metrics?.[item.page]?.bxs?.[item.systemIndex];
+        const clickedEndBar = item.kind === 'trimmed_end' && Array.isArray(activeBars) && activeBars.length > 2 &&
+            activeBars[activeBars.length - 1] > 0 && Math.abs(metricX - Math.abs(activeBars[activeBars.length - 1])) <= tol;
+        if (clickedEndBar) {
+            const trimmed = removeEndBarlineFromMetrics(metrics, item.page, item.systemIndex);
+            if (!trimmed || !preserveReviewJumps(beforeMetrics, metrics, trimmed)) return;
+            state.stats.removed++;
+            recordUndo({
+                type: 'edit',
+                id: null,
+                stat: 'removed',
+                ...trimmed,
+                hasHardCase: false
+            });
+            const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+            persistMetricsAfterEdit(item.page, {
+                pageNumber: item.page,
+                systemIndex: item.systemIndex,
+                action: 'delete',
+                reason: 'end_of_line_no_barline',
+                xJson: trimmed.removedX,
+                yJson: Math.round((bounds.top + bounds.bottom) / 2)
+            });
+            state.pinnedItem = item;
+            updateTriggerButton();
+            renderDialog();
+            return;
+        }
         const removed = removeBarlineFromMetrics(metrics, item.page, item.systemIndex, metricX, tol);
         if (removed) {
             if (!preserveReviewJumps(beforeMetrics, metrics, removed)) return;
@@ -3245,6 +3383,22 @@
                 leftGroup.append(form);
                 if (item.kind === 'mmr_tacet' && !state.missedOnly) {
                     setTimeout(() => { numInput.focus(); numInput.select(); }, 30);
+                }
+            } else if (item.kind === 'trimmed_end') {
+                const activeMetrics = getMetrics();
+                const activeSys = activeMetrics?.[item.page]?.cxs?.[item.systemIndex];
+                const activeBars = activeMetrics?.[item.page]?.bxs?.[item.systemIndex];
+                const canRemoveEnd = Array.isArray(activeBars) && activeBars.length > 2 && activeBars[activeBars.length - 1] > 0;
+                const canRestoreEdge = Number.isFinite(activeSys?.xs?.x2) && Array.isArray(activeBars) && activeBars.length >= 2 &&
+                    (activeSys.xs.x2 - Math.abs(activeBars[activeBars.length - 1])) > 2;
+                leftGroup.append(
+                    makeBtn('Looks good', 'A', 'er-btn-primary', actConfirm),
+                    makeBtn('Remove end barline', 'X', 'er-btn-danger', actRemoveEndBarline, !canRemoveEnd)
+                );
+                if (canRestoreEdge) {
+                    leftGroup.append(
+                        makeBtn('Restore staff edge', 'R', 'er-btn-secondary', actRestoreEndBarline)
+                    );
                 }
             } else {
                 leftGroup.append(
@@ -3494,9 +3648,11 @@
             ? 'Closeness check (not logged as a CNN hard case).'
             : (MMR_KINDS.has(item.kind)
                 ? 'Dashed teal = virtual rest splits. Type a number or use A/X to adjust.'
-                : (item.kind === 'low_accept' || item.kind === 'borderline_reject'
-                    ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
-                    : 'Click directly on the staff strip to toggle a barline at any position.'));
+                : (item.kind === 'trimmed_end'
+                    ? 'Press X (or click the amber end barline) to remove it and log as no end-of-line barline.'
+                    : (item.kind === 'low_accept' || item.kind === 'borderline_reject'
+                        ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
+                        : 'Click directly on the staff strip to toggle a barline at any position.')));
         const isTallScoreCard = isFullScoreCnnSystem(metrics?.[item.page]?.cxs?.[item.systemIndex], metrics?.[item.page]?.reviewSignals?.[item.systemIndex]);
         const scrollNote = isTallScoreCard ? 'Scroll preview (wheel or ↑/↓) to inspect all staves · ' : '';
         canvasHint.innerHTML = `<span>${scrollNote}${hcNote}</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>`;
@@ -3758,8 +3914,13 @@
             else if (item.kind === 'gap_staff') actDeleteFalseSystem();
             else if (item.kind === 'borderline_reject' || item.kind === 'mmr_suggest' || item.kind === 'mmr_tacet') actConfirm();
             else if (item.kind === 'mmr_verify') actSetRestCount(1);
+            else if (item.kind === 'trimmed_end') actRemoveEndBarline();
             else if (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'narrow_measure') actRemoveBarline();
             else actConfirm();
+        } else if (lower === 'r' && item.kind === 'trimmed_end') {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            actRestoreEndBarline();
         } else if (lower === 'u') {
             const activeMetrics = getMetrics();
             const activeSys = activeMetrics?.[item.page]?.cxs?.[item.systemIndex];

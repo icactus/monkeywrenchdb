@@ -1093,8 +1093,8 @@ var SynpdfCorrectionTools = (function () {
             detectorMode: excludedSystem ? 'legacy_divisi' :
                 (baseline && baseline.detectorMode ? baseline.detectorMode : null),
             generatedBy: eventData.generatedBy || null,
-            reason: '',
-            note: ''
+            reason: typeof eventData.reason === 'string' ? eventData.reason : '',
+            note: typeof eventData.note === 'string' ? eventData.note : ''
         });
 
         correctionLog[correctionLog.length - 1].cnnTarget = getCnnTrainingTarget(correctionLog[correctionLog.length - 1]);

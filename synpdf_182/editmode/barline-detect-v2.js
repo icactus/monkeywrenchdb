@@ -1596,6 +1596,19 @@ var BarlineDetectV2 = (function () {
             outside <= 0.4 * spacing && joined <= 0.45 * spacing && right - last <= 2 * spacing;
     }
 
+    // A printed closing barline sits on the staff edge. A courtesy key/time
+    // signature is a cluster of tall strokes ending a few pixels short of x2.
+    function hasClosingRightBarline(ink, right) {
+        if (ink.strokeAt(right, 0.75) === null) return false;
+        const spacing = ink.spatium;
+        const tightLeft = Math.max(1, Math.round(0.20 * spacing));
+        const rightRad = Math.max(1, Math.round(0.45 * spacing));
+        for (let col = right - tightLeft; col <= right + rightRad; col++) {
+            if (ink.strokeCoverage(col) >= 0.875) return true;
+        }
+        return false;
+    }
+
     function findOpenStaffEndBoundary(system, barlines, pixelData, stride, imageWidth) {
         if (system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === 2) {
             const right = Math.round(system.xs.x2);
@@ -1610,7 +1623,7 @@ var BarlineDetectV2 = (function () {
                 delete copy.autoDivisi;
                 delete copy.trainingDivisi;
                 const inkM = staffEndInk(copy, pixelData, stride, imageWidth);
-                if (!inkM || inkM.strokeAt(right, 0.75) !== null) return null;
+                if (!inkM || hasClosingRightBarline(inkM, right)) return null;
                 memberInks.push(inkM);
                 memberResults.push(findOpenStaffEndBoundary(copy, barlines, pixelData, stride, imageWidth));
             }
@@ -1626,7 +1639,7 @@ var BarlineDetectV2 = (function () {
         }
         const right = Math.round(system.xs.x2);
         const ink = staffEndInk(system, pixelData, stride, imageWidth);
-        if (!ink || ink.strokeAt(right, 0.75) !== null) return null;
+        if (!ink || hasClosingRightBarline(ink, right)) return null;
         const last = barlines.reduce((best, x) => x < right && x > best ? x : best, system.xs.x1);
         const spacing = ink.spatium;
         const gap = right - last;
@@ -1635,7 +1648,9 @@ var BarlineDetectV2 = (function () {
 
         // Limit the search to a short tail. A missed barline or a truncated
         // staff scan could otherwise drop a complete measure.
-        if (ink.hasStaffLinesAt(right - 0.35 * spacing) && !ink.hasStaffLinesAt(right + 0.6 * spacing)) {
+        const staffEndsNearRight = (ink.hasStaffLinesAt(right - 0.35 * spacing) ||
+            ink.hasStaffLinesAt(right - 0.75 * spacing)) && !ink.hasStaffLinesAt(right + 0.6 * spacing);
+        if (staffEndsNearRight) {
             const printed = barlines.reduce((best, x) => {
                 const remaining = right - x;
                 return x > best && remaining >= 0.75 * spacing && remaining <= 8 * spacing &&
@@ -1644,11 +1659,13 @@ var BarlineDetectV2 = (function () {
             if (printed > system.xs.x1) return printed;
         }
 
-        // An open right edge can suppress nearby proposals. Only recover a
-        // fresh boundary here when two distinct printed strokes and a time signature support it.
+        // An open right edge can suppress nearby proposals. Recover a printed
+        // double barline before a courtesy time OR key signature when the staff
+        // ends openly at x2 (or with a courtesy time signature).
+        const maxTailSp = staffEndsNearRight ? 11 : 6;
         const strokes = [];
-        const start = Math.ceil(Math.max(system.xs.x1, last - 0.75 * ink.spatium, right - 6 * ink.spatium));
-        const end = Math.floor(right - 1.4 * ink.spatium);
+        const start = Math.ceil(Math.max(system.xs.x1, right - maxTailSp * spacing));
+        const end = Math.floor(right - 1.4 * spacing);
         for (let x = start; x <= end; x++) {
             if (ink.strokeCoverage(x) < 0.875) continue;
             const previous = strokes.at(-1);
@@ -1658,8 +1675,9 @@ var BarlineDetectV2 = (function () {
         for (let i = strokes.length - 1; i > 0; i--) {
             const [x1, x2] = strokes[i];
             const [prior, priorEnd] = strokes[i - 1];
-            if (x1 - priorEnd > 0.7 * ink.spatium || !hasCourtesyTimeSignature(ink, (x1 + x2) / 2, right)) continue;
-            return last >= prior - 0.3 * ink.spatium && last <= x2 + 0.3 * ink.spatium
+            if (x1 - priorEnd > 0.7 * spacing) continue;
+            if (!staffEndsNearRight && !hasCourtesyTimeSignature(ink, (x1 + x2) / 2, right)) continue;
+            return last >= prior - 0.3 * spacing && last <= x2 + 0.3 * spacing
                 ? last : Math.round((prior + priorEnd) / 2);
         }
         return null;
