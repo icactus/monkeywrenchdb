@@ -1293,6 +1293,99 @@
 
     const CLOSENESS_KINDS = new Set(['nms_conflict', 'narrow_measure']);
     const MMR_KINDS = new Set(['mmr_verify', 'mmr_suggest', 'mmr_tacet']);
+    const REST_MARK_KINDS = new Set(['borderline_reject', 'low_accept', 'nms_conflict', 'narrow_measure', 'trimmed_end']);
+    const DISMISSED_STORAGE_PREFIX = 'mw_er_dismissed_v1:';
+    const MAX_PERSISTED_DISMISSED = 5000;
+
+    function findMeasureSpanAtX(system, bars, targetX) {
+        if (!system || !Array.isArray(bars) || bars.length < 2 || !Number.isFinite(targetX)) return null;
+        const restSplits = Array.isArray(system.restSplitXs)
+            ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10)
+            : [];
+        const restSplitSet = new Set(restSplits);
+        const printed = [];
+        for (let i = 0; i < bars.length; i++) {
+            const absX = Math.abs(bars[i]);
+            if (!Number.isFinite(absX)) continue;
+            if (i === 0 || i === bars.length - 1 || !restSplitSet.has(Math.round(absX * 10) / 10)) {
+                printed.push(absX);
+            }
+        }
+        printed.sort((a, b) => a - b);
+        if (printed.length < 2) return null;
+
+        const makeSpan = (x0, x1) => {
+            if (!(x1 > x0 + 1)) return null;
+            const splitsInside = restSplits.filter(rx => rx > x0 + 1 && rx < x1 - 1).length;
+            return { x0, x1, currentCount: splitsInside + 1 };
+        };
+
+        // 1. Inside an interior printed span
+        for (let i = 1; i < printed.length; i++) {
+            if (targetX > printed[i - 1] + 1 && targetX < printed[i] - 1) {
+                return makeSpan(printed[i - 1], printed[i]);
+            }
+        }
+        // 2. Near a printed barline boundary -> prefer span immediately to its left
+        let bestIdx = 0;
+        let bestDist = Infinity;
+        for (let i = 0; i < printed.length; i++) {
+            const d = Math.abs(targetX - printed[i]);
+            if (d < bestDist) {
+                bestDist = d;
+                bestIdx = i;
+            }
+        }
+        if (bestIdx > 0) return makeSpan(printed[bestIdx - 1], printed[bestIdx]);
+        return makeSpan(printed[0], printed[1]);
+    }
+
+    function loadDismissedIds(docKey, storage) {
+        const result = new Set();
+        if (!docKey || docKey === ':0') return result;
+        const store = storage !== undefined ? storage : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+        if (!store || typeof store.getItem !== 'function') return result;
+        try {
+            const raw = store.getItem(DISMISSED_STORAGE_PREFIX + docKey);
+            if (!raw) return result;
+            const parsed = JSON.parse(raw);
+            if (Array.isArray(parsed)) {
+                for (let i = 0; i < parsed.length && result.size < MAX_PERSISTED_DISMISSED; i++) {
+                    if (typeof parsed[i] === 'string' && parsed[i]) result.add(parsed[i]);
+                }
+            }
+        } catch (_err) { /* ignore unavailable/corrupt sessionStorage */ }
+        return result;
+    }
+
+    function saveDismissedIds(docKey, dismissedSet, storage) {
+        if (!docKey || docKey === ':0') return false;
+        const store = storage !== undefined ? storage : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+        if (!store || typeof store.setItem !== 'function') return false;
+        try {
+            const list = dismissedSet ? Array.from(dismissedSet).slice(-MAX_PERSISTED_DISMISSED) : [];
+            if (list.length === 0 && typeof store.removeItem === 'function') {
+                store.removeItem(DISMISSED_STORAGE_PREFIX + docKey);
+            } else {
+                store.setItem(DISMISSED_STORAGE_PREFIX + docKey, JSON.stringify(list));
+            }
+            return true;
+        } catch (_err) {
+            return false;
+        }
+    }
+
+    function clearDismissedIds(docKey, storage) {
+        if (!docKey || docKey === ':0') return false;
+        const store = storage !== undefined ? storage : (typeof sessionStorage !== 'undefined' ? sessionStorage : null);
+        if (!store || typeof store.removeItem !== 'function') return false;
+        try {
+            store.removeItem(DISMISSED_STORAGE_PREFIX + docKey);
+            return true;
+        } catch (_err) {
+            return false;
+        }
+    }
 
     function setRestSplitCountInMetrics(metrics, pageNumber, systemIndex, x0, x1, newCount) {
         const page = metrics?.[pageNumber];
@@ -1694,6 +1787,10 @@
             restoreEndBarlineInMetrics,
             swapBarlineInMetrics,
             setRestSplitCountInMetrics,
+            findMeasureSpanAtX,
+            loadDismissedIds,
+            saveDismissedIds,
+            clearDismissedIds,
             systemCenterAtX,
             recordHardCaseInMetrics,
             restoreHardCasesInMetrics,
@@ -1730,6 +1827,8 @@
         lastCropInfo: null,
         fullScoreSplitMode: false,
         splitHoverGapIndex: -1,
+        restMarkMode: false,
+        restMarkSpan: null,
         statusNotice: null,
         renderSeq: 0
     };
@@ -1772,7 +1871,9 @@
             state.documentKey = key;
             state.missedOnly = false;
             state.pinnedItem = null;
-            state.dismissed.clear();
+            state.restMarkMode = false;
+            state.restMarkSpan = null;
+            state.dismissed = loadDismissedIds(key);
             state.undoStack = [];
             state.stats = { confirmed: 0, added: 0, removed: 0, swapped: 0 };
             state.index = 0;
@@ -1812,6 +1913,7 @@
             resetIndex: !!resetIndex,
             sort: state.sort
         });
+        saveDismissedIds(state.documentKey, state.dismissed);
     }
 
     function updateTriggerButton() {
@@ -1921,8 +2023,17 @@
 
         ctx.save();
 
-        // Highlight measure span for narrow/wide measures and multimeasure rests
-        if ((item.kind === 'narrow_measure' || MMR_KINDS.has(item.kind)) &&
+        // Highlight measure span for narrow measures, multimeasure rests, or manual rest-marking mode
+        if (state.restMarkMode && state.restMarkSpan &&
+            Number.isFinite(state.restMarkSpan.x0) && Number.isFinite(state.restMarkSpan.x1)) {
+            const rx0 = toX(state.restMarkSpan.x0);
+            const rw = Math.max(2, toX(state.restMarkSpan.x1) - rx0);
+            ctx.fillStyle = 'rgba(13, 148, 136, 0.22)';
+            ctx.fillRect(rx0, lineTop, rw, lineBot - lineTop);
+            ctx.strokeStyle = '#0d9488';
+            ctx.lineWidth = 2.5;
+            ctx.strokeRect(rx0, lineTop, rw, lineBot - lineTop);
+        } else if ((item.kind === 'narrow_measure' || MMR_KINDS.has(item.kind)) &&
             Number.isFinite(item.x0) && Number.isFinite(item.x1)) {
             ctx.fillStyle = item.kind === 'narrow_measure'
                 ? 'rgba(239, 68, 68, 0.16)'
@@ -2626,8 +2737,53 @@
     function clearTransientModes() {
         state.fullScoreSplitMode = false;
         state.splitHoverGapIndex = -1;
+        state.restMarkMode = false;
+        state.restMarkSpan = null;
         state.statusNotice = null;
         if (stripCanvas && stripCanvas.classList) stripCanvas.classList.remove('is-split-mode');
+    }
+
+    function toggleRestMarkMode(forceVal) {
+        const item = getActiveItem();
+        if (!item || !REST_MARK_KINDS.has(item.kind)) return;
+        const next = typeof forceVal === 'boolean' ? forceVal : !state.restMarkMode;
+        if (!next) {
+            state.restMarkMode = false;
+            state.restMarkSpan = null;
+            renderDialog();
+            dialog?.focus?.();
+            return;
+        }
+        const metrics = getMetrics();
+        const sys = metrics?.[item.page]?.cxs?.[item.systemIndex];
+        const bars = metrics?.[item.page]?.bxs?.[item.systemIndex];
+        const span = findMeasureSpanAtX(sys, bars, item.x);
+        if (!span) return;
+        state.fullScoreSplitMode = false;
+        state.splitHoverGapIndex = -1;
+        state.restMarkMode = true;
+        state.restMarkSpan = span;
+        renderDialog();
+    }
+
+    function actApplyManualRestCount(newCount) {
+        const item = getActiveItem();
+        const span = state.restMarkSpan;
+        if (!item || !span) return;
+        const parsed = parseInt(String(newCount), 10);
+        if (!Number.isInteger(parsed) || parsed < 1 || parsed > 299) return;
+        const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
+        const res = setRestSplitCountInMetrics(metrics, item.page, item.systemIndex, span.x0, span.x1, parsed);
+        if (!res || !preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        clearTransientModes();
+        state.stats.confirmed++;
+        recordUndo({ type: 'edit', id: null, stat: 'confirmed', ...res, hasHardCase: false });
+        persistMetricsAfterEdit(item.page, null);
+        state.pinnedItem = item;
+        updateTriggerButton();
+        renderDialog();
+        if (dialog?.open) dialog.focus?.();
     }
 
     function toggleFullScoreSplitMode(forceVal) {
@@ -3166,6 +3322,16 @@
         const metricX = crop.sx + canvasX / crop.destScale;
         const item = crop.item;
         const metrics = getMetrics();
+        if (state.restMarkMode) {
+            const sys = metrics?.[item.page]?.cxs?.[item.systemIndex];
+            const bars = metrics?.[item.page]?.bxs?.[item.systemIndex];
+            const span = findMeasureSpanAtX(sys, bars, metricX);
+            if (span) {
+                state.restMarkSpan = span;
+                renderDialog();
+            }
+            return;
+        }
         const tol = Math.max(6, item.spatium * 0.65);
 
         const isCloseness = CLOSENESS_KINDS.has(item.kind);
@@ -3265,7 +3431,32 @@
         }
 
         if (item) {
-            if (state.pinnedItem) {
+            if (state.restMarkMode && state.restMarkSpan && REST_MARK_KINDS.has(item.kind)) {
+                const form = document.createElement('form');
+                form.className = 'er-mmr-form';
+                const numInput = document.createElement('input');
+                numInput.type = 'number';
+                numInput.min = '1';
+                numInput.max = '299';
+                numInput.className = 'er-mmr-input';
+                numInput.placeholder = 'Bars';
+                numInput.setAttribute('aria-label', 'Multimeasure rest bar count');
+                if (state.restMarkSpan.currentCount >= 2) numInput.value = String(state.restMarkSpan.currentCount);
+                const applyBtn = document.createElement('button');
+                applyBtn.type = 'submit';
+                applyBtn.className = 'er-btn er-btn-primary';
+                applyBtn.textContent = 'Set rest';
+                form.append(numInput, applyBtn);
+                form.addEventListener('submit', ev => {
+                    ev.preventDefault();
+                    actApplyManualRestCount(numInput.value);
+                });
+                leftGroup.append(
+                    form,
+                    makeBtn('Cancel', 'Esc', '', () => toggleRestMarkMode(false))
+                );
+                setTimeout(() => { numInput.focus(); numInput.select(); }, 25);
+            } else if (state.pinnedItem) {
                 leftGroup.append(
                     makeBtn('Done / Next', 'A', 'er-btn-primary', actConfirm)
                 );
@@ -3418,6 +3609,9 @@
                     ));
                 }
             }
+            if (!state.restMarkMode && REST_MARK_KINDS.has(item.kind)) {
+                leftGroup.append(makeBtn('Set rest', 'M', 'er-btn-secondary', () => toggleRestMarkMode(true)));
+            }
             leftGroup.append(makeBtn('Open on page', 'O', '', actOpenOnPage));
         }
 
@@ -3496,6 +3690,9 @@
         if (state.fullScoreSplitMode) {
             noticeEl.hidden = false;
             noticeEl.textContent = 'Split mode: click any purple horizontal gap between the two merged systems (or press S to split at the dashed gap) — barlines for both halves will recalculate automatically. Press U or Esc to cancel.';
+        } else if (state.restMarkMode) {
+            noticeEl.hidden = false;
+            noticeEl.textContent = 'Set multimeasure rest: click any measure on the strip to move the teal highlight, then type the printed bar count and press Enter. Press Esc to cancel.';
         } else if (state.statusNotice) {
             noticeEl.hidden = false;
             noticeEl.textContent = state.statusNotice;
@@ -3592,6 +3789,7 @@
                 resetBtn.textContent = 'Re-review dismissed items';
                 resetBtn.addEventListener('click', () => {
                     state.dismissed.clear();
+                    clearDismissedIds(state.documentKey);
                     recomputeQueue(false, true);
                     renderDialog();
                     updateTriggerButton();
@@ -3836,6 +4034,10 @@
                 toggleFullScoreSplitMode(false);
                 return;
             }
+            if (state.restMarkMode) {
+                toggleRestMarkMode(false);
+                return;
+            }
             closeDialog();
             return;
         }
@@ -3902,6 +4104,10 @@
             else if (item.kind === 'trimmed_end') actRemoveEndBarline();
             else if (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'narrow_measure') actRemoveBarline();
             else actConfirm();
+        } else if (lower === 'm' && REST_MARK_KINDS.has(item.kind)) {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            toggleRestMarkMode();
         } else if (lower === 'r' && item.kind === 'trimmed_end') {
             event.preventDefault();
             event.stopImmediatePropagation();
@@ -4030,6 +4236,7 @@
         });
         document.addEventListener('synpdf:part-submitted', () => {
             state.dismissed.clear();
+            clearDismissedIds(state.documentKey);
             state.undoStack = [];
             clearPageCache();
             scheduleButtonRefresh();

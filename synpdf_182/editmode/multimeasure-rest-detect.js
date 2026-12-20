@@ -1419,7 +1419,7 @@
         for (var mi = 0; mi < measures.length; mi++) {
             var pPres = Number(presProbs[mi]);
             if (pPres < PRESENCE_TRIGGER) {
-                if (pPres >= 0.02 && hasPairedRestBlocks(gray, gw, measures[mi])) {
+                if (pPres >= 0.15 || (pPres >= 0.02 && hasPairedRestBlocks(gray, gw, measures[mi]))) {
                     rememberPossibleRest(signals, measures[mi], pPres);
                 }
                 continue;

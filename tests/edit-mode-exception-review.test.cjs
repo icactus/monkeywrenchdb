@@ -1111,3 +1111,90 @@ test('Group-by-type ordering puts divisi/system checks first and keeps queue cur
     assert.equal(review.chooseNextQueueIndex(prevQ, 1, nextWithNewEarlier, { keepCurrentId: true, sort: 'type' }), 1);
     assert.equal(review.chooseNextQueueIndex(prevQ, 1, nextWithNewEarlier, { resetIndex: true, sort: 'type' }), 0);
 });
+
+test('Divisi H-bar rest at 0.37 presence enters possibleRests without needing church-rest space-2 blocks', async () => {
+    const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
+    const divisiMod = require('../synpdf_182/editmode/divisi-cnn-detect.js');
+    const prevDivisi = global.SynpdfDivisiCnn;
+    global.SynpdfDivisiCnn = divisiMod;
+    try {
+        const width = 600, height = 300;
+        const gray = new Uint8Array(width * height).fill(255);
+        // Draw two blank staves with an H-bar strictly on line 3 (y = top + 2*sp), so space 2 (1.25..1.75*sp) is empty
+        for (const top of [60, 180]) {
+            for (let k = 0; k < 5; k++) {
+                const y = top + k * 10;
+                for (let x = 50; x < 550; x++) gray[y * width + x] = 20;
+            }
+            for (let y = top + 19; y <= top + 21; y++) {
+                for (let x = 340; x < 510; x++) gray[y * width + x] = 0;
+            }
+        }
+        const page = {
+            cxs: [{
+                cs: [60, 220],
+                xs: { x1: 50, x2: 550 },
+                autoDivisi: {
+                    cnn: true,
+                    width,
+                    staves: [
+                        { cs: [60, 70, 80, 90, 100], xs: { x1: 50, x2: 550 } },
+                        { cs: [180, 190, 200, 210, 220], xs: { x1: 50, x2: 550 } }
+                    ]
+                }
+            }],
+            bxs: [[50, 300, 550]],
+            reviewSignals: [{}]
+        };
+        await detector.detectPage({ gray, width, height }, page, width, {
+            autoApply: true,
+            divisiPresencePredictFn: async () => [0.01, 0.37],
+            predictFn: async (blobs) => blobs.map(() => new Float32Array(11))
+        });
+        const pos = page.reviewSignals[0].possibleRests;
+        assert.ok(Array.isArray(pos) && pos.length === 1, '0.37 divisi H-bar must be saved in possibleRests');
+        assert.equal(pos[0].x0, 300);
+        assert.equal(pos[0].x1, 550);
+        assert.equal(pos[0].p, 0.37);
+
+        const mis = review.buildExceptionQueue([width, page], { missedOnly: true });
+        assert.equal(mis.length, 1);
+        assert.equal(mis[0].kind, 'mmr_tacet');
+    } finally {
+        if (prevDivisi === undefined) delete global.SynpdfDivisiCnn;
+        else global.SynpdfDivisiCnn = prevDivisi;
+    }
+});
+
+test('findMeasureSpanAtX resolves enclosing and left-adjacent printed spans while skipping restSplitXs', () => {
+    const system = {
+        cs: [100, 110, 120, 130, 140],
+        xs: { x1: 100, x2: 900 },
+        restSplitXs: [250, 300]
+    };
+    const bars = [100, 250, 300, 350, 600, 900];
+    // Interior rejected candidate inside [350, 600]
+    assert.deepEqual(review.findMeasureSpanAtX(system, bars, 470), { x0: 350, x1: 600, currentCount: 1 });
+    // Barline at x=600 prefers span to its left [350, 600]
+    assert.deepEqual(review.findMeasureSpanAtX(system, bars, 600), { x0: 350, x1: 600, currentCount: 1 });
+    // Span containing existing virtual rest splits reports full printed span [100, 350] with currentCount=3
+    assert.deepEqual(review.findMeasureSpanAtX(system, bars, 275), { x0: 100, x1: 350, currentCount: 3 });
+    // Left endpoint prefers first span [100, 350]
+    assert.deepEqual(review.findMeasureSpanAtX(system, bars, 100), { x0: 100, x1: 350, currentCount: 3 });
+});
+
+test('Dismissed review card IDs persist per document key and clear cleanly', () => {
+    const map = new Map();
+    const mockStorage = {
+        getItem: k => (map.has(k) ? map.get(k) : null),
+        setItem: (k, v) => map.set(k, String(v)),
+        removeItem: k => map.delete(k)
+    };
+    assert.equal(review.saveDismissedIds(':0', new Set(['a']), mockStorage), false);
+    assert.equal(review.saveDismissedIds('mahler3.pdf:19', new Set(['p1:s0:mmr:100:200', 'p2:s1:low_accept:300']), mockStorage), true);
+    const loaded = review.loadDismissedIds('mahler3.pdf:19', mockStorage);
+    assert.deepEqual(Array.from(loaded).sort(), ['p1:s0:mmr:100:200', 'p2:s1:low_accept:300']);
+    assert.equal(review.loadDismissedIds('other.pdf:10', mockStorage).size, 0);
+    review.clearDismissedIds('mahler3.pdf:19', mockStorage);
+    assert.equal(review.loadDismissedIds('mahler3.pdf:19', mockStorage).size, 0);
+});
