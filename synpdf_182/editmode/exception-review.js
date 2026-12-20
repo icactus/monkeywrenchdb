@@ -2487,7 +2487,7 @@
         updateTriggerButton();
     }
 
-    function actConfirm() {
+    function actConfirm(forceHardCase) {
         const item = getActiveItem();
         if (!item) return;
         clearTransientModes();
@@ -2495,7 +2495,7 @@
         state.pinnedItem = null;
         const metrics = getMetrics();
         let hardCase = null;
-        if (!wasPinned) {
+        if (!wasPinned || forceHardCase === true) {
             if (item.kind === 'low_accept') {
                 hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 1);
             } else if (item.kind === 'borderline_reject') {
@@ -3569,6 +3569,17 @@
         renderDialog();
     }
 
+    function hasLiveBarNearItem(item) {
+        if (!item || !Number.isFinite(item.x)) return false;
+        const bars = getMetrics()?.[item.page]?.bxs?.[item.systemIndex];
+        if (!Array.isArray(bars) || bars.length < 3) return false;
+        const tol = Math.max(4, (item.spatium || 8) * 0.5);
+        for (let i = 1; i < bars.length - 1; i++) {
+            if (Math.abs(Math.abs(bars[i]) - item.x) <= tol) return true;
+        }
+        return false;
+    }
+
     function buildActionButtons(item) {
         actionsEl.innerHTML = '';
         const leftGroup = document.createElement('div');
@@ -3613,9 +3624,23 @@
                 );
                 setTimeout(() => { numInput.focus(); numInput.select(); }, 25);
             } else if (state.pinnedItem) {
-                leftGroup.append(
-                    makeBtn('Done / Next', 'A', 'er-btn-primary', actConfirm)
-                );
+                if (item.kind === 'borderline_reject' && !hasLiveBarNearItem(item)) {
+                    leftGroup.append(
+                        makeBtn('Done / Next', 'A', 'er-btn-primary', actDismissNoLog),
+                        makeBtn('Not a barline', 'X', 'er-btn-danger', () => actConfirm(true)),
+                        makeBtn('Add barline', '', 'er-btn-secondary', actAddCandidate)
+                    );
+                } else if (item.kind === 'low_accept' && hasLiveBarNearItem(item)) {
+                    leftGroup.append(
+                        makeBtn('Keep barline', 'A', 'er-btn-primary', () => actConfirm(true)),
+                        makeBtn('Remove barline', 'X', 'er-btn-danger', actRemoveBarline),
+                        makeBtn('Done / Next', 'D', '', actDismissNoLog)
+                    );
+                } else {
+                    leftGroup.append(
+                        makeBtn('Done / Next', 'A', 'er-btn-primary', actConfirm)
+                    );
+                }
             } else if (item.kind === 'fullscore_system_check') {
                 const activeMetrics = getMetrics();
                 const activePage = activeMetrics?.[item.page];
@@ -4248,13 +4273,17 @@
         if (lower === 'a' || key === 'Enter') {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (!state.pinnedItem && item.kind === 'borderline_reject') actAddCandidate();
+            if (state.pinnedItem && item.kind === 'low_accept' && hasLiveBarNearItem(item)) actConfirm(true);
+            else if (state.pinnedItem && item.kind === 'borderline_reject' && !hasLiveBarNearItem(item)) actDismissNoLog();
+            else if (!state.pinnedItem && item.kind === 'borderline_reject') actAddCandidate();
             else if (!state.pinnedItem && item.kind === 'mmr_suggest') actSetRestCount(item.mmrCount);
             else if (item.kind !== 'mmr_tacet') actConfirm();
         } else if (lower === 'x' || key === 'Backspace') {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (item.kind === 'divisi_pair_check') actSplitNotDivisi();
+            if (state.pinnedItem && item.kind === 'borderline_reject' && !hasLiveBarNearItem(item)) actConfirm(true);
+            else if (state.pinnedItem && item.kind === 'low_accept' && hasLiveBarNearItem(item)) actRemoveBarline();
+            else if (item.kind === 'divisi_pair_check') actSplitNotDivisi();
             else if (item.kind === 'fullscore_system_check') {
                 const activeMetrics = getMetrics();
                 const activePage = activeMetrics?.[item.page];
