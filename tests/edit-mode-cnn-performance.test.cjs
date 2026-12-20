@@ -363,6 +363,7 @@ test('Interrupted lines auto-accept at high CNN confidence without shifting prim
     }
 });
 
+
 test('A barline with a tiny 1-2px vertical scan dropout (>=85% dark) is proposed directly without waiting for rescue', async () => {
     const page = makeSyntheticStaffPage();
     const system = { cs: page.staves[0].lines, xs: { x1: 50, x2: 740 } };
@@ -390,6 +391,7 @@ test('A barline with a tiny 1-2px vertical scan dropout (>=85% dark) is proposed
     }
 });
 
+
 test('cropCandidatePatch pads out-of-bounds page edges with white instead of shifting xCol off center', () => {
     const sandbox = { window: {} };
     vm.runInNewContext(runtimeSource, sandbox);
@@ -409,4 +411,148 @@ test('cropCandidatePatch pads out-of-bounds page edges with white instead of shi
         if (patch[r * 32 + 15] > 0.5 || patch[r * 32 + 16] > 0.5) centerHits++;
     }
     assert.ok(centerHits >= 35, `expected barline centered at cols 15-16 despite edge clip, got ${centerHits} hits`);
+});
+
+test('Deskewed strokeContinuity distinguishes broken/dashed strokes from solid sloped barlines', async () => {
+    const page = makeSyntheticStaffPage();
+    const system = { cs: page.staves[0].lines, xs: { x1: 50, x2: 740 } };
+    // Add a dashed vertical stroke at x=370 with 1px gaps every 11px (bridged by C3 so it reaches CNN as primary),
+    // plus verify solid sloped barlines at 260 and 480 report high strokeContinuity.
+    for (let y = 62; y <= 102; y++) {
+        if (y === 73 || y === 84 || y === 95) continue; // 1px dashed gaps (max unbroken run = 11/40 = 0.275)
+        for (let dx = -1; dx <= 1; dx++) {
+            const off = page.stride * y + (370 + dx) * 4;
+            page.pixels.fill(0, off, off + 3);
+        }
+    }
+    const prev = global.BarlinePatchCNN;
+    global.BarlinePatchCNN = {
+        async predictBatchCandidatesAsync(_pixels, _stride, _width, candidates) {
+            return candidates.map(c => (
+                Math.abs(c.xCol - 260) <= 3 || Math.abs(c.xCol - 370) <= 3 || Math.abs(c.xCol - 480) <= 3
+            ) ? 0.999 : 0.01);
+        }
+    };
+    try {
+        const diag = [];
+        const reviewCands = [];
+        await detector.findPageBarLinesCnnOnlyAsync(
+            [system], page.stride, page.pixels, page.width,
+            [{ allowV1Fallback: false, diagnostics: diag, reviewCandidates: reviewCands, rescueReviewThreshold: 0.534 }]
+        );
+        const solid260 = diag.find(d => Math.abs(d.x - 260) <= 2 && d.vetoReason === 'accepted_cnn_only');
+        assert.ok(solid260 && solid260.features.strokeContinuity >= 0.9,
+            `expected solid barline continuity >= 0.9, got ${solid260?.features?.strokeContinuity}`);
+        const dashed370 = diag.find(d => Math.abs(d.x - 370) <= 3 && d.vetoReason === 'accepted_cnn_only');
+        if (dashed370) {
+            assert.ok(dashed370.features.strokeContinuity < 0.4,
+                `expected dashed stroke continuity < 0.4, got ${dashed370.features.strokeContinuity}`);
+        } else {
+            assert.ok(reviewCands.some(c => Math.abs(c.x - 370) <= 3),
+                'expected dashed stroke to stay out of auto-accept and route to review candidates');
+        }
+    } finally {
+        if (prev === undefined) delete global.BarlinePatchCNN;
+        else global.BarlinePatchCNN = prev;
+    }
+});
+
+test('extractRectifiedAreaStrip produces isotropic multiple-of-4 gray_box strip with centered ink', () => {
+    const context = vm.createContext({ console, Math, Float32Array, Float64Array, Int32Array, Uint8Array, Uint8ClampedArray, Number, Array, Object });
+    context.window = context;
+    context.globalThis = context;
+    vm.runInContext(runtimeSource, context);
+
+    const page = makeSyntheticStaffPage();
+    // Synthetic page has spatium=10, top=61, bot=101, barlines at x=260, 480
+    const strip = context.extractRectifiedAreaStrip(page.pixels, page.stride, page.width, {
+        x1: 50, x2: 740, spatium: 10, topL: 61, topR: 61, botL: 101, botR: 101, staffSlope: 0
+    }, { inputMode: 'gray_box' });
+    assert.ok(strip && strip.height === 64);
+    assert.equal(strip.width % 4, 0);
+    assert.equal(strip.bins, strip.width / 4);
+    assert.equal(strip.data.length, strip.height * strip.width);
+    // Check that barline at x=260 projects to dark vertical column in strip while empty x=360 is bright in middle space
+    const u260 = Math.round((260 - strip.xOrigin) / strip.pxPerCol - 0.5);
+    const u360 = Math.round((360 - strip.xOrigin) / strip.pxPerCol - 0.5);
+    let sumBar = 0, sumGap = 0;
+    for (let v = 16; v < 48; v++) {
+        sumBar += strip.data[v * strip.width + u260];
+        sumGap += strip.data[v * strip.width + u360];
+    }
+    assert.ok(sumBar > sumGap * 2, `expected dark vertical barline ink at u=${u260} (${sumBar.toFixed(2)}) >> gap (${sumGap.toFixed(2)})`);
+});
+
+test('findPageBarLinesFcnAsync decodes dx_offset, strokeContinuity, and non-suppressed review peaks', async () => {
+    const context = vm.createContext({ console, Math, Float32Array, Float64Array, Int32Array, Uint8Array, Uint8ClampedArray, Number, Array, Object });
+    context.window = context;
+    context.globalThis = context;
+    vm.runInContext(runtimeSource, context);
+
+    const page = makeSyntheticStaffPage();
+    // Draw a dashed stroke at x=370 (gaps at y=73, 84, 95)
+    for (let y = 62; y <= 102; y++) {
+        if (y === 73 || y === 84 || y === 95) continue;
+        for (let dx = -1; dx <= 1; dx++) {
+            const off = page.stride * y + (370 + dx) * 4;
+            page.pixels.fill(0, off, off + 3);
+        }
+    }
+    const system = { cs: page.staves[0].lines, xs: { x1: 50, x2: 740 } };
+    const prevFcn = global.BarlineFcnCNN;
+    global.BarlineFcnCNN = {
+        extractRectifiedAreaStrip: context.extractRectifiedAreaStrip,
+        decodeFcnLogitsToProbsDx: context.BarlineFcnCNN.decodeFcnLogitsToProbsDx,
+        isOnnxConfigured: () => true,
+        async inferStripsBatchAsync(strips) {
+            return strips.map(st => {
+                const probs = new Float32Array(st.bins);
+                const dx = new Float32Array(st.bins);
+                const place = (targetX, score) => {
+                    const kf = ((targetX - st.xOrigin) / st.pxPerCol - 2) / 4;
+                    const k0 = Math.round(kf);
+                    if (k0 >= 0 && k0 < st.bins) {
+                        probs[k0] = score;
+                        dx[k0] = Math.max(-0.6, Math.min(0.6, kf - k0));
+                    }
+                };
+                place(260, 0.999);  // solid true barline
+                place(370, 0.985);  // dashed barline (must get low strokeContinuity)
+                place(480, 0.995);  // solid true barline
+                place(610, 0.14);   // weak rejected review candidate (must surface in diagnostics)
+                return { probs, dx, bins: st.bins };
+            });
+        }
+    };
+    try {
+        const diag = [];
+        const perf = {};
+        const [bars] = await detector.findPageBarLinesFcnAsync(
+            [system], page.stride, page.pixels, page.width,
+            [{ allowV1Fallback: false, cnnThreshold: 0.45, reviewMinScore: 0.02, diagnostics: diag, perfStats: perf }]
+        );
+        // x1=50 plus 260, 370, 480 (dx_offset should place them within 0.5px!)
+        assert.equal(bars.length, 4);
+        assert.ok(Math.abs(bars[1] - 260) < 0.5, `expected bar ~260, got ${bars[1]}`);
+        assert.ok(Math.abs(bars[2] - 370) < 0.5, `expected bar ~370, got ${bars[2]}`);
+        assert.ok(Math.abs(bars[3] - 480) < 0.5, `expected bar ~480, got ${bars[3]}`);
+        const solid260 = diag.find(d => Math.abs(d.x - 260) < 1 && d.vetoReason === 'accepted_fcn');
+        const dashed370 = diag.find(d => Math.abs(d.x - 370) < 1 && d.vetoReason === 'accepted_fcn');
+        const rej610 = diag.find(d => Math.abs(d.x - 610) < 1 && d.vetoReason === 'cnn_low_score');
+        assert.ok(solid260 && solid260.features.strokeContinuity >= 0.9);
+        assert.ok(dashed370 && dashed370.features.strokeContinuity < 0.4);
+        assert.ok(rej610 && Math.abs(rej610.cnnScore - 0.14) < 0.01);
+        assert.equal(perf.cnnCalls, 1);
+    } finally {
+        if (prevFcn === undefined) delete global.BarlineFcnCNN;
+        else global.BarlineFcnCNN = prevFcn;
+    }
+});
+
+test('synpdf-edit-mode.php configures barline-fcn-s4-area.onnx alongside patch fallback', () => {
+    const editMode = fs.readFileSync(path.join(folder, 'synpdf-edit-mode.php'), 'utf8');
+    assert.ok(editMode.includes('window.BarlineFcnOnnxConfig'), 'Edit Mode configures BarlineFcnOnnxConfig');
+    assert.ok(editMode.includes('../models/barline-fcn-s4-area.onnx'));
+    assert.ok(fs.existsSync(path.join(folder, '../models/barline-fcn-s4-area.onnx')));
+    assert.ok(fs.existsSync(path.join(folder, '../models/barline-fcn-s4-area.onnx.json')));
 });

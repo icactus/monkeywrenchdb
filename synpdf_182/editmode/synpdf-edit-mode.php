@@ -50,6 +50,9 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $barlineCnnOnnxVer = file_exists('../models/barline-patch-cnn-3x6.onnx') ? filemtime('../models/barline-patch-cnn-3x6.onnx') : 0;
     $barlineCnnOnnxMetaVer = file_exists('../models/barline-patch-cnn-3x6.onnx.json') ? filemtime('../models/barline-patch-cnn-3x6.onnx.json') : 0;
     $barlineCnnOnnxEnabled = $barlineCnnOnnxVer > 0 && $barlineCnnOnnxMetaVer > 0;
+    $barlineFcnOnnxVer = file_exists('../models/barline-fcn-s4-area.onnx') ? filemtime('../models/barline-fcn-s4-area.onnx') : 0;
+    $barlineFcnOnnxMetaVer = file_exists('../models/barline-fcn-s4-area.onnx.json') ? filemtime('../models/barline-fcn-s4-area.onnx.json') : 0;
+    $barlineFcnOnnxEnabled = $barlineFcnOnnxVer > 0 && $barlineFcnOnnxMetaVer > 0;
     $restDigitCnnOnnxVer = file_exists('../models/rest-digit-cnn.onnx') ? filemtime('../models/rest-digit-cnn.onnx') : 0;
     $restDigitCnnOnnxEnabled = $restDigitCnnOnnxVer > 0;
     $mmrPresenceCnnOnnxVer = file_exists('../models/mmr-presence-cnn.onnx') ? filemtime('../models/mmr-presence-cnn.onnx') : 0;
@@ -78,6 +81,13 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
             ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
             ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
+        };
+        window.BarlineFcnOnnxConfig = {
+            enabled: <?php echo $barlineFcnOnnxEnabled ? 'true' : 'false'; ?>,
+            modelUrl: <?php echo json_encode('../models/barline-fcn-s4-area.onnx?v=' . ($barlineFcnOnnxVer ?: time())); ?>,
+            metadataUrl: <?php echo json_encode('../models/barline-fcn-s4-area.onnx.json?v=' . ($barlineFcnOnnxMetaVer ?: time())); ?>,
+            wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
+            ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>
         };
         window.RestDigitCnnOnnxConfig = {
             enabled: <?php echo $restDigitCnnOnnxEnabled ? 'true' : 'false'; ?>,
@@ -109,11 +119,11 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="synpdf-edit-mode.js?v=123"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
-    <script src="multimeasure-rest-detect.js?v=8"></script>
+    <script src="multimeasure-rest-detect.js?v=9"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=8" defer></script>
     <script src="part-count-check.js?v=10" defer></script>
-    <script src="exception-review.js?v=24" defer></script>
+    <script src="exception-review.js?v=26" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>

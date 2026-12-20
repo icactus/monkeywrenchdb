@@ -1498,7 +1498,10 @@
                     : null;
                 fused = { count: bCount, p: bProb, kind: 'cnn', alt: bAlt, alts: collectAltHyps(item.hypsBelow, bCount, item.pPres) };
             }
-            if (!fused) continue;
+            if (!fused) {
+                if (item.pPres >= 0.15) rememberPossibleRest(signals, item.m, item.pPres);
+                continue;
+            }
             if (!bySystem[item.m.sIdx]) bySystem[item.m.sIdx] = { edges: item.m.edges, dets: [] };
             bySystem[item.m.sIdx].dets.push({
                 bar_idx: item.m.barIdx,
@@ -1790,6 +1793,8 @@
                         if (det) {
                             if (!bySystemCnn[fl.m.sIdx]) bySystemCnn[fl.m.sIdx] = { edges: fl.m.edges, dets: [] };
                             bySystemCnn[fl.m.sIdx].dets.push(det);
+                        } else if (fl.pPres >= 0.15) {
+                            rememberPossibleRest(signals, fl.m, fl.pPres);
                         }
                     }
                     commitSystemDetections(pageData, cxs, bxs, signals, bySystemCnn, autoApply, false);

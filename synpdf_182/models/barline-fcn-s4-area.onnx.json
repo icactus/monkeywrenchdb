@@ -1,0 +1,20 @@
+{
+  "architecture": "stride4_1d_fcn",
+  "version": "20261219-A4-clean-hc",
+  "strip_height": 64,
+  "horizontal_stride": 4,
+  "input_mode": "gray_box",
+  "dx_scale": 0.6,
+  "threshold": 0.45,
+  "review_min_score": 0.02,
+  "x_pad_spatiums": 1.5,
+  "y_pad_spatiums": 1.0,
+  "training": {
+    "tier": "A4_clean_hc",
+    "live_parts": 75,
+    "verified_hardcases": 2927,
+    "leak_free_val_f1": 0.9992,
+    "chrome_strings5_f1": 0.9985,
+    "chrome_multigenre9_f1": 0.9996
+  }
+}

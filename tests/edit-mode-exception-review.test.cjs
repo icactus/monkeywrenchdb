@@ -773,7 +773,7 @@ test('Count-constrained DP solver has exact forward/backward parity and jointly 
                 {
                     t: 0.50, sp: 10, gap: 0, trim: 0, divisi: 0,
                     acc: [{ x: 350, s: 0.999 }, { x: 650, s: 0.999 }],
-                    rej: [{ x: 200, s: 0.07 }, { x: 800, s: 0.001 }],
+                    rej: [{ x: 200, s: 0.048 }, { x: 800, s: 0.001 }],
                     nms: []
                 },
                 {
@@ -798,7 +798,7 @@ test('Count-constrained DP solver has exact forward/backward parity and jointly 
         `forward/backward logZ mismatch: ${sol.logZ} vs ${sol.backwardLogZ}`);
 
     const q = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -3 });
-    assert.ok(q.some(it => it.kind === 'borderline_reject' && it.x === 200 && it.countPosterior > 0.12),
+    assert.ok(q.some(it => it.kind === 'borderline_reject' && it.x === 200 && it.countPosterior > 0.10),
         'expected weak rejected barline at x=200 surfaced by count solver');
     assert.ok(q.some(it => it.kind === 'mmr_tacet' && it.systemIndex === 1 && it.countPosterior > 0.50),
         'expected weak possible rest surfaced by count solver');
@@ -929,4 +929,81 @@ test('Multimeasure rest detector preserves sub-0.10 secondary digit hypotheses i
     assert.ok(Array.isArray(entry.alts) && entry.alts.length === 2, 'alts preserves 2nd and 3rd hypotheses >= 0.015');
     assert.equal(entry.alts[0][0], 6);
     assert.equal(entry.alts[1][0], 3);
+});
+
+test('Low stroke continuity flags high-confidence dashed/non-vertical barlines in Balanced and Count Solver', () => {
+    const system = { cs: [100, 110, 120, 130, 140], xs: { x1: 50, x2: 950 } };
+    const finalBarlines = [50, 300, 600, 950];
+    const diagnostics = [
+        { x: 300, cnnScore: 0.9995, features: { strokeContinuity: 0.377 }, vetoReason: 'accepted_cnn_only' },
+        { x: 600, cnnScore: 0.9998, features: { strokeContinuity: 0.98 }, vetoReason: 'accepted_cnn_only' }
+    ];
+    const sig = buildSystemReviewSignals(system, finalBarlines, diagnostics, { threshold: 0.534 });
+    assert.equal(sig.acc[0].c, 0.377, 'broken stroke continuity < 0.75 is preserved on sig.acc');
+    assert.equal(sig.acc[1].c, undefined, 'solid stroke continuity >= 0.75 is omitted for compact JSON');
+
+    const metrics = [1000, { cxs: [system], bxs: [finalBarlines], reviewSignals: [sig] }];
+    const bal = review.buildExceptionQueue(metrics, { preset: 'balanced' });
+    assert.equal(bal.length, 1);
+    assert.equal(bal[0].kind, 'low_accept');
+    assert.equal(bal[0].x, 300);
+    assert.match(bal[0].label, /Broken\/non-vertical/);
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'tight' }).length, 0);
+
+    // Count solver with 1 extra measure strongly favors removing the 0.377-continuity barline
+    const solved = review.solveCountConstrainedPosteriors(metrics, 1);
+    assert.equal(solved.feasible, true);
+    const pBroken = solved.posteriors.get('p1:s0:low_accept:300');
+    const pSolid = solved.posteriors.get('p1:s0:low_accept:600');
+    assert.ok(pBroken && pBroken.posterior > 0.9, `expected broken barline posterior > 0.9, got ${pBroken?.posterior}`);
+    assert.ok(!pSolid || pSolid.posterior < 0.05);
+});
+
+test('Multimeasure rest 0.40..0.65 presence without readable digit falls back to possibleRests and surfaces in Balanced', async () => {
+    const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
+    const width = 600, height = 240;
+    const gray = new Uint8Array(width * height).fill(255);
+    for (let k = 0; k < 5; k++) {
+        const y = 100 + k * 12;
+        for (let x = 50; x < 550; x++) gray[y * width + x] = 20;
+    }
+    const page = {
+        cxs: [{ cs: [100, 112, 124, 136, 148], xs: { x1: 50, x2: 550 } }],
+        bxs: [[50, 550]],
+        reviewSignals: [{}]
+    };
+    await detector.detectPage({ gray, width, height }, page, width, {
+        autoApply: true,
+        presencePredictFn: async () => [0.54],
+        predictFn: async (blobs) => blobs.map(() => new Float32Array(11))
+    });
+    const pos = page.reviewSignals[0].possibleRests;
+    assert.ok(Array.isArray(pos) && pos.length === 1, '0.54 unreadable rest must not be silently dropped');
+    assert.equal(pos[0].p, 0.54);
+
+    const metrics = [width, page];
+    const bal = review.buildExceptionQueue(metrics, { preset: 'balanced' });
+    assert.equal(bal.length, 1);
+    assert.equal(bal[0].kind, 'mmr_tacet');
+    assert.equal(bal[0].mmrProb, 0.54);
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'tight' }).length, 0);
+});
+
+test('Possible barline rescue candidates between 0.534 and 0.75 surface in Thorough and Find missed measures without crowding Balanced', () => {
+    const system = { cs: [100, 110, 120, 130, 140], xs: { x1: 50, x2: 950 } };
+    const metrics = [1000, {
+        cxs: [system],
+        bxs: [[50, 950]],
+        reviewSignals: [{
+            t: 0.534, sp: 10, gap: 0, trim: 0, divisi: 0,
+            acc: [], rej: [], nms: [],
+            possibleBars: [{ x: 320, s: 0.56 }, { x: 640, s: 0.82 }]
+        }]
+    }];
+    const bal = review.buildExceptionQueue(metrics, { preset: 'balanced' });
+    const tho = review.buildExceptionQueue(metrics, { preset: 'thorough' });
+    const mis = review.buildExceptionQueue(metrics, { missedOnly: true });
+    assert.deepEqual(bal.map(i => i.x), [640]);
+    assert.deepEqual(tho.map(i => i.x).sort((a, b) => a - b), [320, 640]);
+    assert.deepEqual(mis.map(i => i.x).sort((a, b) => a - b), [320, 640]);
 });

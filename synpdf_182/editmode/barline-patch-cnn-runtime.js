@@ -893,10 +893,589 @@
         };
     }
 
+    /**
+     * Extract a rectified, isotropic 64 x W_strip [0, 1] area-averaged ink strip
+     * for the Stride-4 1D barline FCN.
+     *
+     * Pixel (ix, iy) spans [ix, ix+1] x [iy, iy+1] with center (ix+0.5, iy+0.5).
+     * Exact box integration over [sx - half, sx + half] x [cy - half, cy + half]
+     * with half = 0.5 * max(1, pxPerCol) smoothly unifies exact bilinear sampling
+     * (pxPerCol <= 1) and exact area downsampling (pxPerCol > 1).
+     */
+    function extractRectifiedAreaStrip(pixelData, stride, width, geom, opts) {
+        opts = opts || {};
+        if (!pixelData || !geom) return null;
+        var sp = Number(geom.spatium);
+        var x1 = Number(geom.x1);
+        var x2 = Number(geom.x2);
+        if (!isFinite(sp) || sp < 4 || !isFinite(x1) || !isFinite(x2) || x2 <= x1 + 2 * sp) return null;
+
+        var pixelLen = pixelData.length;
+        var imgHeight = Math.floor(pixelLen / stride);
+        if (imgHeight <= 0 || width <= 0) return null;
+
+        var stripH = opts.stripHeight || 64;
+        var xPadSp = opts.xPadSpatiums != null ? opts.xPadSpatiums : 1.5;
+        var yPadSp = opts.yPadSpatiums != null ? opts.yPadSpatiums : 1.0;
+        var pxPerCol = (3.0 * sp) / 32.0;
+        var xOrigin = x1 - xPadSp * sp;
+        var xEnd = x2 + xPadSp * sp;
+        var wRaw = Math.max(32, Math.ceil((xEnd - xOrigin) / pxPerCol));
+        var wStrip = ((wRaw + 3) >> 2) << 2;
+
+        var colTops = geom.colTops || null;
+        var colBots = geom.colBots || null;
+        var topL = geom.topL != null ? Number(geom.topL) : 0;
+        var topR = geom.topR != null ? Number(geom.topR) : topL;
+        var botL = geom.botL != null ? Number(geom.botL) : 0;
+        var botR = geom.botR != null ? Number(geom.botR) : botL;
+        var spanX = Math.max(1, x2 - x1);
+        var slope = Number(geom.staffSlope) || 0;
+        if (slope < -0.08) slope = -0.08;
+        else if (slope > 0.08) slope = 0.08;
+
+        var cxArr = new Float32Array(wStrip);
+        var y0Arr = new Float32Array(wStrip);
+        var ySpanArr = new Float32Array(wStrip);
+        var yMidArr = new Float32Array(wStrip);
+        var minY = Infinity;
+        var maxY = -Infinity;
+        var minX = Infinity;
+        var maxX = -Infinity;
+        var x1Clamped = Math.max(0, Math.min(width - 1, Math.round(x1)));
+        var x2Clamped = Math.max(0, Math.min(width - 1, Math.round(x2)));
+
+        for (var u = 0; u < wStrip; u++) {
+            var cx = xOrigin + (u + 0.5) * pxPerCol;
+            cxArr[u] = cx;
+            var top, bot;
+            if (colTops && colBots) {
+                var cxC = cx < x1Clamped ? x1Clamped : (cx > x2Clamped ? x2Clamped : cx);
+                var c0 = Math.floor(cxC);
+                var c1 = c0 + 1 < width ? c0 + 1 : c0;
+                var cf = cxC - c0;
+                top = colTops[c0] + (colTops[c1] - colTops[c0]) * cf;
+                bot = colBots[c0] + (colBots[c1] - colBots[c0]) * cf;
+            } else {
+                var t = (cx - x1) / spanX;
+                if (t < 0) t = 0;
+                else if (t > 1) t = 1;
+                top = topL + t * (topR - topL);
+                bot = botL + t * (botR - botL);
+            }
+            var y0 = top - yPadSp * sp;
+            var y1 = bot + yPadSp * sp;
+            y0Arr[u] = y0;
+            ySpanArr[u] = Math.max(1, y1 - y0);
+            yMidArr[u] = 0.5 * (top + bot);
+            if (y0 < minY) minY = y0;
+            if (y1 > maxY) maxY = y1;
+            var xDrift = Math.abs(0.5 * (y1 - y0) * slope);
+            if (cx - xDrift < minX) minX = cx - xDrift;
+            if (cx + xDrift > maxX) maxX = cx + xDrift;
+        }
+
+        var boxSize = pxPerCol > 1.0 ? pxPerCol : 1.0;
+        var halfBox = 0.5 * boxSize;
+        var pad = Math.ceil(halfBox) + 2;
+        var bandY0 = Math.max(0, Math.floor(minY) - pad);
+        var bandY1 = Math.min(imgHeight, Math.ceil(maxY) + pad + 1);
+        var bandX0 = Math.max(0, Math.floor(minX) - pad);
+        var bandX1 = Math.min(width, Math.ceil(maxX) + pad + 1);
+        var bandH = bandY1 - bandY0;
+        var bandW = bandX1 - bandX0;
+        if (bandH <= 0 || bandW <= 0) return null;
+
+        var useGray = opts.inputMode === 'gray_box';
+        var rgbSums = (opts.rgbSums && opts.rgbSums.length >= imgHeight * width && stride === width * 4)
+            ? opts.rgbSums
+            : null;
+        // Exact 2D Summed-Area Table (integral image) on the cropped staff band:
+        // Bilinear interpolation of the SAT gives the exact fractional-edge box integral
+        // in O(1) per output pixel (4x faster at 4K, <1e-7 float32 parity).
+        var satW = bandW + 1;
+        var sat = new Float64Array((bandH + 1) * satW);
+        var inv765 = 1.0 / 765.0;
+
+        if (rgbSums) {
+            for (var by = 0; by < bandH; by++) {
+                var srcRow = (bandY0 + by) * width + bandX0;
+                var prevSat = by * satW;
+                var curSat = prevSat + satW;
+                var rowSum = 0.0;
+                if (useGray) {
+                    for (var bx = 0; bx < bandW; bx++) {
+                        rowSum += (765 - rgbSums[srcRow + bx]) * inv765;
+                        sat[curSat + bx + 1] = sat[prevSat + bx + 1] + rowSum;
+                    }
+                } else {
+                    for (var bx2 = 0; bx2 < bandW; bx2++) {
+                        if (rgbSums[srcRow + bx2] < 384) rowSum += 1.0;
+                        sat[curSat + bx2 + 1] = sat[prevSat + bx2 + 1] + rowSum;
+                    }
+                }
+            }
+        } else {
+            for (var by2 = 0; by2 < bandH; by2++) {
+                var rOff = (bandY0 + by2) * stride;
+                var prevSat2 = by2 * satW;
+                var curSat2 = prevSat2 + satW;
+                var rowSum2 = 0.0;
+                if (useGray) {
+                    for (var bx3 = 0; bx3 < bandW; bx3++) {
+                        var pIdx = rOff + (bandX0 + bx3) * 4;
+                        rowSum2 += (765 - (pixelData[pIdx] + pixelData[pIdx + 1] + pixelData[pIdx + 2])) * inv765;
+                        sat[curSat2 + bx3 + 1] = sat[prevSat2 + bx3 + 1] + rowSum2;
+                    }
+                } else {
+                    for (var bx4 = 0; bx4 < bandW; bx4++) {
+                        var pIdx2 = rOff + (bandX0 + bx4) * 4;
+                        if (pixelData[pIdx2] + pixelData[pIdx2 + 1] + pixelData[pIdx2 + 2] < 384) rowSum2 += 1.0;
+                        sat[curSat2 + bx4 + 1] = sat[prevSat2 + bx4 + 1] + rowSum2;
+                    }
+                }
+            }
+        }
+
+        var strip = new Float32Array(stripH * wStrip);
+        var invBoxArea = 1.0 / (boxSize * boxSize);
+        var invStripH = 1.0 / stripH;
+
+        function sampleSat(x, y) {
+            if (x <= 0 || y <= 0) return 0.0;
+            if (x > bandW) x = bandW;
+            if (y > bandH) y = bandH;
+            var ix = x | 0;
+            var iy = y | 0;
+            var fx = x - ix;
+            var fy = y - iy;
+            var r0 = iy * satW + ix;
+            var r1 = (iy < bandH ? iy + 1 : bandH) * satW + ix;
+            var dx1 = ix < bandW ? 1 : 0;
+            var v00 = sat[r0];
+            var v10 = sat[r0 + dx1];
+            var v01 = sat[r1];
+            var v11 = sat[r1 + dx1];
+            return v00 + (v10 - v00) * fx + (v01 - v00) * fy + (v11 - v10 - v01 + v00) * fx * fy;
+        }
+
+        for (var v = 0; v < stripH; v++) {
+            var fracY = (v + 0.5) * invStripH;
+            var outRow = v * wStrip;
+            for (var u2 = 0; u2 < wStrip; u2++) {
+                var cy = y0Arr[u2] + fracY * ySpanArr[u2];
+                var sx = slope === 0 ? cxArr[u2] : (cxArr[u2] - (cy - yMidArr[u2]) * slope);
+                // Shift by +0.5 so pixel index ix spans [ix, ix+1] centered at ix+0.5
+                var lx0 = (sx + 0.5) - halfBox - bandX0;
+                var lx1 = lx0 + boxSize;
+                var ly0 = (cy + 0.5) - halfBox - bandY0;
+                var ly1 = ly0 + boxSize;
+                var val = (sampleSat(lx1, ly1) - sampleSat(lx0, ly1) - sampleSat(lx1, ly0) + sampleSat(lx0, ly0)) * invBoxArea;
+                strip[outRow + u2] = val > 1.0 ? 1.0 : (val < 0.0 ? 0.0 : val);
+            }
+        }
+
+        return {
+            data: strip,
+            height: stripH,
+            width: wStrip,
+            bins: wStrip >> 2,
+            xOrigin: xOrigin,
+            pxPerCol: pxPerCol
+        };
+    }
+
+    function decodeFcnLogitsToProbsDx(rawData, bins) {
+        var probs = new Float32Array(bins);
+        var dx = new Float32Array(bins);
+        for (var k = 0; k < bins; k++) {
+            var logit = rawData[k * 2];
+            if (logit > 30) logit = 30;
+            else if (logit < -30) logit = -30;
+            probs[k] = 1.0 / (1.0 + Math.exp(-logit));
+            dx[k] = 0.6 * Math.tanh(rawData[k * 2 + 1]);
+        }
+        return { probs: probs, dx: dx, bins: bins };
+    }
+
+    function createFcnRuntime(options) {
+        options = options || {};
+        var configName = options.configName || 'BarlineFcnOnnxConfig';
+        var logPrefix = options.logPrefix || 'BarlineFcnCNN';
+        var state = {
+            metadata: null,
+            metadataPromise: null,
+            session: null,
+            sessionPromise: null,
+            workerPool: null,
+            backend: null,
+            failed: false
+        };
+
+        function getConfig() {
+            return global[configName] || null;
+        }
+
+        function resolveAbsoluteUrl(url) {
+            if (!url) return url;
+            try {
+                if (global.location && global.location.href) {
+                    return new URL(url, global.location.href).href;
+                }
+            } catch (_err) { /* keep raw url */ }
+            return url;
+        }
+
+        async function getMetadata() {
+            if (state.metadata) return state.metadata;
+            if (state.failed) return null;
+            var config = getConfig();
+            if (!config || !config.enabled) return null;
+            if (!config.metadataUrl || typeof fetch !== 'function') {
+                state.metadata = config.metadata || {
+                    architecture: 'stride4_1d_fcn',
+                    strip_height: 64,
+                    horizontal_stride: 4,
+                    input_mode: 'binary_box'
+                };
+                return state.metadata;
+            }
+            if (!state.metadataPromise) {
+                state.metadataPromise = fetch(config.metadataUrl, { cache: 'no-store' })
+                    .then(function (resp) {
+                        if (!resp.ok) throw new Error('Metadata HTTP ' + resp.status);
+                        return resp.json();
+                    })
+                    .then(function (meta) {
+                        state.metadata = meta;
+                        return meta;
+                    })
+                    .catch(function (err) {
+                        console.warn(logPrefix + ' metadata load failed:', err);
+                        state.metadata = config.metadata || {
+                            architecture: 'stride4_1d_fcn',
+                            strip_height: 64,
+                            horizontal_stride: 4,
+                            input_mode: 'binary_box'
+                        };
+                        return state.metadata;
+                    });
+            }
+            return state.metadataPromise;
+        }
+
+        async function createFcnWasmWorkerPool(config, modelBytes) {
+            if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL !== 'function' || typeof URL.createObjectURL !== 'function') {
+                return null;
+            }
+            if (config.useWorkerPool === false) return null;
+            var hc = (global.navigator && Number(global.navigator.hardwareConcurrency)) || 4;
+            var requestedWorkers = Number(config.wasmWorkers);
+            var workerCount = (isFinite(requestedWorkers) && requestedWorkers > 0)
+                ? Math.floor(requestedWorkers)
+                : Math.max(1, Math.min(Math.ceil(hc / 2), 6));
+            var ortUrl = resolveAbsoluteUrl(config.ortWasmScriptUrl || (config.wasmRoot ? config.wasmRoot + 'ort.wasm.min.js' : null));
+            var wasmRootUrl = resolveAbsoluteUrl(config.wasmRoot || '');
+            if (!ortUrl || !wasmRootUrl) return null;
+
+            var wasmBytes = null;
+            if (typeof fetch === 'function') {
+                try {
+                    var wasmResp = await fetch(wasmRootUrl + 'ort-wasm-simd-threaded.wasm');
+                    if (wasmResp.ok) wasmBytes = await wasmResp.arrayBuffer();
+                } catch (_err) { /* ignore */ }
+            }
+
+            var workerSource = [
+                'self.onmessage = async function (event) {',
+                '  var msg = event.data;',
+                '  try {',
+                '    if (msg.type === "init") {',
+                '      importScripts(msg.ortUrl);',
+                '      if (self.ort && self.ort.env && self.ort.env.wasm) {',
+                '        self.ort.env.wasm.wasmPaths = msg.wasmRoot;',
+                '        self.ort.env.wasm.numThreads = 1;',
+                '        if (msg.wasmBuffer) self.ort.env.wasm.wasmBinary = new Uint8Array(msg.wasmBuffer);',
+                '      }',
+                '      self._session = await self.ort.InferenceSession.create(new Uint8Array(msg.modelBuffer), {',
+                '        executionProviders: ["wasm"],',
+                '        graphOptimizationLevel: "all"',
+                '      });',
+                '      self._inputName = self._session.inputNames[0];',
+                '      self._outputName = self._session.outputNames[0];',
+                '      self.postMessage({ type: "ready" });',
+                '      return;',
+                '    }',
+                '    if (msg.type === "run") {',
+                '      var data = new Float32Array(msg.buffer);',
+                '      var tensor = new self.ort.Tensor("float32", data, [1, msg.stripHeight, msg.stripWidth, 1]);',
+                '      var feeds = {};',
+                '      feeds[self._inputName] = tensor;',
+                '      var outputs = await self._session.run(feeds, [self._outputName]);',
+                '      var outData = outputs[self._outputName].data;',
+                '      var result = new Float32Array(outData.length);',
+                '      result.set(outData);',
+                '      self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                '    }',
+                '  } catch (err) {',
+                '    self.postMessage({ type: "error", id: msg && msg.id, message: err && err.message ? err.message : String(err) });',
+                '  }',
+                '};'
+            ].join('\n');
+
+            var blobUrl = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+            var workers = [];
+            var idleWorkers = [];
+            var queue = [];
+            var nextJobId = 1;
+            var destroyed = false;
+
+            function destroyAll() {
+                destroyed = true;
+                for (var i = 0; i < workers.length; i++) {
+                    try { workers[i].worker.terminate(); } catch (_e) { /* ignore */ }
+                }
+                workers = [];
+                idleWorkers = [];
+                try { URL.revokeObjectURL(blobUrl); } catch (_e) { /* ignore */ }
+            }
+
+            function pump() {
+                while (!destroyed && idleWorkers.length > 0 && queue.length > 0) {
+                    var slot = idleWorkers.shift();
+                    var job = queue.shift();
+                    slot.currentJob = job;
+                    slot.worker.postMessage({
+                        type: 'run',
+                        id: job.id,
+                        stripHeight: job.stripHeight,
+                        stripWidth: job.stripWidth,
+                        buffer: job.buffer
+                    }, [job.buffer]);
+                }
+            }
+
+            var initPromises = [];
+            for (var w = 0; w < workerCount; w++) {
+                initPromises.push(new Promise(function (resolve, reject) {
+                    var worker;
+                    try { worker = new Worker(blobUrl); } catch (err) { reject(err); return; }
+                    var slot = { worker: worker, currentJob: null };
+                    var initialized = false;
+                    workers.push(slot);
+                    worker.onerror = function (errEvent) {
+                        var err = new Error(errEvent && errEvent.message ? errEvent.message : 'FCN Worker error');
+                        if (!initialized) reject(err);
+                        else if (slot.currentJob) {
+                            var fj = slot.currentJob;
+                            slot.currentJob = null;
+                            fj.reject(err);
+                        }
+                    };
+                    worker.onmessage = function (event) {
+                        var msg = event.data;
+                        if (!initialized) {
+                            if (msg && msg.type === 'ready') {
+                                initialized = true;
+                                idleWorkers.push(slot);
+                                resolve(slot);
+                            } else {
+                                reject(new Error(msg && msg.message ? msg.message : 'FCN Worker init failed'));
+                            }
+                            return;
+                        }
+                        var job = slot.currentJob;
+                        slot.currentJob = null;
+                        if (!destroyed) idleWorkers.push(slot);
+                        if (job) {
+                            if (msg && msg.type === 'result') job.resolve(new Float32Array(msg.buffer));
+                            else job.reject(new Error(msg && msg.message ? msg.message : 'FCN Worker run failed'));
+                        }
+                        pump();
+                    };
+                    var bytesCopy = modelBytes.slice(0);
+                    var transfers = [bytesCopy];
+                    var wasmCopy = null;
+                    if (wasmBytes) {
+                        wasmCopy = (w === workerCount - 1) ? wasmBytes : wasmBytes.slice(0);
+                        transfers.push(wasmCopy);
+                    }
+                    worker.postMessage({
+                        type: 'init',
+                        ortUrl: ortUrl,
+                        wasmRoot: wasmRootUrl,
+                        modelBuffer: bytesCopy,
+                        wasmBuffer: wasmCopy
+                    }, transfers);
+                }));
+            }
+
+            return Promise.all(initPromises).then(function () {
+                return {
+                    workerCount: workerCount,
+                    runStrip: function (stripData, stripHeight, stripWidth) {
+                        return new Promise(function (resolve, reject) {
+                            if (destroyed) { reject(new Error('FCN worker pool destroyed')); return; }
+                            var copy = new Float32Array(stripData.length);
+                            copy.set(stripData);
+                            queue.push({
+                                id: nextJobId++,
+                                stripHeight: stripHeight,
+                                stripWidth: stripWidth,
+                                buffer: copy.buffer,
+                                resolve: resolve,
+                                reject: reject
+                            });
+                            pump();
+                        });
+                    },
+                    destroy: destroyAll
+                };
+            }).catch(function (err) {
+                destroyAll();
+                console.warn(logPrefix + ' WASM worker pool unavailable:', err && err.message ? err.message : err);
+                return null;
+            });
+        }
+
+        async function getSession() {
+            if (state.workerPool || state.session) return state.workerPool || state.session;
+            if (state.failed) return null;
+            var config = getConfig();
+            if (!config || !config.enabled || !config.modelUrl || !global.ort || !global.ort.InferenceSession) {
+                return null;
+            }
+            if (!state.sessionPromise) {
+                state.sessionPromise = (async function () {
+                    await getMetadata();
+                    var modelBytes = null;
+                    if (typeof fetch === 'function') {
+                        try {
+                            var resp = await fetch(config.modelUrl);
+                            if (resp.ok) modelBytes = await resp.arrayBuffer();
+                        } catch (_e) { /* fallback */ }
+                    }
+                    if (modelBytes) {
+                        var pool = await createFcnWasmWorkerPool(config, modelBytes);
+                        if (pool) {
+                            state.workerPool = pool;
+                            state.backend = 'wasm-pool(' + pool.workerCount + 'w x 1t)';
+                            return pool;
+                        }
+                    }
+                    var hc = (global.navigator && Number(global.navigator.hardwareConcurrency)) || 4;
+                    var requestedThreads = config.wasmThreads || Math.max(1, Math.min(hc, 8));
+                    var threadCounts = [];
+                    if (global.crossOriginIsolated === true && requestedThreads > 1) {
+                        threadCounts.push(requestedThreads);
+                    }
+                    threadCounts.push(1);
+                    for (var i = 0; i < threadCounts.length; i++) {
+                        try {
+                            if (global.ort.env && global.ort.env.wasm) {
+                                if (config.wasmRoot) global.ort.env.wasm.wasmPaths = resolveAbsoluteUrl(config.wasmRoot);
+                                global.ort.env.wasm.numThreads = threadCounts[i];
+                            }
+                            var src = modelBytes ? new Uint8Array(modelBytes) : config.modelUrl;
+                            var sess = await global.ort.InferenceSession.create(src, {
+                                executionProviders: ['wasm'],
+                                graphOptimizationLevel: 'all'
+                            });
+                            state.session = sess;
+                            state.backend = 'wasm(' + threadCounts[i] + 't)';
+                            return sess;
+                        } catch (err) {
+                            console.warn(logPrefix + ' ONNX init failed:', err && err.message ? err.message : err);
+                        }
+                    }
+                    state.failed = true;
+                    return null;
+                })();
+            }
+            return state.sessionPromise;
+        }
+
+        async function getResources() {
+            var res = await Promise.all([getMetadata(), getSession()]);
+            if (!res[0] || !res[1]) return null;
+            return { metadata: res[0], session: state.session, workerPool: state.workerPool };
+        }
+
+        async function inferStripAsync(stripData, stripHeight, stripWidth) {
+            var resources = await getResources();
+            if (!resources) return null;
+            var bins = stripWidth >> 2;
+            var rawOut;
+            if (resources.workerPool) {
+                rawOut = await resources.workerPool.runStrip(stripData, stripHeight, stripWidth);
+            } else {
+                var sess = resources.session;
+                var feeds = {};
+                feeds[sess.inputNames[0]] = new global.ort.Tensor('float32', stripData, [1, stripHeight, stripWidth, 1]);
+                var outputs = await sess.run(feeds, [sess.outputNames[0]]);
+                rawOut = outputs[sess.outputNames[0]].data;
+            }
+            return decodeFcnLogitsToProbsDx(rawOut, bins);
+        }
+
+        async function inferStripsBatchAsync(strips) {
+            var resources = await getResources();
+            if (!resources) return null;
+            if (!strips || !strips.length) return [];
+            if (resources.workerPool) {
+                return Promise.all(strips.map(function (st) {
+                    if (!st) return Promise.resolve(null);
+                    return resources.workerPool.runStrip(st.data, st.height, st.width).then(function (rawOut) {
+                        return decodeFcnLogitsToProbsDx(rawOut, st.width >> 2);
+                    });
+                }));
+            }
+            var results = new Array(strips.length);
+            var sess = resources.session;
+            var inName = sess.inputNames[0];
+            var outName = sess.outputNames[0];
+            for (var i = 0; i < strips.length; i++) {
+                var st = strips[i];
+                if (!st) { results[i] = null; continue; }
+                var feeds = {};
+                feeds[inName] = new global.ort.Tensor('float32', st.data, [1, st.height, st.width, 1]);
+                var outputs = await sess.run(feeds, [outName]);
+                results[i] = decodeFcnLogitsToProbsDx(outputs[outName].data, st.width >> 2);
+            }
+            return results;
+        }
+
+        return {
+            extractRectifiedAreaStrip: extractRectifiedAreaStrip,
+            decodeFcnLogitsToProbsDx: decodeFcnLogitsToProbsDx,
+            inferStripAsync: inferStripAsync,
+            inferStripsBatchAsync: inferStripsBatchAsync,
+            loadAsync: async function () {
+                return getResources();
+            },
+            getMetadataSync: function () {
+                return state.metadata;
+            },
+            isOnnxConfigured: function () {
+                var config = getConfig();
+                return !!(config && config.enabled);
+            },
+            getBackendInfo: function () {
+                return state.backend || (state.failed ? 'failed' : 'uninitialized');
+            }
+        };
+    }
+
+    global.extractRectifiedAreaStrip = extractRectifiedAreaStrip;
+    global.createFcnRuntime = createFcnRuntime;
+    global.BarlineFcnCNN = createFcnRuntime({
+        configName: 'BarlineFcnOnnxConfig',
+        logPrefix: 'BarlineFcnCNN'
+    });
     global.createPatchCnnRuntime = createPatchCnnRuntime;
     global.BarlinePatchCNN = createPatchCnnRuntime({
         modelDataName: 'BarlinePatchCnnModelData',
         configName: 'BarlinePatchCnnOnnxConfig',
         logPrefix: 'BarlinePatchCNN'
     });
-})(window);
+})(typeof window !== 'undefined' ? window : globalThis);

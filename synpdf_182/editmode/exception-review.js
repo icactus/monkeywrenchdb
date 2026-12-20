@@ -6,7 +6,10 @@
         tight: {
             label: 'Tight',
             acceptBelow: 0.90,
+            acceptMinContinuity: 0,
             rejectAbove: 0.15,
+            possibleBarMinScore: 1.01,
+            possibleRestMinProb: 1.01,
             includeNms: true,
             includeWide: false,
             includeNarrow: true,
@@ -16,7 +19,10 @@
         balanced: {
             label: 'Balanced',
             acceptBelow: 0.98,
-            rejectAbove: 0.08,
+            acceptMinContinuity: 0.50,
+            rejectAbove: 0.05,
+            possibleBarMinScore: 0.75,
+            possibleRestMinProb: 0.40,
             includeNms: true,
             includeWide: true,
             includeNarrow: true,
@@ -26,7 +32,10 @@
         thorough: {
             label: 'Thorough',
             acceptBelow: 0.995,
+            acceptMinContinuity: 0.58,
             rejectAbove: 0.02,
+            possibleBarMinScore: 0.534,
+            possibleRestMinProb: 0.40,
             includeNms: true,
             includeWide: true,
             includeNarrow: true,
@@ -146,7 +155,7 @@
             !system.tacetXs?.some(x => x > bars[i - 1] && x < bars[i]);
     }
 
-    function possibleBarlineItems(system, bars, sig, page, systemIndex, width, dismissed, existingXs) {
+    function possibleBarlineItems(system, bars, sig, page, systemIndex, width, dismissed, existingXs, minScore) {
         if (system.autoFullScore || system.trainingDivisi) return [];
         const items = [];
         const spatium = estimateSpatium(system.autoDivisi?.staves?.[0] || system, sig, width);
@@ -164,6 +173,7 @@
         }
         let last = -Infinity;
         for (const { x, bridge, s } of candidates) {
+            if (!bridge && Number.isFinite(minScore) && Number.isFinite(s) && s < minScore) continue;
             const i = bars.findIndex(b => Math.abs(b) > x);
             if (!isUnsplitSpan(system, bars, i) || x - bars[i - 1] < 2 * spatium || bars[i] - x < 2 * spatium ||
                 Math.abs(x - last) < 2 * spatium) continue;
@@ -221,7 +231,7 @@
                 detail: 'Check for a rest count above, below or between the staves. Type the printed count and press Enter, or press X to skip.' });
         }
 
-        items.push(...possibleBarlineItems(system, bars, sig, page, systemIndex, width, dismissed, null));
+        items.push(...possibleBarlineItems(system, bars, sig, page, systemIndex, width, dismissed, null, 0.534));
         const shortEnd = shortEndingItem(system, bars, sig, page, systemIndex, width, dismissed);
         if (shortEnd) items.push(shortEnd);
         return items;
@@ -477,7 +487,9 @@
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
                         const liveBar = internal.find(bx => Math.abs(bx - entry.x) <= matchTol);
                         if (liveBar === undefined) continue;
-                        const pKeep = clampProb(entry.s, 1e-4, 0.9999);
+                        const lowCont = Number.isFinite(entry.c) && entry.c < 0.50;
+                        let pKeep = clampProb(entry.s, 1e-4, 0.9999);
+                        if (lowCont) pKeep = Math.min(pKeep, clampProb(entry.c, 0.15, 0.75));
                         const id = `p${pageNumber}:s${systemIndex}:low_accept:${Math.round(liveBar)}`;
                         pushVar(id, [
                             { delta: 0, w: pKeep },
@@ -489,11 +501,14 @@
                             systemIndex,
                             x: liveBar,
                             score: entry.s,
+                            continuity: Number.isFinite(entry.c) ? entry.c : undefined,
                             threshold: barThreshold,
                             spatium,
-                            risk: 1 - entry.s,
-                            label: 'Low-confidence barline',
-                            detail: `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${(barThreshold * 100).toFixed(1)}%). Keep if real or remove if false.`
+                            risk: Math.max(1 - entry.s, lowCont ? (1 - entry.c) * 0.75 : 0),
+                            label: lowCont && entry.s >= 0.98 ? 'Broken/non-vertical barline' : 'Low-confidence barline',
+                            detail: lowCont && entry.s >= 0.98
+                                ? `Stroke continuity ${(entry.c * 100).toFixed(0)}% despite ${(entry.s * 100).toFixed(1)}% CNN score. Check for a dashed barline, time signature, or broken ink.`
+                                : `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${(barThreshold * 100).toFixed(1)}%). Keep if real or remove if false.`
                         }));
                     }
                 }
@@ -928,11 +943,13 @@
                 // Defer per-barline / per-measure flags on this system until its system grouping is confirmed or split
                 if (hasPendingSystemCheck) continue;
 
-                // 1. Low-confidence accepted barlines
+                // 1. Low-confidence or broken/non-vertical accepted barlines
                 if (sig && Array.isArray(sig.acc)) {
                     for (const entry of sig.acc) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
-                        if (entry.s >= preset.acceptBelow) continue;
+                        const lowScore = entry.s < preset.acceptBelow;
+                        const lowCont = Number.isFinite(entry.c) && preset.acceptMinContinuity > 0 && entry.c < preset.acceptMinContinuity;
+                        if (!lowScore && !lowCont) continue;
                         const liveBar = internal.find(bx => Math.abs(bx - entry.x) <= matchTol);
                         if (liveBar === undefined) continue; // User already removed it
                         const id = `p${pageNumber}:s${systemIndex}:low_accept:${Math.round(liveBar)}`;
@@ -945,11 +962,14 @@
                             systemIndex,
                             x: liveBar,
                             score: entry.s,
+                            continuity: Number.isFinite(entry.c) ? entry.c : undefined,
                             threshold: sig.t || 0.534,
                             spatium,
-                            risk: 1 - entry.s,
-                            label: 'Low-confidence barline',
-                            detail: `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${((sig.t || 0.534) * 100).toFixed(1)}%). Keep if real or remove if false.`
+                            risk: Math.max(1 - entry.s, lowCont ? (1 - entry.c) * 0.75 : 0),
+                            label: lowScore ? 'Low-confidence barline' : 'Broken/non-vertical barline',
+                            detail: lowScore
+                                ? `CNN score ${(entry.s * 100).toFixed(1)}% (cutoff ${((sig.t || 0.534) * 100).toFixed(1)}%). Keep if real or remove if false.`
+                                : `Stroke continuity ${(entry.c * 100).toFixed(0)}% despite ${(entry.s * 100).toFixed(1)}% CNN score. Check for a dashed barline, time signature, or broken ink.`
                         });
                     }
                 }
@@ -1010,7 +1030,7 @@
                     }
                 }
                 if (presetName !== 'tight' && Array.isArray(sig?.possibleBars) && sig.possibleBars.length) {
-                    items.push(...possibleBarlineItems(system, bars, sig, pageNumber, systemIndex, width, dismissed, rejectedXs));
+                    items.push(...possibleBarlineItems(system, bars, sig, pageNumber, systemIndex, width, dismissed, rejectedXs, preset.possibleBarMinScore));
                 }
 
                 // 4. Narrow & wide measure anomalies (always live from current bxs, ignoring virtual restSplitXs)
@@ -1134,6 +1154,35 @@
                         });
                     }
                 }
+                if (sig && Array.isArray(sig.possibleRests) && Number.isFinite(preset.possibleRestMinProb) && preset.possibleRestMinProb <= 1) {
+                    const mmrSeen = new Set((sig.mmr || []).map(e => `${Math.round(e.x0)}:${Math.round(e.x1)}`));
+                    for (const entry of sig.possibleRests) {
+                        if (!entry || !Number.isFinite(entry.x0) || !Number.isFinite(entry.x1) || !Number.isFinite(entry.p)) continue;
+                        if (entry.p < preset.possibleRestMinProb) continue;
+                        const bi = bars.findIndex(x => Math.abs(x - entry.x1) < 1);
+                        if (!isUnsplitSpan(system, bars, bi) || Math.abs(bars[bi - 1] - entry.x0) >= 1) continue;
+                        const x0 = bars[bi - 1], x1 = bars[bi];
+                        if (mmrSeen.has(`${Math.round(x0)}:${Math.round(x1)}`)) continue;
+                        const id = `p${pageNumber}:s${systemIndex}:mmr:${Math.round(x0)}:${Math.round(x1)}`;
+                        if (dismissed.has(id)) continue;
+                        items.push({
+                            id,
+                            kind: 'mmr_tacet',
+                            page: pageNumber,
+                            systemIndex,
+                            x: (x0 + x1) / 2,
+                            x0,
+                            x1,
+                            mmrCount: 0,
+                            mmrCurrentCount: 1,
+                            mmrProb: entry.p,
+                            spatium,
+                            risk: entry.p,
+                            label: 'Possible multimeasure rest',
+                            detail: `Rest presence score ${(entry.p * 100).toFixed(0)}% with no readable numeral. Type the printed count and press Enter, or press X to skip.`
+                        });
+                    }
+                }
 
                 // 5. Structural staff flags
                 if (preset.includeStructural) {
@@ -1192,7 +1241,7 @@
                 const newlySurfaced = [];
 
                 for (const entry of solved.posteriors.values()) {
-                    const actionable = entry.posterior >= 0.12 || (entry.inMap && entry.posterior >= 0.05);
+                    const actionable = entry.posterior >= 0.10 || (entry.inMap && entry.posterior >= 0.05);
                     if (!actionable) continue;
                     const existing = itemsById.get(entry.id);
                     if (existing) {
@@ -2285,6 +2334,66 @@
         });
     }
 
+    async function refreshSystemMmrAfterBarEdit(metrics, pageNumber, systemIndex, editedX) {
+        if (!Array.isArray(metrics) || !(metrics[0] > 0) || !Number.isFinite(editedX)) return false;
+        const mmrApi = typeof window !== 'undefined' ? window.SynpdfMultimeasureRestDetect : null;
+        if (!mmrApi || typeof mmrApi.detectPage !== 'function') return false;
+        if (typeof mmrApi.isAvailable === 'function' && !mmrApi.isAvailable()) return false;
+        const page = metrics[pageNumber];
+        const system = page?.cxs?.[systemIndex];
+        const bars = page?.bxs?.[systemIndex];
+        if (!system || !Array.isArray(bars) || bars.length < 2) return false;
+        try {
+            const metricWidth = metrics[0];
+            const pageCanvas = await renderPdfPageOffscreen(pageNumber, metricWidth);
+            if (!pageCanvas) return false;
+            const ctx = pageCanvas.getContext('2d', { willReadFrequently: true });
+            const pixelData = ctx.getImageData(0, 0, pageCanvas.width, pageCanvas.height).data;
+            const restSplits = new Set((system.restSplitXs || []).map(v => Math.round(Math.abs(v) * 10) / 10));
+            const printedBars = bars.filter((bx, idx) =>
+                idx === 0 || idx === bars.length - 1 || !restSplits.has(Math.round(Math.abs(bx) * 10) / 10)
+            );
+            if (printedBars.length < 2) return false;
+            const sysClone = JSON.parse(JSON.stringify(system));
+            delete sysClone.restSplitXs;
+            const tmpPage = { cxs: [sysClone], bxs: [printedBars.slice()], reviewSignals: [null] };
+            await mmrApi.detectPage({ data: pixelData, width: pageCanvas.width, height: pageCanvas.height }, tmpPage, metricWidth, { autoApply: false });
+            const newSig = tmpPage.reviewSignals?.[0];
+            if (!newSig) return false;
+            const curPage = getMetrics()?.[pageNumber];
+            if (!curPage || curPage.cxs?.[systemIndex] !== system) return false;
+            if (!Array.isArray(curPage.reviewSignals)) {
+                curPage.reviewSignals = new Array(curPage.cxs.length).fill(null);
+            }
+            const dstSig = curPage.reviewSignals[systemIndex] || (curPage.reviewSignals[systemIndex] = {
+                t: 0.534, sp: estimateSpatium(system, null, metricWidth), gap: 0, trim: 0, divisi: 0, acc: [], rej: [], nms: []
+            });
+            const touchesEdit = (e) => e && Number.isFinite(e.x0) && Number.isFinite(e.x1) &&
+                (Math.abs(e.x0 - editedX) <= 3 || Math.abs(e.x1 - editedX) <= 3 || (e.x0 < editedX && editedX < e.x1));
+            const mergeSpanList = (key, incoming) => {
+                if (!Array.isArray(incoming) || !incoming.length) return false;
+                const kept = (Array.isArray(dstSig[key]) ? dstSig[key] : []).filter(e => !touchesEdit(e));
+                let addedAny = false;
+                for (const entry of incoming) {
+                    if (!touchesEdit(entry)) continue;
+                    kept.push(entry);
+                    addedAny = true;
+                }
+                if (addedAny) dstSig[key] = kept;
+                return addedAny;
+            };
+            const changedMmr = mergeSpanList('mmr', newSig.mmr);
+            const changedPos = mergeSpanList('possibleRests', newSig.possibleRests);
+            if (changedMmr || changedPos) {
+                recomputeQueue(false);
+                if (state.open) renderDialog();
+                updateTriggerButton();
+                return true;
+            }
+        } catch (_err) { /* optional live MMR refresh after barline edit */ }
+        return false;
+    }
+
     function actAddCandidate() {
         const item = getActiveItem();
         if (!item) return;
@@ -2318,6 +2427,7 @@
                 xJson: res.addedX,
                 yJson: Math.round((bounds.top + bounds.bottom) / 2)
             });
+            refreshSystemMmrAfterBarEdit(metrics, item.page, item.systemIndex, res.addedX);
         } else {
             recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed' });
         }
@@ -2364,6 +2474,7 @@
                 xJson: res.removedX,
                 yJson: Math.round((bounds.top + bounds.bottom) / 2)
             });
+            refreshSystemMmrAfterBarEdit(metrics, item.page, item.systemIndex, res.removedX);
         } else {
             recordUndo({ type: 'dismiss', id: item.id, stat: 'confirmed' });
         }
@@ -2765,15 +2876,29 @@
             const bars = [];
             const signals = [];
             const diagnosticsList = [];
-            const cnnThreshold = 0.534;
-            if (window.BarlinePatchCNN?.loadAsync) {
+            let useFcn = false;
+            let cnnThreshold = 0.534;
+            let fcnInputMode = 'gray_box';
+            if (window.BarlineFcnCNN?.isOnnxConfigured?.() && window.BarlineDetectV2?.findBarLinesFcnAsync) {
+                try {
+                    const fcnRes = await window.BarlineFcnCNN.loadAsync();
+                    if (fcnRes) {
+                        useFcn = true;
+                        cnnThreshold = (fcnRes.metadata && typeof fcnRes.metadata.threshold === 'number') ? fcnRes.metadata.threshold : 0.45;
+                        if (fcnRes.metadata && fcnRes.metadata.input_mode) fcnInputMode = fcnRes.metadata.input_mode;
+                    }
+                } catch (_e) { /* fall back to patch CNN */ }
+            }
+            if (!useFcn && window.BarlinePatchCNN?.loadAsync) {
                 try { await window.BarlinePatchCNN.loadAsync(); } catch (_e) { /* already loaded */ }
             }
             for (let i = 0; i < staves.length; i++) {
                 const diag = [];
-                const opts = { classifierMode: 'cnn_only', allowV1Fallback: false, cnnThreshold, diagnostics: diag, perfStats: {} };
+                const opts = { classifierMode: 'cnn_only', allowV1Fallback: false, cnnThreshold, fcnInputMode, reviewMinScore: 0.02, diagnostics: diag, perfStats: {} };
                 let detected = null;
-                if (window.BarlineDetectV2?.findBarLinesCnnOnlyAsync) {
+                if (useFcn) {
+                    detected = await window.BarlineDetectV2.findBarLinesFcnAsync(staves[i], stride, pixelData, image.width, opts);
+                } else if (window.BarlineDetectV2?.findBarLinesCnnOnlyAsync) {
                     detected = await window.BarlineDetectV2.findBarLinesCnnOnlyAsync(staves[i], stride, pixelData, image.width, opts);
                 } else if (window.BarlineDetectV2?.findBarLinesV2) {
                     detected = await window.BarlineDetectV2.findBarLinesV2(staves[i], stride, pixelData, image.width, opts);
@@ -2788,6 +2913,19 @@
                 } else {
                     signals.push(null);
                 }
+            }
+
+            if (window.SynpdfMultimeasureRestDetect?.detectPage &&
+                (!window.SynpdfMultimeasureRestDetect.isAvailable || window.SynpdfMultimeasureRestDetect.isAvailable())) {
+                try {
+                    const mmrSlice = { cxs: staves, bxs: bars, reviewSignals: signals };
+                    await window.SynpdfMultimeasureRestDetect.detectPage(
+                        { data: pixelData, width: image.width, height: image.height },
+                        mmrSlice,
+                        metricWidth,
+                        { autoApply: true }
+                    );
+                } catch (_mmrErr) { /* optional MMR refresh after divisi split */ }
             }
 
             const beforeMetrics = snapshotMetricsForJumpRebase(metrics);

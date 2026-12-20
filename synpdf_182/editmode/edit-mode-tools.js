@@ -1871,7 +1871,14 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
             }
         }
         if (best && bestDist <= matchTol) {
-            accepted.push({ x: round1(fx), s: round4(best.cnnScore) });
+            var accEntry = { x: round1(fx), s: round4(best.cnnScore) };
+            var rawCont = best.features && Number.isFinite(best.features.strokeContinuity)
+                ? best.features.strokeContinuity
+                : null;
+            if (rawCont !== null && rawCont < 0.75) {
+                accEntry.c = round4(rawCont);
+            }
+            accepted.push(accEntry);
         }
     }
 
@@ -6863,6 +6870,9 @@ $(document).ready(function () {
 
                     var modelUrl = resolveUrl(cfg.modelUrl);
                     var metaUrl = cfg.metadataUrl ? resolveUrl(cfg.metadataUrl) : null;
+                    var fcnCfg = typeof window !== 'undefined' ? window.BarlineFcnOnnxConfig : null;
+                    var fcnModelUrl = (fcnCfg && fcnCfg.enabled && fcnCfg.modelUrl) ? resolveUrl(fcnCfg.modelUrl) : null;
+                    var fcnMetaUrl = (fcnCfg && fcnCfg.enabled && fcnCfg.metadataUrl) ? resolveUrl(fcnCfg.metadataUrl) : null;
                     var divisiCfg = typeof window !== 'undefined' ? window.DivisiCnnOnnxConfig : null;
                     var divisiDetectUrl = findLoadedScriptUrl('divisi-cnn-detect.js');
                     var fsCfg = typeof window !== 'undefined' ? window.FullScoreCnnOnnxConfig : null;
@@ -6893,7 +6903,9 @@ $(document).ready(function () {
                         fsBreakUrl ? fetch(fsBreakUrl).catch(function () { return null; }) : Promise.resolve(null),
                         fsBreakMetaUrl ? fetch(fsBreakMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null),
                         fsBarUrl ? fetch(fsBarUrl).catch(function () { return null; }) : Promise.resolve(null),
-                        fsBarMetaUrl ? fetch(fsBarMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null)
+                        fsBarMetaUrl ? fetch(fsBarMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null),
+                        fcnModelUrl ? fetch(fcnModelUrl).catch(function () { return null; }) : Promise.resolve(null),
+                        fcnMetaUrl ? fetch(fcnMetaUrl, { cache: 'no-store' }).catch(function () { return null; }) : Promise.resolve(null)
                     ]);
                     if (!resps[0].ok || !resps[1].ok || !resps[2].ok) {
                         throw new Error('Failed to fetch page worker assets');
@@ -6914,6 +6926,8 @@ $(document).ready(function () {
                     var fsBreakMeta = (resps[12] && resps[12].ok) ? await resps[12].json() : null;
                     var fsBarBytes = (resps[13] && resps[13].ok) ? await resps[13].arrayBuffer() : null;
                     var fsBarMeta = (resps[14] && resps[14].ok) ? await resps[14].json() : null;
+                    var fcnModelBytes = (resps[15] && resps[15].ok) ? await resps[15].arrayBuffer() : null;
+                    var fcnMeta = (resps[16] && resps[16].ok) ? await resps[16].json() : null;
 
                     var hc = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
                     var workerCount = Math.max(1, Math.min(Math.ceil(hc / 2), 6));
@@ -6928,6 +6942,8 @@ $(document).ready(function () {
                         'self.witArr$$module$synpdf = [];',
                         'self._barlineSession = null;',
                         'self._barlineMeta = null;',
+                        'self._fcnSession = null;',
+                        'self._fcnMeta = null;',
                         'self._mmrPresSession = null;',
                         'self._mmrDigSession = null;',
                         'self._divPairSession = null;',
@@ -6995,6 +7011,38 @@ $(document).ready(function () {
                         '        self._fsBarSession = await self.ort.InferenceSession.create(new Uint8Array(msg.fsBarBuffer), {',
                         '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
                         '        });',
+                        '      }',
+                        '      self._fcnMeta = msg.fcnMeta || null;',
+                        '      if (msg.fcnModelBuffer) {',
+                        '        self._fcnSession = await self.ort.InferenceSession.create(new Uint8Array(msg.fcnModelBuffer), {',
+                        '          executionProviders: ["wasm"], graphOptimizationLevel: "all"',
+                        '        });',
+                        '        var stripFn = self.BarlineFcnCNN && self.BarlineFcnCNN.extractRectifiedAreaStrip;',
+                        '        var decodeFn = self.BarlineFcnCNN && self.BarlineFcnCNN.decodeFcnLogitsToProbsDx;',
+                        '        self.BarlineFcnCNN = {',
+                        '          extractRectifiedAreaStrip: stripFn,',
+                        '          decodeFcnLogitsToProbsDx: decodeFn,',
+                        '          isOnnxConfigured: function () { return true; },',
+                        '          getMetadataSync: function () { return self._fcnMeta; },',
+                        '          inferStripAsync: async function (stripData, stripH, stripW) {',
+                        '            var fs = self._fcnSession, ff = {};',
+                        '            ff[fs.inputNames[0]] = new self.ort.Tensor("float32", stripData, [1, stripH, stripW, 1]);',
+                        '            var fo = await fs.run(ff, [fs.outputNames[0]]);',
+                        '            return decodeFn(fo[fs.outputNames[0]].data, stripW >> 2);',
+                        '          },',
+                        '          inferStripsBatchAsync: async function (strips) {',
+                        '            var fs = self._fcnSession, inN = fs.inputNames[0], outN = fs.outputNames[0];',
+                        '            var outList = new Array(strips.length);',
+                        '            for (var si = 0; si < strips.length; si++) {',
+                        '              var st = strips[si];',
+                        '              if (!st) { outList[si] = null; continue; }',
+                        '              var ff = {}; ff[inN] = new self.ort.Tensor("float32", st.data, [1, st.height, st.width, 1]);',
+                        '              var fo = await fs.run(ff, [outN]);',
+                        '              outList[si] = decodeFn(fo[outN].data, st.width >> 2);',
+                        '            }',
+                        '            return outList;',
+                        '          }',
+                        '        };',
                         '      }',
                         '      var cropFn = self.BarlinePatchCNN.cropCandidatePatch;',
                         '      self.BarlinePatchCNN = {',
@@ -7119,6 +7167,9 @@ $(document).ready(function () {
                         '      var detectionJobs = await buildDivisiDetectionJobsAsync(systemsForDetection, pageData.bxs, pageImageData, pageData.divisiSingles, divCnnOpts);',
                         '      systemsForDetection = detectionJobs.map(function (job) { return job.system; });',
                         '      var cnnThreshold = msg.cnnThreshold != null ? msg.cnnThreshold : 0.534;',
+                        '      var useFcn = !!(self._fcnSession && typeof BarlineDetectV2.findPageBarLinesFcnAsync === "function");',
+                        '      var activeBarThreshold = useFcn ? ((self._fcnMeta && typeof self._fcnMeta.threshold === "number") ? self._fcnMeta.threshold : 0.45) : cnnThreshold;',
+                        '      var fcnInputMode = (self._fcnMeta && self._fcnMeta.input_mode) ? self._fcnMeta.input_mode : "gray_box";',
                         '      var systemDiagnostics = new Array(systemsForDetection.length);',
                         '      var systemPerf = new Array(systemsForDetection.length);',
                         '      var v2Barlines = new Array(systemsForDetection.length);',
@@ -7134,11 +7185,13 @@ $(document).ready(function () {
                         '        } else {',
                         '          cnnIndices.push(i);',
                         '          cnnSystems.push(systemsForDetection[i]);',
-                        '          cnnOptsList.push({ allowV1Fallback: false, classifierMode: "cnn_only", cnnThreshold: cnnThreshold, reviewCandidates: detectionJobs[i].reviewCandidates = [], diagnostics: systemDiagnostics[i], perfStats: systemPerf[i], rgbSums: pageImageData.analysis.rgbSums });',
+                        '          cnnOptsList.push({ allowV1Fallback: false, classifierMode: "cnn_only", cnnThreshold: activeBarThreshold, fcnInputMode: fcnInputMode, reviewMinScore: 0.02, rescueReviewThreshold: 0.534, reviewCandidates: detectionJobs[i].reviewCandidates = [], diagnostics: systemDiagnostics[i], perfStats: systemPerf[i], rgbSums: pageImageData.analysis.rgbSums });',
                         '        }',
                         '      }',
                         '      if (cnnSystems.length > 0) {',
-                        '        var pageDetected = await BarlineDetectV2.findPageBarLinesCnnOnlyAsync(cnnSystems, stride, pixelData, width, cnnOptsList);',
+                        '        var pageDetected = useFcn',
+                        '          ? await BarlineDetectV2.findPageBarLinesFcnAsync(cnnSystems, stride, pixelData, width, cnnOptsList)',
+                        '          : await BarlineDetectV2.findPageBarLinesCnnOnlyAsync(cnnSystems, stride, pixelData, width, cnnOptsList);',
                         '        for (var ci = 0; ci < cnnIndices.length; ci++) v2Barlines[cnnIndices[ci]] = pageDetected[ci];',
                         '      }',
                         '      pageData.cxs = systemsForDetection;',
@@ -7158,7 +7211,7 @@ $(document).ready(function () {
                         '        pageData.reviewSignals = pageData.cxs.map(function (sys, idx) {',
                         '          var isDiv2 = !!detectionJobs[idx].divisiCnn;',
                         '          return buildSystemReviewSignals(sys, pageData.bxs[idx], systemDiagnostics[idx], {',
-                        '            threshold: isDiv2 && detectionJobs[idx].divisiResult ? detectionJobs[idx].divisiResult.threshold : cnnThreshold,',
+                        '            threshold: isDiv2 && detectionJobs[idx].divisiResult ? detectionJobs[idx].divisiResult.threshold : activeBarThreshold,',
                         '            divisiCnn: isDiv2, reviewCandidates: detectionJobs[idx].reviewCandidates,',
                         '            pairProb: isDiv2 ? detectionJobs[idx].pairProb : undefined,',
                         '            gapRecovered: sameQuarterCount && pageData.quarterSources[idx] === "gap_scan", trimmedEnd: trimmedEnds[idx]',
@@ -7309,6 +7362,8 @@ $(document).ready(function () {
                             if (fsBrkBuf) transfers.push(fsBrkBuf);
                             var fsBarBuf = fsBarBytes ? (isLast ? fsBarBytes : fsBarBytes.slice(0)) : null;
                             if (fsBarBuf) transfers.push(fsBarBuf);
+                            var fcnBuf = fcnModelBytes ? (isLast ? fcnModelBytes : fcnModelBytes.slice(0)) : null;
+                            if (fcnBuf) transfers.push(fcnBuf);
 
                             worker.postMessage({
                                 type: 'init',
@@ -7322,6 +7377,8 @@ $(document).ready(function () {
                                 editorDefs: editorDefs,
                                 barlineMeta: barlineMeta,
                                 barlineModelBuffer: bBuf,
+                                fcnMeta: fcnMeta,
+                                fcnModelBuffer: fcnBuf,
                                 wasmBuffer: wBuf,
                                 mmrPresBuffer: mpBuf,
                                 mmrDigBuffer: mdBuf,
@@ -7540,14 +7597,32 @@ $(document).ready(function () {
             allowV1Fallback: false,
             classifierMode: runMode === 'cnn_only' ? 'cnn_only' : 'rf'
         };
+        let useMainFcn = false;
+        let mainFcnInputMode = 'gray_box';
         if (runMode === 'cnn_only') {
             detectionOpts.cnnThreshold = 0.534;
+            if (typeof BarlineFcnCNN !== 'undefined' && BarlineFcnCNN &&
+                typeof BarlineFcnCNN.isOnnxConfigured === 'function' && BarlineFcnCNN.isOnnxConfigured() &&
+                typeof BarlineDetectV2.findPageBarLinesFcnAsync === 'function') {
+                const fcnRes = await BarlineFcnCNN.loadAsync();
+                if (fcnRes) {
+                    useMainFcn = true;
+                    if (fcnRes.metadata && typeof fcnRes.metadata.threshold === 'number') {
+                        detectionOpts.cnnThreshold = fcnRes.metadata.threshold;
+                    } else {
+                        detectionOpts.cnnThreshold = 0.45;
+                    }
+                    if (fcnRes.metadata && fcnRes.metadata.input_mode) {
+                        mainFcnInputMode = fcnRes.metadata.input_mode;
+                    }
+                }
+            }
         }
         const systemDiagnostics = [];
         const systemRenderGeometry = [];
         const systemPerf = [];
         let v2Barlines = [];
-        if (runMode === 'cnn_only' && typeof BarlineDetectV2.findPageBarLinesCnnOnlyAsync === 'function') {
+        if (runMode === 'cnn_only' && (useMainFcn || typeof BarlineDetectV2.findPageBarLinesCnnOnlyAsync === 'function')) {
             if (!options.skipProgressYield) {
                 await updateBarlineDetectionProgress(pagenum, 0, systemsForDetection.length);
             }
@@ -7569,6 +7644,9 @@ $(document).ready(function () {
                     cnnIndices.push(index);
                     cnnSystems.push(systemsForDetection[index]);
                     cnnOptsList.push(Object.assign({}, detectionOpts, {
+                        fcnInputMode: mainFcnInputMode,
+                        reviewMinScore: 0.02,
+                        rescueReviewThreshold: 0.534,
                         diagnostics: systemDiagnostics[index],
                         reviewCandidates: detectionJobs[index].reviewCandidates = [],
                         perfStats: systemPerf[index],
@@ -7577,9 +7655,9 @@ $(document).ready(function () {
                 }
             }
             if (cnnSystems.length > 0) {
-                const pageDetected = await BarlineDetectV2.findPageBarLinesCnnOnlyAsync(
-                    cnnSystems, stride, pixelData, width, cnnOptsList
-                );
+                const pageDetected = useMainFcn
+                    ? await BarlineDetectV2.findPageBarLinesFcnAsync(cnnSystems, stride, pixelData, width, cnnOptsList)
+                    : await BarlineDetectV2.findPageBarLinesCnnOnlyAsync(cnnSystems, stride, pixelData, width, cnnOptsList);
                 if (options.isCurrent && !options.isCurrent()) return false;
                 for (let ci = 0; ci < cnnIndices.length; ci++) {
                     v2Barlines[cnnIndices[ci]] = pageDetected[ci];
