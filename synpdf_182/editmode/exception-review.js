@@ -1248,6 +1248,23 @@
         return { pageNumber, systemIndex, before, beforeRestSplits, removedX, wasRestSplit };
     }
 
+    function removeStartBarlineFromMetrics(metrics, pageNumber, systemIndex) {
+        const bars = metrics?.[pageNumber]?.bxs?.[systemIndex];
+        const staff = metrics?.[pageNumber]?.cxs?.[systemIndex];
+        if (!Array.isArray(bars) || bars.length <= 2) return null;
+        if (!(bars[0] > 0)) return null;
+        const before = bars.slice();
+        const beforeRestSplits = Array.isArray(staff?.restSplitXs) ? staff.restSplitXs.slice() : null;
+        const removedX = Math.abs(bars.shift());
+        const newLeftX = Math.abs(bars[0]);
+        if (beforeRestSplits) {
+            const nextSplits = beforeRestSplits.filter(rx => Math.abs(rx) > newLeftX + 0.5);
+            if (nextSplits.length > 0) staff.restSplitXs = nextSplits;
+            else delete staff.restSplitXs;
+        }
+        return { pageNumber, systemIndex, before, beforeRestSplits, removedX, newLeftX };
+    }
+
     function removeEndBarlineFromMetrics(metrics, pageNumber, systemIndex) {
         const bars = metrics?.[pageNumber]?.bxs?.[systemIndex];
         const staff = metrics?.[pageNumber]?.cxs?.[systemIndex];
@@ -1783,6 +1800,7 @@
             chooseNextQueueIndex,
             addBarlineToMetrics,
             removeBarlineFromMetrics,
+            removeStartBarlineFromMetrics,
             removeEndBarlineFromMetrics,
             restoreEndBarlineInMetrics,
             swapBarlineInMetrics,
@@ -2688,6 +2706,41 @@
         updateTriggerButton();
     }
 
+    function actRemoveStartBarline() {
+        const item = getActiveItem();
+        if (!item) return;
+        clearTransientModes();
+        const metrics = getMetrics();
+        const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
+        const res = removeStartBarlineFromMetrics(metrics, item.page, item.systemIndex);
+        if (!res) return;
+        if (!preserveReviewJumps(beforeMetrics, metrics, res)) return;
+        state.pinnedItem = null;
+        const beforeDismissed = Array.from(state.dismissed);
+        state.dismissed.add(item.id);
+        state.stats.removed++;
+        recordUndo({
+            type: 'edit',
+            id: item.id,
+            stat: 'removed',
+            beforeDismissed,
+            ...res,
+            hasHardCase: false
+        });
+        const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+        persistMetricsAfterEdit(item.page, {
+            pageNumber: item.page,
+            systemIndex: item.systemIndex,
+            action: 'delete',
+            reason: 'end_of_line_no_barline',
+            xJson: res.removedX,
+            yJson: Math.round((bounds.top + bounds.bottom) / 2)
+        });
+        recomputeQueue(false);
+        renderDialog();
+        updateTriggerButton();
+    }
+
     function actRemoveEndBarline() {
         const item = getActiveItem();
         if (!item || item.kind !== 'trimmed_end') return;
@@ -3413,7 +3466,34 @@
         const isCloseness = CLOSENESS_KINDS.has(item.kind);
         const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const activeBars = metrics?.[item.page]?.bxs?.[item.systemIndex];
-        const clickedEndBar = item.kind === 'trimmed_end' && Array.isArray(activeBars) && activeBars.length > 2 &&
+        const clickedStartBar = Array.isArray(activeBars) && activeBars.length > 2 &&
+            activeBars[0] > 0 && Math.abs(metricX - Math.abs(activeBars[0])) <= tol;
+        if (clickedStartBar) {
+            const trimmedStart = removeStartBarlineFromMetrics(metrics, item.page, item.systemIndex);
+            if (!trimmedStart || !preserveReviewJumps(beforeMetrics, metrics, trimmedStart)) return;
+            state.stats.removed++;
+            recordUndo({
+                type: 'edit',
+                id: null,
+                stat: 'removed',
+                ...trimmedStart,
+                hasHardCase: false
+            });
+            const bounds = getSystemVerticalBounds(metrics[item.page].cxs[item.systemIndex], item.spatium);
+            persistMetricsAfterEdit(item.page, {
+                pageNumber: item.page,
+                systemIndex: item.systemIndex,
+                action: 'delete',
+                reason: 'end_of_line_no_barline',
+                xJson: trimmedStart.removedX,
+                yJson: Math.round((bounds.top + bounds.bottom) / 2)
+            });
+            state.pinnedItem = item;
+            updateTriggerButton();
+            renderDialog();
+            return;
+        }
+        const clickedEndBar = (item.kind === 'trimmed_end' || item.kind === 'narrow_measure') && Array.isArray(activeBars) && activeBars.length > 2 &&
             activeBars[activeBars.length - 1] > 0 && Math.abs(metricX - Math.abs(activeBars[activeBars.length - 1])) <= tol;
         if (clickedEndBar) {
             const trimmed = removeEndBarlineFromMetrics(metrics, item.page, item.systemIndex);
@@ -3569,11 +3649,19 @@
                     makeBtn('Not a divisi (split)', 'U', 'er-btn-danger', actSplitNotDivisi, splitDivisiBusy)
                 );
             } else if (item.kind === 'low_accept') {
+                const activeBars = getMetrics()?.[item.page]?.bxs?.[item.systemIndex];
+                const isFirstInterior = Array.isArray(activeBars) && activeBars.length > 2 && activeBars[0] > 0 &&
+                    Math.abs(item.x - Math.abs(activeBars[1])) <= Math.max(4, item.spatium * 0.5);
                 leftGroup.append(
                     makeBtn('Keep barline', 'A', 'er-btn-primary', actConfirm),
                     makeBtn('Remove barline', 'X', 'er-btn-danger', actRemoveBarline),
                     makeBtn('Dismiss (no log)', 'D', '', actDismissNoLog)
                 );
+                if (isFirstInterior) {
+                    leftGroup.append(
+                        makeBtn('Remove start barline', 'L', 'er-btn-secondary', actRemoveStartBarline)
+                    );
+                }
             } else if (item.kind === 'borderline_reject') {
                 leftGroup.append(
                     makeBtn('Add barline', 'A', 'er-btn-primary', actAddCandidate),
@@ -3588,10 +3676,18 @@
                     makeBtn('Remove current', 'X', 'er-btn-danger', actRemoveBarline)
                 );
             } else if (item.kind === 'narrow_measure') {
+                const activeBars = getMetrics()?.[item.page]?.bxs?.[item.systemIndex];
+                const canRemoveStart = Array.isArray(activeBars) && activeBars.length > 2 && activeBars[0] > 0 &&
+                    Math.abs(item.x0 - Math.abs(activeBars[0])) <= 1;
                 leftGroup.append(
                     makeBtn('Keep', 'A', 'er-btn-primary', actConfirm),
                     makeBtn('Remove interior barline', 'X', 'er-btn-danger', actRemoveBarline, !Number.isFinite(item.removableX))
                 );
+                if (canRemoveStart) {
+                    leftGroup.append(
+                        makeBtn('Remove start barline', 'L', 'er-btn-secondary', actRemoveStartBarline)
+                    );
+                }
             } else if (MMR_KINDS.has(item.kind)) {
                 if (item.kind === 'mmr_verify') {
                     leftGroup.append(
@@ -4180,6 +4276,17 @@
             else if (item.kind === 'trimmed_end') actRemoveEndBarline();
             else if (item.kind === 'low_accept' || item.kind === 'nms_conflict' || item.kind === 'narrow_measure') actRemoveBarline();
             else actConfirm();
+        } else if (lower === 'l' && (item.kind === 'narrow_measure' || item.kind === 'low_accept')) {
+            const activeBars = getMetrics()?.[item.page]?.bxs?.[item.systemIndex];
+            const canTrimStart = Array.isArray(activeBars) && activeBars.length > 2 && activeBars[0] > 0 && (
+                (item.kind === 'narrow_measure' && Math.abs(item.x0 - Math.abs(activeBars[0])) <= 1) ||
+                (item.kind === 'low_accept' && Math.abs(item.x - Math.abs(activeBars[1])) <= Math.max(4, item.spatium * 0.5))
+            );
+            if (canTrimStart) {
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                actRemoveStartBarline();
+            }
         } else if (lower === 'm' && REST_MARK_KINDS.has(item.kind)) {
             event.preventDefault();
             event.stopImmediatePropagation();

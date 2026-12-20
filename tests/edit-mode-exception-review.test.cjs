@@ -1198,3 +1198,30 @@ test('Dismissed review card IDs persist per document key and clear cleanly', () 
     review.clearDismissedIds('mahler3.pdf:19', mockStorage);
     assert.equal(review.loadDismissedIds('mahler3.pdf:19', mockStorage).size, 0);
 });
+
+test('removeStartBarlineFromMetrics trims outer bracket start barline while keeping redetected left barline and xs.x1', () => {
+    const system = { cs: [100, 110, 120, 130, 140], xs: { x1: 110, x2: 950 } };
+    const metrics = [1000, {
+        cxs: [system],
+        bxs: [[110, 126, 400, 680, 950]],
+        reviewSignals: [{ t: 0.45, sp: 10, gap: 0, trim: 0, divisi: 0, acc: [], rej: [], nms: [] }]
+    }];
+    const bal = review.buildExceptionQueue(metrics, { preset: 'balanced' });
+    assert.equal(bal.length, 1);
+    assert.equal(bal[0].kind, 'narrow_measure');
+    assert.equal(bal[0].x0, 110);
+
+    const res = review.removeStartBarlineFromMetrics(metrics, 1, 0);
+    assert.ok(res);
+    assert.equal(res.removedX, 110);
+    assert.equal(res.newLeftX, 126);
+    assert.deepEqual(metrics[1].bxs[0], [126, 400, 680, 950]);
+    assert.equal(metrics[1].cxs[0].xs.x1, 110, 'preserve xs.x1 for slope interpolation');
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced' }).length, 0);
+
+    // Guardrails: never remove from a single-measure system or negative continuation start
+    const oneBar = [1000, { cxs: [{ cs: [100, 140], xs: { x1: 50, x2: 950 } }], bxs: [[50, 950]] }];
+    assert.equal(review.removeStartBarlineFromMetrics(oneBar, 1, 0), null);
+    const contStart = [1000, { cxs: [{ cs: [100, 140], xs: { x1: 50, x2: 950 } }], bxs: [[-50, 120, 950]] }];
+    assert.equal(review.removeStartBarlineFromMetrics(contStart, 1, 0), null);
+});

@@ -44,6 +44,39 @@ Neither preset flagged the real bar at 967 p13 x2920 beside accidentals or the d
   - **0 unflagged single-staff FNs and 0 unflagged FPs in Balanced across all 9 parts** (all 10 original benchmark errors resolved or flagged in Balanced: `967 p13 x2920` auto-detected at `0.9882`, `894 p10 x567` dashed barline flagged via `strokeContinuity = 0.377`, `967 p11` time sig & `967 p4` / `1011 p10` extras eliminated, `1003 p6` repeat fixed).
   - Across the 5 string parts, total Balanced cards fell `273 → 244 (-29)` and Thorough fell `520 → 456 (-64)`; exact measure totals on `894` (`1693/1693`), `1003` (`1285/1285`), and `997` (`638/638`). On the 3 unseen brass/winds (`2,004` bars), `0` FNs, `2` flagged FPs, and only `8` Balanced barline cards total. Remaining proofing workload is dominated by divisi grouping splits and ornate multimeasure rest numerals.
 
+### Live proofing & timed runs (Mahler 3 Bass & Cello) · 2026-12-20
+
+**Revisions & review UX fixes deployed during live testing** (FCN `31665f720566`, single presence `c24d67fa793d`, divisi presence `5316e68fe85e`, Dec 9 digits `a7414a0284a4`):
+- `adb8ca3`: added `Remove end barline (X)` / `Restore staff edge (R)` on `trimmed_end` cards (logging `reason: 'end_of_line_no_barline'`) and deployed the tightened `hasClosingRightBarline` / key-only courtesy-ending auto-trim in `barline-detect-v2.js`.
+- `4635d64`: removed `wide_measure` from Balanced, Thorough, and Count Solver (0/52 unique rescues across the 9-part FCN replay), replaced raw-index cursor reuse in `recomputeQueue` with successor-anchored advancement (`chooseNextQueueIndex`), and fixed `KIND_ORDER[kind] ?? 99` so `divisi_pair_check`/`fullscore_system_check` (`0`) sort first.
+- `847b8a9`: fixed divisi `possibleRests` gate (`pPres >= 0.15` without requiring church-rest-only `hasPairedRestBlocks`), added inline `Set rest (M)` on barline cards, and persisted `state.dismissed` per document in `sessionStorage`.
+- `30fe58e`: added a glanceable `22px` predicted bar-count pill directly on the preview canvas for `mmr_verify` / `mmr_suggest` cards.
+
+**Mahler 3, Double bass (`metric-1013`, piece 273, width `2000`, 19 pages, 2,342 measures, PDF SHA-256 `df85df48b510`, 0% training overlap; 186 single-staff FCN + 24 divisi systems):**
+- **Barlines:** **0 missed and 0 extra interior barlines across all 19 pages.** Only boundary miss was `p18 s3` (8-accidental courtesy key change spanning `211 px = 13.2 × spatium`, exceeding `findOpenStaffEndBoundary`'s `11 × spatium` cap).
+- **Multimeasure rests (5 misses/misreads outside Balanced):** `p13 s9` (`10`-bar divisi H-bar scored `0.3703`, silently dropped before `847b8a9`), `p11 s1` (`3`-bar church rest with `molto rit.` above & `3` below, `0.0650`), `p10 s10` (`3`-bar church rest with 4-accidental key change + `2/4` + `Sempre l'istesso` above & `3` below), plus **2 high-confidence misread auto-filled rests that bypassed Balanced (`> 96%` `mmrVerifyBelow`) and were only surfaced by Thorough (`mmrVerifyBelow = 1.01`)**: `p11 s10` (touching digits `15 → 5` at **99.4%**) and `p17 s6` (rehearsal number `8` above staff read instead of `4` below at **99.8%**).
+
+**Mahler 3, Cello (`metric-1014`, piece 273, width `2700`, 27 pages, 2,342 measures, PDF SHA-256 `549dfdc9f905`, 0% training overlap; 194 single-staff FCN + 69 divisi systems) — timed run on `30fe58e`:**
+- **Measured time:** Balanced ~5.5 min (`2,319` measures, `-23` vs Bass) → Thorough ~2.5 min (`+7` across `p2 s1`, `p15 s1`, `p17 s6`, `p17 s7` → `2,326`, `-16`) → manual hunt ~15 min (paused at 9 min; **~23–24 min total, ~0.87 min/page**).
+- **Manual-hunt breakdown (16 systems after Balanced + Thorough):** `11` unflagged single-staff FCN barline misses (`rej = []`), `1` over-trimmed right end (`p4 s10`, `sig.trim = 1`, real 2-bar final church rest), `2` missed open courtesy ends (`p25 s2` divisi, `p26 s4`), `1` missed 5-bar divisi rest (`p14 s7`), `1` divisi barline (`p27 s1`), `1` page-9 system merge (`7 → 6` systems).
+- **FCN blind-spot diagnosis (all 11 unflagged single-staff misses re-scored on `optimized.pdf`):**
+
+| Location | Pattern | `FCN_A4` (live) | `FCN_A2` | Dec 11 `PatchCNN` |
+|---|---|---:|---:|---:|
+| `p6 s3` x1395 | Mid-system Tenor clef (`C\|`) | `0.0000` | `0.0000` | `0.3511` |
+| `p14 s8` x1674 | Mid-system Bass clef (`?:\|`) | `0.0084` | `0.9337` | `0.9949` |
+| `p19 s4` x672 | Mid-system Bass clef (`?:\|`) | `0.0000` | `0.0001` | `0.1289` |
+| `p19 s5` x972 | Mid-system Tenor clef (`C\|`) | `0.1122` | `0.0152` | `0.1794` |
+| `p20 s2` x1924 | Mid-system Bass clef (`?:\|`) | `0.0001` | `0.0001` | `0.3965` |
+| `p23 s5` x906 | Mid-system Tenor clef (`C\|`) | `0.0001` | `0.2295` | `0.8538` |
+| `p27 s3` x2101 | Mid-system Bass clef (`?:\|`) + faint | `0.0000` | `0.0000` | `0.2105` |
+| `p1 s5` x2356 | 32nd-note run + `ff` | `0.0009` | `0.0001` | `0.5284` |
+| `p4 s7` x734 | Double bar with `f` stamped over it | `0.0000` | `0.0000` | `0.0000` |
+| `p15 s2` x693 | Faint/thin vertical scan dropout | `0.0254` | `0.0036` | `0.4060` |
+| `p21 s10` x562 | Faint/broken barline | `0.0000` | `0.0000` | `0.3730` |
+
+- **Takeaways for next iteration:** (1) `7/11` misses were barlines immediately after mid-system clef changes (`C|` / `?:|`), where `FCN_A4`'s wide context + limited multi-clef live training + `w = 4.0` clef hardcase negatives suppressed true barlines to `0.0000` (`p14 s8`: `0.9337 → 0.0084`; `p23 s5`: `0.2295 → 0.0001`). (2) `3/11` were faint 1-px strokes diluted by `gray_box` at `2700 px` without thin-ink/dropout augmentation. (3) `PatchCNN` scored `0.13–0.995` on `10/11` of these misses — making both a `PatchCNN` disagreement safety net on non-FCN vertical strokes and an FCN v2 retrain (adding `1013`/`1014`, mid-system clef positives, faint-ink/dropout aug, and auditing clef hardcase negatives) the highest-value next steps.
+
 ### Reproduce
 
 From the repo root with reviewed PDFs in `pdfs/metric-ID.pdf` and annotations in `data/metrics/cnn-training/metric-ID.json`, run:
