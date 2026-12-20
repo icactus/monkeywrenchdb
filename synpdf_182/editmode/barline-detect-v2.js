@@ -1542,6 +1542,23 @@ var BarlineDetectV2 = (function () {
             return covered / 16;
         }
 
+        function strokeCoverageDrift(col, drift = 1) {
+            const spec = crop(col);
+            let covered = 0;
+            for (let row = 1; row <= 16; row++) {
+                const level = 4 * row / 17;
+                let hit = false;
+                for (let dx = -drift; dx <= drift; dx++) {
+                    if (dark({ xCol: spec.xCol + dx, staffTop: spec.staffTop, staffBot: spec.staffBot }, level)) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if (hit) covered++;
+            }
+            return covered / 16;
+        }
+
         function strokeAt(x, minimumCoverage = 0.875) {
             const radius = Math.max(1, Math.round(0.45 * spatium));
             let best = null;
@@ -1557,22 +1574,28 @@ var BarlineDetectV2 = (function () {
             return best;
         }
 
-        function hasStaffLinesAt(x) {
+        function hasStaffLineAt(x, line) {
             const spec = crop(Math.round(x));
             const step = Math.min(4 / (spec.staffBot - spec.staffTop), 0.125);
-            let visible = 0;
-            for (let line = 0; line < 5; line++) {
-                for (let offset = -2; offset <= 2; offset++) {
-                    if (dark(spec, line + offset * step)) {
-                        visible++;
-                        break;
-                    }
-                }
+            for (let offset = -2; offset <= 2; offset++) {
+                if (dark(spec, line + offset * step)) return true;
             }
-            return visible >= 4;
+            return false;
         }
 
-        return { spatium, crop, dark, strokeAt, strokeCoverage, hasStaffLinesAt };
+        function visibleStaffLinesAt(x) {
+            let visible = 0;
+            for (let line = 0; line < 5; line++) {
+                if (hasStaffLineAt(x, line)) visible++;
+            }
+            return visible;
+        }
+
+        function hasStaffLinesAt(x) {
+            return visibleStaffLinesAt(x) >= 4;
+        }
+
+        return { spatium, crop, dark, strokeAt, strokeCoverage, strokeCoverageDrift, hasStaffLineAt, visibleStaffLinesAt, hasStaffLinesAt };
     }
 
     function hasCourtesyTimeSignature(ink, left, right) {
@@ -1660,9 +1683,9 @@ var BarlineDetectV2 = (function () {
         }
 
         // An open right edge can suppress nearby proposals. Recover a printed
-        // double barline before a courtesy time OR key signature when the staff
-        // ends openly at x2 (or with a courtesy time signature).
-        const maxTailSp = staffEndsNearRight ? 11 : 6;
+        // double barline before a courtesy time OR key signature (including long
+        // multi-accidental key changes) when the staff ends openly at x2.
+        const maxTailSp = staffEndsNearRight ? 15 : 6;
         const strokes = [];
         const start = Math.ceil(Math.max(system.xs.x1, right - maxTailSp * spacing));
         const end = Math.floor(right - 1.4 * spacing);
@@ -1681,6 +1704,141 @@ var BarlineDetectV2 = (function () {
                 ? last : Math.round((prior + priorEnd) / 2);
         }
         return null;
+    }
+
+    function staffLinesResumeRightOf(ink, xRight, right) {
+        const spacing = ink.spatium;
+        const wStart = Math.ceil(xRight + Math.max(2, 0.20 * spacing));
+        const wEnd = Math.floor(Math.min(right - 1, xRight + Math.max(6, 1.0 * spacing)));
+        const totalCols = wEnd - wStart + 1;
+        if (totalCols < 3) return false;
+        const neededCols = Math.ceil(0.50 * totalCols);
+        let presentLines = 0;
+        for (let line = 0; line < 5; line++) {
+            let hits = 0;
+            for (let col = wStart; col <= wEnd; col++) {
+                if (ink.hasStaffLineAt(col, line)) hits++;
+            }
+            if (hits >= neededCols) presentLines++;
+        }
+        return presentLines >= 3;
+    }
+
+    function hasNoStaffLinesBeforeBar(ink, leftEdge, barLeft) {
+        const spacing = ink.spatium;
+        const gapReq = Math.max(3, Math.round(0.25 * spacing));
+        const gapStart = barLeft - gapReq;
+        if (gapStart < leftEdge + 1) return false;
+        let emptyBeforeBar = 0;
+        for (let col = gapStart; col < barLeft; col++) {
+            if (ink.visibleStaffLinesAt(col) <= 1) emptyBeforeBar++;
+        }
+        if (emptyBeforeBar < Math.ceil(0.75 * gapReq)) return false;
+
+        const prefixCols = barLeft - leftEdge - 1;
+        let staffLineCols = 0;
+        for (let col = leftEdge + 1; col < barLeft; col++) {
+            if (ink.visibleStaffLinesAt(col) >= 3 && ink.strokeCoverage(col) < 0.65) {
+                staffLineCols++;
+            }
+        }
+        return staffLineCols <= Math.max(2, Math.floor(0.20 * prefixCols));
+    }
+
+    function findSingleLeftStaffStart(ink, left, right) {
+        const spacing = ink.spatium;
+        const minX = Math.ceil(left + Math.max(4, 0.45 * spacing));
+        const maxX = Math.floor(Math.min(right - 2 * spacing, left + 3.5 * spacing));
+        if (maxX <= minX) return null;
+
+        const runs = [];
+        for (let col = minX; col <= maxX; col++) {
+            if (ink.strokeCoverageDrift(col, 1) < 0.75) continue;
+            const prev = runs.at(-1);
+            if (prev && col === prev[1] + 1) prev[1] = col;
+            else runs.push([col, col]);
+        }
+
+        for (let i = 0; i < runs.length; i++) {
+            const [rStart, rEnd] = runs[i];
+            let exactLeft = rEnd;
+            let exactRight = rStart;
+            let bestCol = Math.round((rStart + rEnd) / 2);
+            let bestCov = -1;
+            for (let col = rStart; col <= rEnd; col++) {
+                const cov = ink.strokeCoverage(col);
+                if (cov >= 0.40) {
+                    if (col < exactLeft) exactLeft = col;
+                    if (col > exactRight) exactRight = col;
+                }
+                if (cov > bestCov) {
+                    bestCov = cov;
+                    bestCol = col;
+                }
+            }
+            if (exactLeft > exactRight) {
+                exactLeft = bestCol;
+                exactRight = bestCol;
+            }
+            if (!hasNoStaffLinesBeforeBar(ink, left, exactLeft)) continue;
+            if (!staffLinesResumeRightOf(ink, exactRight, right)) continue;
+            return Math.round((exactLeft + exactRight) / 2);
+        }
+        return null;
+    }
+
+    // When the staff-span scanner bridges onto an outer system bracket or curly
+    // brace left of the staff, snap the left boundary onto the real opening barline.
+    function findLeftStaffStartBoundary(system, pixelData, stride, imageWidth) {
+        if (!system || !system.xs || system.autoFullScore || system.trainingDivisi) return null;
+        if (system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length >= 2) {
+            const left = Math.round(system.xs.x1);
+            const right = Math.round(system.xs.x2);
+            const memberInks = [];
+            const memberResults = [];
+            for (let m = 0; m < system.autoDivisi.staves.length; m++) {
+                const src = system.autoDivisi.staves[m];
+                if (!src) continue;
+                const copy = Object.assign({}, src, { xs: { x1: left, x2: right } });
+                delete copy.autoDivisi;
+                delete copy.trainingDivisi;
+                const inkM = staffEndInk(copy, pixelData, stride, imageWidth);
+                if (!inkM) continue;
+                memberInks.push(inkM);
+                memberResults.push(findSingleLeftStaffStart(inkM, left, right));
+            }
+            if (!memberInks.length) return null;
+            const found = memberResults.filter(r => r !== null).sort((a, b) => a - b);
+            if (!found.length) return null;
+            const sps = memberInks.map(inkM => inkM.spatium).sort((a, b) => a - b);
+            const sp = sps[Math.floor(sps.length / 2)];
+            const cand = found[Math.floor(found.length / 2)];
+            const maxBackoff = Math.max(2, Math.round(0.25 * sp));
+            for (let m = 0; m < memberInks.length; m++) {
+                let barLeftM = memberResults[m] !== null && Math.abs(memberResults[m] - cand) <= 0.75 * sp
+                    ? memberResults[m]
+                    : cand;
+                let stepped = 0;
+                while (stepped < maxBackoff && barLeftM > left + 1 && memberInks[m].strokeCoverage(barLeftM - 1) >= 0.50) {
+                    barLeftM--;
+                    stepped++;
+                }
+                if (!hasNoStaffLinesBeforeBar(memberInks[m], left, barLeftM)) return null;
+            }
+            const agreeing = found.filter(r => Math.abs(r - cand) <= 0.75 * sp);
+            if (agreeing.length >= 2) {
+                const sum = agreeing.reduce((acc, v) => acc + v, 0);
+                return Math.round(sum / agreeing.length);
+            }
+            const confirmed = memberInks.filter(inkM => staffLinesResumeRightOf(inkM, cand + 1, right)).length;
+            if (confirmed >= Math.min(2, memberInks.length)) return cand;
+            return null;
+        }
+        const left = Math.round(system.xs.x1);
+        const right = Math.round(system.xs.x2);
+        const ink = staffEndInk(system, pixelData, stride, imageWidth);
+        if (!ink) return null;
+        return findSingleLeftStaffStart(ink, left, right);
     }
 
     function rightEndpointTrainingCandidates(system, finalBoundary, pixelData, stride, imageWidth) {
@@ -4559,6 +4717,7 @@ var BarlineDetectV2 = (function () {
         buildRenderGeometry: buildRenderGeometry,
         buildPianoGrandStaffGeometry: buildPianoGrandStaffGeometry,
         findOpenStaffEndBoundary: findOpenStaffEndBoundary,
+        findLeftStaffStartBoundary: findLeftStaffStartBoundary,
         rightEndpointTrainingCandidates: rightEndpointTrainingCandidates,
         parseSubStaves: parseSubStaves,
         getSpatiumForY: getSpatiumForY,

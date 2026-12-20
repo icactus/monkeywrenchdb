@@ -1774,13 +1774,18 @@ function normalizeDetectedSystemBarlines(system, detectedBarlines, existingBarli
     const currentBarlines = Array.isArray(existingBarlines) ? existingBarlines.slice() : [];
     const leftBoundary = currentBarlines.length > 0 ? currentBarlines[0] : system.xs.x1;
     const rightBoundary = currentBarlines.length > 0 ? currentBarlines[currentBarlines.length - 1] : system.xs.x2;
-    const leftAbs = Math.abs(leftBoundary);
+    let leftAbs = Math.abs(leftBoundary);
     let rightAbs = Math.abs(rightBoundary);
     if (!Number.isFinite(leftAbs) || !Number.isFinite(rightAbs) || rightAbs <= leftAbs) return currentBarlines;
-    // Only replace a freshly inferred right edge. Signed continuations and
-    // previously shortened musical boundaries already encode a user decision.
+    // Only replace freshly inferred edges. Signed continuations and previously
+    // shifted musical boundaries already encode a user decision.
+    if (image && leftBoundary === system.xs.x1 &&
+        typeof BarlineDetectV2 !== 'undefined' && typeof BarlineDetectV2.findLeftStaffStartBoundary === 'function') {
+        const printedStart = BarlineDetectV2.findLeftStaffStartBoundary(system, image.pixelData, image.stride, image.width);
+        if (printedStart > leftAbs && printedStart < rightAbs) leftAbs = printedStart;
+    }
     if (image && rightBoundary === system.xs.x2 && Array.isArray(detectedBarlines) &&
-        typeof BarlineDetectV2.findOpenStaffEndBoundary === 'function') {
+        typeof BarlineDetectV2 !== 'undefined' && typeof BarlineDetectV2.findOpenStaffEndBoundary === 'function') {
         const printedEnd = BarlineDetectV2.findOpenStaffEndBoundary(system, detectedBarlines, image.pixelData, image.stride, image.width);
         if (printedEnd > leftAbs && printedEnd < rightAbs) rightAbs = printedEnd;
     }
@@ -5416,13 +5421,21 @@ function buildDivisiDetectionJobs(systems, barlines, image, overrides) {
             var tolerance = Math.max.apply(null, staves.map(getSystemEstimatedSpatium));
             var matched = bridges.filter(function (x) { return detected.some(function (bar) { return Math.abs(bar - x) <= tolerance; }); });
             if (merged) {
+                merged.system.autoDivisi = { width: image.width, staves: staves, bridgeXs: bridges };
                 // Layout evidence establishes the group. Weak legacy barline
                 // results must never send its connected member staves to CNN.
                 if (detected.length < 3 || matched.length < Math.min(2, bridges.length) || !detected.every(Number.isFinite)) {
-                    detected = normalizeDetectedSystemBarlines(merged.system, bridges, [merged.system.xs.x1, merged.system.xs.x2]);
+                    detected = normalizeDetectedSystemBarlines(merged.system, bridges, [merged.system.xs.x1, merged.system.xs.x2], image);
+                } else {
+                    var leftTrimmed = typeof BarlineDetectV2 !== 'undefined' && typeof BarlineDetectV2.findLeftStaffStartBoundary === 'function'
+                        ? BarlineDetectV2.findLeftStaffStartBoundary(merged.system, image.pixelData, image.stride, image.width)
+                        : null;
+                    if (leftTrimmed > merged.system.xs.x1 && leftTrimmed < merged.system.xs.x2) {
+                        detected = normalizeDetectedSystemBarlines(merged.system, detected, [leftTrimmed, merged.system.xs.x2]);
+                    }
                 }
-                merged.system.autoDivisi = { width: image.width, staves: staves, bridgeXs: bridges };
-                jobs.push({ system: merged.system, bxs: [merged.system.xs.x1, merged.system.xs.x2], legacyBarlines: detected });
+                var startX = detected.length > 0 ? Math.abs(detected[0]) : merged.system.xs.x1;
+                jobs.push({ system: merged.system, bxs: [startX, merged.system.xs.x2], legacyBarlines: detected });
             } else jobs.push.apply(jobs, group);
         } else jobs.push.apply(jobs, group);
         i = j + 1;
@@ -5651,7 +5664,7 @@ async function splitAutoDivisiSystem(pageNumber, systemIndex, image) {
             var opts = { classifierMode: 'cnn_only', allowV1Fallback: false, cnnThreshold: 0.534, diagnostics: [], perfStats: {} };
             var detected = await BarlineDetectV2.findBarLinesV2(staves[index], image.stride, image.pixelData, image.width, opts);
             if (!Array.isArray(detected) || detected.length < 2 || !detected.every(Number.isFinite)) throw new Error('Could not detect barlines for each single staff.');
-            bars.push(normalizeDetectedSystemBarlines(staves[index], detected, []));
+            bars.push(normalizeDetectedSystemBarlines(staves[index], detected, [], image));
             diagnostics.push(opts.diagnostics);
         }
         var current = MetricStore.getMetricData();

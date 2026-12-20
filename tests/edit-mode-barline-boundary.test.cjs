@@ -119,6 +119,165 @@ test('a courtesy key signature with no time signature still trims the open end t
     assert.equal(detector.findOpenStaffEndBoundary(system, bars, pixelData, width * 4, width), null);
 });
 
+test('a long 13-spatium open courtesy key signature trims to its printed double barline', () => {
+    const detector = require('../synpdf_182/editmode/barline-detect-v2.js');
+    const width = 640, height = 185;
+    const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
+    const cs = [70, 80, 90, 100, 110];
+    const ink = (x, y) => pixelData.set([0, 0, 0, 255], (y * width + x) * 4);
+    const xs = { x1: 40, x2: 580 };
+    for (const y of cs) for (let x = xs.x1; x <= xs.x2; x++) ink(x, y);
+    // Double barline 13.2 spatiums (132 px) before open right edge x2=580
+    for (const x of [444, 448]) for (let y = cs[0]; y <= cs.at(-1); y++) ink(x, y);
+    // 8 courtesy accidentals spanning x=460..568
+    for (let a = 0; a < 8; a++) {
+        const ax = 460 + a * 14;
+        for (let y = 72; y <= 106; y++) ink(ax, y);
+    }
+    const system = { xs, cs };
+    const res = detector.findOpenStaffEndBoundary(system, [40, 240, 448, 580], pixelData, width * 4, width);
+    assert.ok(res !== null && Math.abs(res - 448) <= 4, `expected trim to double bar near 448, got ${res}`);
+
+    // Closing barline at x2 still prevents trimming
+    for (let y = cs[0]; y <= cs.at(-1); y++) ink(580, y);
+    assert.equal(detector.findOpenStaffEndBoundary(system, [40, 240, 448, 580], pixelData, width * 4, width), null);
+});
+
+function staffWithLeftBracket({
+    bracketKind = 'square',
+    gapPx = 22,
+    faded = false,
+    tiltedBar = false,
+    speckle = false,
+    noBracket = false,
+    narrowFirstBar = null
+} = {}) {
+    const width = 640, height = 185;
+    const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
+    const cs = [70, 80, 90, 100, 110];
+    const ink = (x, y) => {
+        if (x >= 0 && x < width && y >= 0 && y < height) {
+            pixelData.set([0, 0, 0, 255], (y * width + x) * 4);
+        }
+    };
+    const x1 = 40;
+    const x2 = 580;
+    const staffStart = noBracket ? x1 : x1 + gapPx;
+    for (const y of cs) {
+        for (let x = staffStart; x <= x2; x++) {
+            // Simulate a faded/low-quality left edge: 2 of 5 lines drop out in the opening 40px
+            if (faded && x < staffStart + 40 && (y === cs[1] || y === cs[3])) continue;
+            if (faded && (x % 7 === 0)) continue;
+            ink(x, y);
+        }
+    }
+    // Printed opening barline at staffStart (optionally tilted/slightly broken)
+    for (let y = cs[0]; y <= cs.at(-1); y++) {
+        if (faded && (y % 5 === 0)) continue;
+        const bx = tiltedBar && y > cs[2] ? staffStart + 1 : staffStart;
+        ink(bx, y);
+    }
+    // Closing right barline
+    for (let y = cs[0]; y <= cs.at(-1); y++) ink(x2, y);
+    // Optional narrow opening measure barline inside real staff
+    if (narrowFirstBar !== null) {
+        for (let y = cs[0]; y <= cs.at(-1); y++) ink(narrowFirstBar, y);
+    }
+    if (!noBracket) {
+        if (bracketKind === 'square') {
+            for (let bx = x1; bx <= x1 + 4; bx++) {
+                for (let y = cs[0] - 6; y <= cs.at(-1) + 6; y++) ink(bx, y);
+            }
+            for (let hx = x1; hx <= x1 + 10; hx++) {
+                ink(hx, cs[0] - 6);
+                ink(hx, cs.at(-1) + 6);
+            }
+        } else if (bracketKind === 'brace') {
+            // Curly brace curving near x1..x1+10, leaving clean gap before staffStart
+            for (let y = cs[0]; y <= cs.at(-1); y++) {
+                const t = (y - cs[0]) / (cs.at(-1) - cs[0]);
+                const bx = Math.round(x1 + 8 * Math.sin(Math.PI * t));
+                ink(bx, y);
+                ink(bx + 1, y);
+            }
+        }
+        if (speckle) {
+            ink(x1 + Math.floor(gapPx / 2), cs[2]);
+        }
+    }
+    return { system: { xs: { x1, x2 }, cs }, image: { pixelData, stride: width * 4, width }, staffStart };
+}
+
+test('outer square bracket or curly brace left of staff snaps bars[0] to real opening barline even on faded scans', () => {
+    const c = harness();
+    c.BarlineDetectV2 = require('../synpdf_182/editmode/barline-detect-v2.js');
+
+    const sq = staffWithLeftBracket({ bracketKind: 'square', gapPx: 22 });
+    const barsSq = c.normalizeDetectedSystemBarlines(sq.system, [40, sq.staffStart, 260, 580], [40, 580], sq.image);
+    assert.deepEqual(plain(barsSq), [sq.staffStart, 260, 580]);
+    // Preserves signed left continuation or previously user-shifted left boundary
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(sq.system, [40, sq.staffStart, 260], [-40, 580], sq.image)),
+        [-40, sq.staffStart, 260, 580]);
+    assert.deepEqual(plain(c.normalizeDetectedSystemBarlines(sq.system, [40, 260], [50, 580], sq.image)),
+        [50, 260, 580]);
+
+    const fadedBrace = staffWithLeftBracket({ bracketKind: 'brace', gapPx: 24, faded: true, tiltedBar: true, speckle: true });
+    const barsBrace = c.normalizeDetectedSystemBarlines(
+        fadedBrace.system, [40, fadedBrace.staffStart, 300, 580], [40, 580], fadedBrace.image
+    );
+    assert.ok(Math.abs(barsBrace[0] - fadedBrace.staffStart) <= 1, `expected left snap near ${fadedBrace.staffStart}, got ${barsBrace[0]}`);
+    assert.equal(barsBrace.length, 3, 'redetected left barline must be absorbed into bars[0]');
+});
+
+test('real opening barlines without brackets are never clipped, even on faded scans or narrow first measures', () => {
+    const detector = require('../synpdf_182/editmode/barline-detect-v2.js');
+    for (const opts of [
+        { noBracket: true },
+        { noBracket: true, faded: true },
+        { noBracket: true, narrowFirstBar: 62 },
+        { noBracket: true, faded: true, narrowFirstBar: 62 }
+    ]) {
+        const { system, image } = staffWithLeftBracket(opts);
+        assert.equal(detector.findLeftStaffStartBoundary(system, image.pixelData, image.stride, image.width), null);
+    }
+});
+
+test('divisi left bracket trim snaps group bars[0] when one member bridged onto bracket', () => {
+    const c = harness();
+    c.BarlineDetectV2 = require('../synpdf_182/editmode/barline-detect-v2.js');
+    const width = 640, height = 280;
+    const pixelData = new Uint8ClampedArray(width * height * 4).fill(255);
+    const ink = (x, y) => pixelData.set([0, 0, 0, 255], (y * width + x) * 4);
+    const cs1 = [60, 70, 80, 90, 100];
+    const cs2 = [160, 170, 180, 190, 200];
+    const bracketX = 40, staffStart = 64, x2 = 580;
+    // Outer square bracket spanning both staves
+    for (let bx = bracketX; bx <= bracketX + 4; bx++) {
+        for (let y = cs1[0] - 6; y <= cs2.at(-1) + 6; y++) ink(bx, y);
+    }
+    // Both staves start at staffStart=64 with real left barline
+    for (const cs of [cs1, cs2]) {
+        for (const y of cs) for (let x = staffStart; x <= x2; x++) ink(x, y);
+    }
+    for (let y = cs1[0]; y <= cs2.at(-1); y++) {
+        ink(staffStart, y);
+        ink(x2, y);
+    }
+    const system = {
+        xs: { x1: bracketX, x2 },
+        cs: [cs1[0], cs2.at(-1)],
+        autoDivisi: {
+            staves: [
+                { xs: { x1: bracketX, x2 }, cs: cs1 },
+                { xs: { x1: staffStart, x2 }, cs: cs2 }
+            ]
+        }
+    };
+    const image = { pixelData, stride: width * 4, width };
+    const bars = c.normalizeDetectedSystemBarlines(system, [bracketX, staffStart, 300, x2], [bracketX, x2], image);
+    assert.deepEqual(plain(bars), [staffStart, 300, x2]);
+});
+
 test('a verified printed right bar and its open staff edge yield separate training labels', () => {
     const detector = require('../synpdf_182/editmode/barline-detect-v2.js');
     const { system, image } = staffWithCourtesyTimeSignature();
