@@ -11,7 +11,6 @@
             possibleBarMinScore: 1.01,
             possibleRestMinProb: 1.01,
             includeNms: true,
-            includeWide: false,
             includeNarrow: true,
             includeStructural: true,
             mmrVerifyBelow: 0.85
@@ -24,7 +23,6 @@
             possibleBarMinScore: 0.75,
             possibleRestMinProb: 0.40,
             includeNms: true,
-            includeWide: true,
             includeNarrow: true,
             includeStructural: true,
             mmrVerifyBelow: 0.96
@@ -37,7 +35,6 @@
             possibleBarMinScore: 0.534,
             possibleRestMinProb: 0.40,
             includeNms: true,
-            includeWide: true,
             includeNarrow: true,
             includeStructural: true,
             mmrVerifyBelow: 1.01
@@ -51,12 +48,11 @@
         low_accept: 2,
         nms_conflict: 3,
         narrow_measure: 4,
-        wide_measure: 5,
-        mmr_tacet: 6,
-        mmr_suggest: 7,
-        mmr_verify: 8,
-        gap_staff: 9,
-        trimmed_end: 10
+        mmr_tacet: 5,
+        mmr_suggest: 6,
+        mmr_verify: 7,
+        gap_staff: 8,
+        trimmed_end: 9
     };
 
     const KIND_GROUP_LABELS = {
@@ -66,7 +62,6 @@
         low_accept: 'Uncertain barlines',
         nms_conflict: 'Close barlines',
         narrow_measure: 'Narrow measures',
-        wide_measure: 'Wide measures',
         mmr_tacet: 'TACET rests',
         mmr_suggest: 'Suggested rests',
         mmr_verify: 'Auto-filled rests',
@@ -737,52 +732,7 @@
                     }
                 }
 
-                // 6. Wide unsplit measures (potential skipped-proposal missed barline, +1) when missing measures
-                const restSplitSet = new Set(
-                    Array.isArray(system.restSplitXs) ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10) : []
-                );
-                const printedAbsBars = absBars.filter((bx, idx) =>
-                    idx === 0 || idx === absBars.length - 1 || !restSplitSet.has(Math.round(bx * 10) / 10)
-                );
-                const measureWidths = [];
-                for (let b = 1; b < printedAbsBars.length; b++) {
-                    const mw = printedAbsBars[b] - printedAbsBars[b - 1];
-                    if (Number.isFinite(mw) && mw > 0) measureWidths.push(mw);
-                }
-                const medWidth = median(measureWidths);
-                if (targetDelta > 0 && measureWidths.length >= 3 && medWidth > 0) {
-                    for (let b = 1; b < bars.length; b++) {
-                        const x0 = absBars[b - 1];
-                        const x1 = absBars[b];
-                        const mw = x1 - x0;
-                        const touchesRestSplit = restSplitSet.has(Math.round(x0 * 10) / 10) || restSplitSet.has(Math.round(x1 * 10) / 10);
-                        if (touchesRestSplit || !Number.isFinite(mw)) continue;
-                        if (mw < Math.max(1.75 * medWidth, 16 * spatium)) continue;
-                        // Avoid double-counting spans that already hold a rejected barline candidate
-                        if (proposedBarXs.some(px => px > x0 + minGap && px < x1 - minGap)) continue;
-                        const ratio = mw / medWidth;
-                        const pWide = clampProb(0.02 + 0.12 * (ratio - 1.75), 0.02, 0.35);
-                        const id = `p${pageNumber}:s${systemIndex}:wide_measure:${Math.round(x0)}:${Math.round(x1)}`;
-                        pushVar(id, [
-                            { delta: 0, w: 1 - pWide },
-                            { delta: 1, w: pWide }
-                        ], () => ({
-                            id,
-                            kind: 'wide_measure',
-                            page: pageNumber,
-                            systemIndex,
-                            x: (x0 + x1) / 2,
-                            x0,
-                            x1,
-                            spatium,
-                            risk: 0.35,
-                            label: 'Unusually wide measure',
-                            detail: `${Math.round(mw)} px wide (${ratio.toFixed(1)}× system median). Check for a missed barline or multimeasure rest.`
-                        }));
-                    }
-                }
-
-                // 7. Short line endings (potential courtesy signature, -1) when extra measures exist
+                // 6. Short line endings (potential courtesy signature, -1) when extra measures exist
                 if (targetDelta < 0 && !sig?.trim) {
                     const shortEnd = shortEndingItem(system, bars, sig, pageNumber, systemIndex, width, dismissed);
                     if (shortEnd) {
@@ -1033,19 +983,10 @@
                     items.push(...possibleBarlineItems(system, bars, sig, pageNumber, systemIndex, width, dismissed, rejectedXs, preset.possibleBarMinScore));
                 }
 
-                // 4. Narrow & wide measure anomalies (always live from current bxs, ignoring virtual restSplitXs)
+                // 4. Narrow measure anomalies (always live from current bxs, ignoring virtual restSplitXs)
                 const restSplitSet = new Set(
                     Array.isArray(system.restSplitXs) ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10) : []
                 );
-                const printedAbsBars = absBars.filter((bx, idx) =>
-                    idx === 0 || idx === absBars.length - 1 || !restSplitSet.has(Math.round(bx * 10) / 10)
-                );
-                const measureWidths = [];
-                for (let b = 1; b < printedAbsBars.length; b++) {
-                    const w = printedAbsBars[b] - printedAbsBars[b - 1];
-                    if (Number.isFinite(w) && w > 0) measureWidths.push(w);
-                }
-                const medWidth = median(measureWidths);
                 for (let b = 1; b < bars.length; b++) {
                     const x0 = absBars[b - 1];
                     const x1 = absBars[b];
@@ -1071,25 +1012,6 @@
                                 risk: 0.85,
                                 label: 'Very narrow measure',
                                 detail: `Measure width is only ${Math.round(w)} px. Likely an extra barline or double-barline split.`
-                            });
-                        }
-                    }
-                    if (preset.includeWide && !touchesRestSplit && measureWidths.length >= 3 && Number.isFinite(w) &&
-                        w > Math.max(2.4 * medWidth, 24 * spatium)) {
-                        const id = `p${pageNumber}:s${systemIndex}:wide_measure:${Math.round(x0)}:${Math.round(x1)}`;
-                        if (!dismissed.has(id)) {
-                            items.push({
-                                id,
-                                kind: 'wide_measure',
-                                page: pageNumber,
-                                systemIndex,
-                                x: (x0 + x1) / 2,
-                                x0,
-                                x1,
-                                spatium,
-                                risk: 0.35,
-                                label: 'Unusually wide measure',
-                                detail: `${Math.round(w)} px wide (${(w / medWidth).toFixed(1)}× system median). Check for a missed barline or multimeasure rest.`
                             });
                         }
                     }
@@ -1279,7 +1201,7 @@
             );
         } else {
             items.sort((a, b) =>
-                ((KIND_ORDER[a.kind] || 99) - (KIND_ORDER[b.kind] || 99)) ||
+                ((KIND_ORDER[a.kind] ?? 99) - (KIND_ORDER[b.kind] ?? 99)) ||
                 ((b.countMapMatch ? 1 : 0) - (a.countMapMatch ? 1 : 0)) ||
                 ((b.mmrAltMatchesRef ? 1 : 0) - (a.mmrAltMatchesRef ? 1 : 0)) ||
                 ((b.countPosterior || 0) - (a.countPosterior || 0)) ||
@@ -1688,6 +1610,71 @@
         } catch (_err) { /* ignore */ }
     }
 
+    function chooseNextQueueIndex(prevQueue, prevIndex, nextQueue, options) {
+        if (!Array.isArray(nextQueue) || nextQueue.length === 0) return 0;
+        const opts = options || {};
+        if (opts.resetIndex) return 0;
+        const prevItem = Array.isArray(prevQueue) && prevIndex >= 0 && prevIndex < prevQueue.length
+            ? prevQueue[prevIndex]
+            : null;
+        if (!prevItem) {
+            return Math.max(0, Math.min(Number.isInteger(prevIndex) ? prevIndex : 0, nextQueue.length - 1));
+        }
+
+        const nextIndexById = new Map();
+        for (let i = 0; i < nextQueue.length; i++) {
+            nextIndexById.set(nextQueue[i].id, i);
+        }
+
+        if (opts.keepCurrentId && nextIndexById.has(prevItem.id)) {
+            return nextIndexById.get(prevItem.id);
+        }
+
+        const sortMode = opts.sort || 'type';
+        if (sortMode === 'type') {
+            // 1. Stay in the current type group by following the next remaining card of the same kind.
+            for (let i = prevIndex + 1; i < prevQueue.length; i++) {
+                const cand = prevQueue[i];
+                if (cand && cand.kind === prevItem.kind && nextIndexById.has(cand.id)) {
+                    return nextIndexById.get(cand.id);
+                }
+            }
+            // 2. If a brand-new card of the same kind just appeared (not one already skipped before prevIndex), review it before leaving the group.
+            const prevBeforeIds = new Set();
+            for (let i = 0; i <= prevIndex; i++) {
+                if (prevQueue[i]) prevBeforeIds.add(prevQueue[i].id);
+            }
+            for (let i = 0; i < nextQueue.length; i++) {
+                if (nextQueue[i].kind === prevItem.kind && !prevBeforeIds.has(nextQueue[i].id)) {
+                    return i;
+                }
+            }
+            // 3. Advance cleanly to the next remaining successor card from the previous queue (next group in order).
+            for (let i = prevIndex + 1; i < prevQueue.length; i++) {
+                const cand = prevQueue[i];
+                if (cand && nextIndexById.has(cand.id)) {
+                    return nextIndexById.get(cand.id);
+                }
+            }
+            // 4. Otherwise advance to the first card of a strictly later type group before wrapping to 0.
+            const prevOrder = KIND_ORDER[prevItem.kind] ?? 99;
+            for (let i = 0; i < nextQueue.length; i++) {
+                if ((KIND_ORDER[nextQueue[i].kind] ?? 99) > prevOrder) {
+                    return i;
+                }
+            }
+            return 0;
+        }
+
+        for (let i = prevIndex + 1; i < prevQueue.length; i++) {
+            const cand = prevQueue[i];
+            if (cand && nextIndexById.has(cand.id)) {
+                return nextIndexById.get(cand.id);
+            }
+        }
+        return 0;
+    }
+
     function getMaxPageCacheEntries(targetWidth) {
         return Number(targetWidth) >= 3000 ? 2 : 4;
     }
@@ -1700,6 +1687,7 @@
             hasReviewSignals,
             solveCountConstrainedPosteriors,
             buildExceptionQueue,
+            chooseNextQueueIndex,
             addBarlineToMetrics,
             removeBarlineFromMetrics,
             removeEndBarlineFromMetrics,
@@ -1806,27 +1794,24 @@
         return m[2].toLowerCase() === 'more' ? n : -n;
     }
 
-    function recomputeQueue(keepCurrentId) {
+    function recomputeQueue(keepCurrentId, resetIndex) {
         resetSessionIfDocChanged();
         const metrics = getMetrics();
-        const currentId = keepCurrentId && state.queue[state.index] ? state.queue[state.index].id : null;
-        state.queue = buildExceptionQueue(metrics, {
+        const prevQueue = state.queue;
+        const prevIndex = state.index;
+        const nextQueue = buildExceptionQueue(metrics, {
             preset: state.preset,
             missedOnly: state.missedOnly,
             sort: state.sort,
             dismissed: state.dismissed,
             referenceDelta: getReferenceCountDelta()
         });
-        if (currentId) {
-            const idx = state.queue.findIndex(item => item.id === currentId);
-            if (idx >= 0) {
-                state.index = idx;
-                return;
-            }
-        }
-        if (state.index >= state.queue.length) {
-            state.index = Math.max(0, state.queue.length - 1);
-        }
+        state.queue = nextQueue;
+        state.index = chooseNextQueueIndex(prevQueue, prevIndex, nextQueue, {
+            keepCurrentId: !!keepCurrentId,
+            resetIndex: !!resetIndex,
+            sort: state.sort
+        });
     }
 
     function updateTriggerButton() {
@@ -1937,7 +1922,7 @@
         ctx.save();
 
         // Highlight measure span for narrow/wide measures and multimeasure rests
-        if ((item.kind === 'narrow_measure' || item.kind === 'wide_measure' || MMR_KINDS.has(item.kind)) &&
+        if ((item.kind === 'narrow_measure' || MMR_KINDS.has(item.kind)) &&
             Number.isFinite(item.x0) && Number.isFinite(item.x1)) {
             ctx.fillStyle = item.kind === 'narrow_measure'
                 ? 'rgba(239, 68, 68, 0.16)'
@@ -2219,7 +2204,7 @@
             if (item.kind === 'gap_staff' || item.kind === 'divisi_pair_check' || item.kind === 'fullscore_system_check') {
                 sx = Math.max(0, Math.floor((item.x0 || 0) - item.spatium * 3));
                 ex = Math.min(pageCanvas.width, Math.ceil((item.x1 || pageCanvas.width) + item.spatium * 3));
-            } else if (item.kind === 'wide_measure' || MMR_KINDS.has(item.kind)) {
+            } else if (MMR_KINDS.has(item.kind)) {
                 const pad = Math.max(80, item.spatium * 8);
                 sx = Math.max(0, Math.floor(item.x0 - pad));
                 ex = Math.min(pageCanvas.width, Math.ceil(item.x1 + pad));
@@ -2418,7 +2403,7 @@
             const changedMmr = mergeSpanList('mmr', newSig.mmr);
             const changedPos = mergeSpanList('possibleRests', newSig.possibleRests);
             if (changedMmr || changedPos) {
-                recomputeQueue(false);
+                recomputeQueue(true);
                 if (state.open) renderDialog();
                 updateTriggerButton();
                 return true;
@@ -3470,7 +3455,7 @@
         }
         // In non-type sort modes, display pills in stable KIND_ORDER
         if (state.sort !== 'type') {
-            groups.sort((a, b) => (KIND_ORDER[a.kind] || 99) - (KIND_ORDER[b.kind] || 99));
+            groups.sort((a, b) => (KIND_ORDER[a.kind] ?? 99) - (KIND_ORDER[b.kind] ?? 99));
         }
         typeBarEl.hidden = false;
         typeBarEl.innerHTML = '';
@@ -3580,7 +3565,7 @@
                     state.pinnedItem = null;
                     state.index = 0;
                     clearTransientModes();
-                    recomputeQueue(false);
+                    recomputeQueue(false, true);
                     renderDialog();
                     dialog.focus();
                 });
@@ -3594,7 +3579,7 @@
                 widenBtn.addEventListener('click', () => {
                     state.preset = 'thorough';
                     presetSelect.value = 'thorough';
-                    recomputeQueue(false);
+                    recomputeQueue(false, true);
                     renderDialog();
                     updateTriggerButton();
                 });
@@ -3607,7 +3592,7 @@
                 resetBtn.textContent = 'Re-review dismissed items';
                 resetBtn.addEventListener('click', () => {
                     state.dismissed.clear();
-                    recomputeQueue(false);
+                    recomputeQueue(false, true);
                     renderDialog();
                     updateTriggerButton();
                 });
@@ -3663,7 +3648,7 @@
     function openDialog() {
         if (!isMetricsReady()) return;
         ensureDialog();
-        recomputeQueue(false);
+        recomputeQueue(false, true);
         state.open = true;
         if (typeof dialog.showModal === 'function') {
             if (!dialog.open) dialog.showModal();
@@ -3727,7 +3712,7 @@
             state.preset = presetSelect.value;
             state.pinnedItem = null;
             presetSelect.blur();
-            recomputeQueue(false);
+            recomputeQueue(false, true);
             renderDialog();
             updateTriggerButton();
             dialog?.focus?.();
@@ -3772,7 +3757,7 @@
             state.pinnedItem = null;
             state.index = 0;
             clearTransientModes();
-            recomputeQueue(false);
+            recomputeQueue(false, true);
             renderDialog();
             dialog.focus();
         });

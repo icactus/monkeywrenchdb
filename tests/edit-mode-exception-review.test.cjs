@@ -66,7 +66,7 @@ test('buildExceptionQueue respects presets, live edits, signed continuations, an
                 { cs: [260, 268, 276, 284, 292], xs: { x1: 60, x2: 940 } }
             ],
             bxs: [
-                [60, 200, 340, 480, 940], // 480..940 is 460px (> 2.4 * 140 median = 336) -> wide_measure
+                [60, 200, 340, 480, 940], // 480..940 is wide, intentionally NOT flagged as wide_measure
                 [-60, 68, 300, 600, 940] // -60..68 is signed continuation -> NOT narrow_measure
             ],
             reviewSignals: [
@@ -108,13 +108,12 @@ test('buildExceptionQueue respects presets, live edits, signed continuations, an
     const tight = review.buildExceptionQueue(metrics, { preset: 'tight' });
     assert.deepEqual(tight.map(i => i.kind), ['nms_conflict', 'gap_staff', 'trimmed_end']);
 
-    // Default sort groups by type (borderline_reject -> low_accept -> nms_conflict -> wide_measure -> gap_staff -> trimmed_end)
+    // Default sort groups by type (borderline_reject -> low_accept -> nms_conflict -> gap_staff -> trimmed_end)
     const balanced = review.buildExceptionQueue(metrics, { preset: 'balanced' });
     assert.deepEqual(balanced.map(i => i.kind), [
         'borderline_reject',
         'low_accept',
         'nms_conflict',
-        'wide_measure',
         'gap_staff',
         'trimmed_end'
     ]);
@@ -125,7 +124,6 @@ test('buildExceptionQueue respects presets, live edits, signed continuations, an
         'nms_conflict',
         'low_accept',
         'borderline_reject',
-        'wide_measure',
         'gap_staff',
         'trimmed_end'
     ]);
@@ -872,7 +870,7 @@ test('Count-constrained DP solver surfaces weakest high-confidence barline when 
     assert.equal(q2[0].x, 600);
 });
 
-test('Count-constrained DP solver surfaces wide unsplit measure when 1 short and no barline candidate exists', () => {
+test('Wide unsplit measures are never surfaced in Balanced, Thorough, or Count Solver', () => {
     const metrics = [
         1200,
         {
@@ -880,19 +878,15 @@ test('Count-constrained DP solver surfaces wide unsplit measure when 1 short and
             // Measures: 180, 180, 380 (~2.1x median), 180, 180
             bxs: [[50, 230, 410, 790, 970, 1150]],
             reviewSignals: [{
-                t: 0.50, sp: 10, gap: 0, trim: 0, divisi: 0,
+                t: 0.45, sp: 10, gap: 0, trim: 0, divisi: 0,
                 acc: [230, 410, 790, 970].map(x => ({ x, s: 0.999 })),
                 rej: [], nms: []
             }]
         }
     ];
-    // Below the 2.4x missedFallback threshold, so Balanced without delta is empty
     assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced' }).length, 0);
-    const q = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -1 });
-    const wide = q.find(it => it.kind === 'wide_measure');
-    assert.ok(wide, 'expected wide 2.1x measure surfaced when 1 measure short');
-    assert.equal(wide.x, 600);
-    assert.ok(wide.countPosterior > 0.5);
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'thorough' }).length, 0);
+    assert.equal(review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: -1 }).length, 0);
 });
 
 test('Multimeasure rest detector preserves sub-0.10 secondary digit hypotheses in sig.mmr[].alts', async () => {
@@ -1044,4 +1038,76 @@ test('Courtesy signature trimmed_end review supports removing end barline and re
     assert.equal(review.removeEndBarlineFromMetrics(oneBar, 1, 0), null);
     const contEnd = [1000, { cxs: [{ cs: [100, 140], xs: { x1: 50, x2: 950 } }], bxs: [[50, 500, -950]] }];
     assert.equal(review.removeEndBarlineFromMetrics(contEnd, 1, 0), null);
+});
+
+test('Group-by-type ordering puts divisi/system checks first and keeps queue cursor anchored in current group', () => {
+    // KIND_ORDER=0 (divisi_pair_check) must sort before borderline_reject (1), NOT fall back to 99
+    const metrics = [1000, {
+        cxs: [
+            { cs: [100, 110, 120, 130, 140], xs: { x1: 50, x2: 950 } },
+            {
+                cs: [220, 340],
+                xs: { x1: 50, x2: 950 },
+                autoDivisi: {
+                    cnn: true,
+                    pairProb: 0.55,
+                    staves: [
+                        { cs: [220, 230, 240, 250, 260], xs: { x1: 50, x2: 950 } },
+                        { cs: [300, 310, 320, 330, 340], xs: { x1: 50, x2: 950 } }
+                    ]
+                }
+            }
+        ],
+        bxs: [[50, 500, 950], [50, 500, 950]],
+        reviewSignals: [
+            { t: 0.45, sp: 10, gap: 0, trim: 0, divisi: 0, acc: [], rej: [{ x: 250, s: 0.25 }], nms: [] },
+            { t: 0.577, sp: 10, gap: 0, trim: 0, divisi: 0, divisiCnn: 1, pairProb: 0.55, acc: [], rej: [], nms: [] }
+        ]
+    }];
+    const grouped = review.buildExceptionQueue(metrics, { preset: 'balanced', sort: 'type' });
+    assert.deepEqual(grouped.map(i => i.kind), ['divisi_pair_check', 'borderline_reject']);
+
+    // Staying in current group when new earlier-kind cards appear at index 0
+    const prevQ = [
+        { id: 'mmr1', kind: 'mmr_tacet' },
+        { id: 'mmr2', kind: 'mmr_tacet' },
+        { id: 'trim1', kind: 'trimmed_end' }
+    ];
+    const nextWithNewEarlier = [
+        { id: 'rej_new', kind: 'borderline_reject' },
+        { id: 'mmr2', kind: 'mmr_tacet' },
+        { id: 'trim1', kind: 'trimmed_end' }
+    ];
+    assert.equal(review.chooseNextQueueIndex(prevQ, 0, nextWithNewEarlier, { sort: 'type' }), 1,
+        'must stay on mmr2 instead of jumping back to newly inserted borderline_reject');
+
+    // Advancing to next group without skipping when earlier cards disappear
+    const prevMid = [
+        { id: 'rej1', kind: 'borderline_reject' },
+        { id: 'rej2', kind: 'borderline_reject' },
+        { id: 'mmr1', kind: 'mmr_tacet' },
+        { id: 'mmr2', kind: 'mmr_tacet' },
+        { id: 'trim1', kind: 'trimmed_end' }
+    ];
+    const nextShrunk = [
+        { id: 'mmr2', kind: 'mmr_tacet' },
+        { id: 'trim1', kind: 'trimmed_end' }
+    ];
+    assert.equal(review.chooseNextQueueIndex(prevMid, 2, nextShrunk, { sort: 'type' }), 0,
+        'must land on mmr2 when earlier items vanish instead of skipping to trim1');
+
+    // Moving cleanly to the next group after finishing a group even if earlier items remain
+    const nextAfterMmr = [
+        { id: 'rej_new', kind: 'borderline_reject' },
+        { id: 'trim1', kind: 'trimmed_end' }
+    ];
+    assert.equal(review.chooseNextQueueIndex(prevQ, 1, nextAfterMmr, { sort: 'type' }), 1,
+        'must advance to trim1 before wrapping back to earlier groups');
+
+    // End of pass wraps to 0 to catch remaining earlier items
+    assert.equal(review.chooseNextQueueIndex(nextAfterMmr, 1, [{ id: 'rej_new', kind: 'borderline_reject' }], { sort: 'type' }), 0);
+
+    // keepCurrentId follows the active card even if new cards insert ahead of it
+    assert.equal(review.chooseNextQueueIndex(prevQ, 1, nextWithNewEarlier, { keepCurrentId: true, sort: 'type' }), 1);
+    assert.equal(review.chooseNextQueueIndex(prevQ, 1, nextWithNewEarlier, { resetIndex: true, sort: 'type' }), 0);
 });
