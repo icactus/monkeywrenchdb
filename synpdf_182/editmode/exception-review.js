@@ -2123,6 +2123,82 @@
             ctx.fill();
         }
 
+        // Glanceable predicted bar-count pill right next to the highlighted multimeasure rest
+        if ((item.kind === 'mmr_verify' || item.kind === 'mmr_suggest') &&
+            !state.restMarkMode && Number.isFinite(item.x0) && Number.isFinite(item.x1)) {
+            const liveSplits = (Array.isArray(system.restSplitXs) ? system.restSplitXs : [])
+                .filter(rx => rx > item.x0 + 1 && rx < item.x1 - 1).length;
+            const displayCount = item.kind === 'mmr_verify' ? (liveSplits + 1) : item.mmrCount;
+            if (Number.isInteger(displayCount) && displayCount >= 2) {
+                const isVerify = item.kind === 'mmr_verify';
+                const badgeText = isVerify ? String(displayCount) : `${displayCount}?`;
+                ctx.font = '700 22px system-ui, -apple-system, sans-serif';
+                const tw = ctx.measureText ? ctx.measureText(badgeText).width : badgeText.length * 13;
+                const ph = 32;
+                const pw = Math.max(42, Math.ceil(tw + 22));
+                const r = ph / 2;
+                const cx = 0.5 * (toX(item.x0) + toX(item.x1));
+                const topClearY = toY(bounds.top - item.spatium * 2.1);
+                const botClearY = toY(bounds.bottom + item.spatium * 2.1);
+                let px, py, pointerDir = null;
+                if (topClearY >= ph + 10) {
+                    px = Math.max(6, Math.min(stripCanvas.width - pw - 6, cx - pw / 2));
+                    py = 6;
+                    pointerDir = 'down';
+                } else if (stripCanvas.height - botClearY >= ph + 10) {
+                    px = Math.max(6, Math.min(stripCanvas.width - pw - 6, cx - pw / 2));
+                    py = stripCanvas.height - ph - 6;
+                    pointerDir = 'up';
+                } else {
+                    const rightX = toX(item.x1) + 10;
+                    const leftX = toX(item.x0) - pw - 10;
+                    px = (rightX + pw + 6 <= stripCanvas.width)
+                        ? rightX
+                        : Math.max(6, Math.min(stripCanvas.width - pw - 6, leftX));
+                    py = Math.max(6, Math.min(stripCanvas.height - ph - 6, 0.5 * (lineTop + lineBot) - ph / 2));
+                }
+
+                const fillHex = isVerify ? '#0f766e' : '#b45309';
+                ctx.beginPath();
+                ctx.moveTo(px + r, py);
+                ctx.lineTo(px + pw - r, py);
+                ctx.arcTo(px + pw, py, px + pw, py + r, r);
+                ctx.arcTo(px + pw, py + ph, px + pw - r, py + ph, r);
+                ctx.lineTo(px + r, py + ph);
+                ctx.arcTo(px, py + ph, px, py + ph - r, r);
+                ctx.arcTo(px, py, px + r, py, r);
+                ctx.closePath();
+                ctx.fillStyle = fillHex;
+                ctx.fill();
+                ctx.strokeStyle = '#ffffff';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                if (pointerDir) {
+                    const tipX = Math.max(px + 10, Math.min(px + pw - 10, cx));
+                    ctx.fillStyle = fillHex;
+                    ctx.beginPath();
+                    if (pointerDir === 'down') {
+                        ctx.moveTo(tipX, py + ph + 6);
+                        ctx.lineTo(tipX - 5, py + ph - 1);
+                        ctx.lineTo(tipX + 5, py + ph - 1);
+                    } else {
+                        ctx.moveTo(tipX, py - 6);
+                        ctx.lineTo(tipX - 5, py + 1);
+                        ctx.lineTo(tipX + 5, py + 1);
+                    }
+                    ctx.closePath();
+                    ctx.fill();
+                }
+
+                ctx.fillStyle = '#ffffff';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(badgeText, px + pw / 2, py + ph / 2 + 0.5);
+                ctx.textAlign = 'left';
+            }
+        }
+
         // Full-score inter-staff split gap guides (in split mode, or subtle suggestion on internal_link system check)
         const metricWidth = metrics?.[0] || 2000;
         const showSplitGuides = state.fullScoreSplitMode && isSplittableAutoFullScore(system);
