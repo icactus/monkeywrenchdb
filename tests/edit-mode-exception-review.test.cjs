@@ -740,6 +740,146 @@ test('Multimeasure rest decoder rejects vertical letters embedded in words and f
     assert.equal(page.cxs[0].restSplitXs.length, 8);
 });
 
+test('Multimeasure rest decoder clusters overlapping broken multi-digit blobs and splits w/h>=1.00 pairs (15 vs 5)', async () => {
+    const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
+    const width = 400, height = 220;
+    const gray = new Uint8Array(width * height).fill(255);
+    // 5 staff lines at y=90, 106, 122, 138, 154 (sp = 16)
+    for (let k = 0; k < 5; k++) {
+        const y = 90 + k * 16;
+        for (let x = 40; x < 360; x++) gray[y * width + x] = 20;
+    }
+    // Draw a broken "15" above staff: left blob ('1' + touching bottom-left dot of '5') at x=180..199, y=58..84,
+    // overlapping right blob (rest of '5') at x=193..210, y=59..84 by 7px (> 0.2*sp), separated by a 1px gap that morphClose bridges.
+    for (let y = 58; y <= 84; y++) {
+        for (let x = 180; x <= 187; x++) gray[y * width + x] = 0;
+    }
+    for (let y = 76; y <= 84; y++) {
+        for (let x = 187; x <= 199; x++) gray[y * width + x] = 0;
+    }
+    // Right part of '5' separated by 1px white diagonal/vertical gap at x=200 (morphClose3x3 bridges 1px gap)
+    for (let y = 59; y <= 73; y++) {
+        for (let x = 193; x <= 210; x++) gray[y * width + x] = 0;
+    }
+    for (let y = 73; y <= 84; y++) {
+        for (let x = 201; x <= 210; x++) gray[y * width + x] = 0;
+    }
+    const page = {
+        cxs: [{ cs: [90, 106, 122, 138, 154], xs: { x1: 40, x2: 360 } }],
+        bxs: [[40, 360]],
+        reviewSignals: [{}]
+    };
+    let call = 0;
+    await detector.detectPage({ gray, width, height }, page, width, {
+        autoApply: true,
+        presencePredictFn: async () => [0.99],
+        predictFn: async (blobs) => {
+            call++;
+            if (call === 1) {
+                // Pass 1: overlapping non-digit left blob + right '5' blob -> must cluster together & reject lone '5'
+                return blobs.map((_, idx) => {
+                    const p = new Float32Array(11);
+                    if (idx === 0) p[10] = 0.98;
+                    else p[5] = 0.999;
+                    return p;
+                });
+            }
+            // Pass 2 (morphClose3x3): single merged 31x27 blob (w/h = 1.15/1.11) + split pair [L='1', R='5']
+            assert.equal(blobs.length, 3, 'expected unsplit merged blob + 2 split halves');
+            return [
+                (() => { const p = new Float32Array(11); p[10] = 0.85; p[6] = 0.08; return p; })(),
+                (() => { const p = new Float32Array(11); p[1] = 0.99; return p; })(),
+                (() => { const p = new Float32Array(11); p[5] = 0.999; return p; })()
+            ];
+        }
+    });
+    const mmr = page.reviewSignals[0].mmr;
+    assert.equal(mmr.length, 1);
+    assert.equal(mmr[0].c, 15);
+    assert.equal(page.cxs[0].restSplitXs.length, 14);
+});
+
+test('Multimeasure rest decoder rejects morph-closed word fragments via wide non-digit obstacles and flags above-vs-below numeral conflicts', async () => {
+    const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
+    const width = 400, height = 240;
+
+    // Part A: morph-close merges adjacent letters ("trin") wider than 2.6*sp; isolated 's' must still be rejected so below '4' wins
+    const grayA = new Uint8Array(width * height).fill(255);
+    for (let k = 0; k < 5; k++) {
+        const y = 90 + k * 14;
+        for (let x = 40; x < 360; x++) grayA[y * width + x] = 20;
+    }
+    // Isolated 's' at x=120..133, y=64..82; adjacent letters 2px apart at x=137..190 (merged by morphClose -> w=53 > 2.6*14=36.4)
+    for (let y = 64; y <= 82; y++) for (let x = 120; x <= 133; x++) grayA[y * width + x] = 0;
+    for (const [lx0, lx1] of [[137, 148], [150, 162], [164, 176], [178, 190]]) {
+        for (let y = 64; y <= 82; y++) for (let x = lx0; x <= lx1; x++) grayA[y * width + x] = 0;
+    }
+    // Clean '4' below staff (y=154..176, h=22 >= 0.95*sp)
+    for (let y = 154; y <= 176; y++) for (let x = 190; x <= 206; x++) grayA[y * width + x] = 0;
+
+    const pageA = {
+        cxs: [{ cs: [90, 104, 118, 132, 146], xs: { x1: 40, x2: 360 } }],
+        bxs: [[40, 360]],
+        reviewSignals: [{}]
+    };
+    let callA = 0;
+    await detector.detectPage({ gray: grayA, width, height }, pageA, width, {
+        autoApply: true,
+        presencePredictFn: async () => [0.99],
+        predictFn: async (blobs) => {
+            callA++;
+            if (callA === 1) {
+                return blobs.map((_, idx) => {
+                    const p = new Float32Array(11);
+                    if (idx === 0) p[8] = 0.998;
+                    else p[10] = 0.90;
+                    return p;
+                });
+            }
+            // Pass 2: 's' above (blob 0 -> '8' 0.998, rejected via wide 'trin' obstacle!) + '4' below (last blob -> '4' 0.97)
+            return blobs.map((_, idx) => {
+                const p = new Float32Array(11);
+                if (idx === blobs.length - 1) p[4] = 0.97;
+                else p[8] = 0.998;
+                return p;
+            });
+        }
+    });
+    assert.equal(pageA.reviewSignals[0].mmr[0].c, 4);
+
+    // Part B: standalone above-staff digit '8' conflicting with rest-sized below-staff '4' must cap confidence <= 0.88 & attach alt
+    const grayB = new Uint8Array(width * height).fill(255);
+    for (let k = 0; k < 5; k++) {
+        const y = 90 + k * 14;
+        for (let x = 40; x < 360; x++) grayB[y * width + x] = 20;
+    }
+    for (let y = 60; y <= 80; y++) for (let x = 150; x <= 164; x++) grayB[y * width + x] = 0;
+    for (let y = 154; y <= 176; y++) for (let x = 190; x <= 206; x++) grayB[y * width + x] = 0;
+    const pageB = {
+        cxs: [{ cs: [90, 104, 118, 132, 146], xs: { x1: 40, x2: 360 } }],
+        bxs: [[40, 360]],
+        reviewSignals: [{}]
+    };
+    let callB = 0;
+    await detector.detectPage({ gray: grayB, width, height }, pageB, width, {
+        autoApply: true,
+        presencePredictFn: async () => [0.99],
+        predictFn: async (blobs) => {
+            callB++;
+            return blobs.map(() => {
+                const p = new Float32Array(11);
+                if (callB === 1) p[8] = 0.998;
+                else p[4] = 0.96;
+                return p;
+            });
+        }
+    });
+    const detB = pageB.reviewSignals[0].mmr[0];
+    assert.equal(detB.c, 8);
+    assert.ok(detB.p <= 0.88, `expected confidence capped <= 0.88 on above/below conflict, got ${detB.p}`);
+    assert.deepEqual(detB.alt[0], 4);
+});
+
 test('A below-threshold rest can be reviewed without auto-splitting or reading digits', async () => {
     const detector = require('../synpdf_182/editmode/multimeasure-rest-detect.js');
     const width = 1000, height = 200;

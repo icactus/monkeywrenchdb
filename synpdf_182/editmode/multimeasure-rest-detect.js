@@ -948,6 +948,7 @@
         var cc = connectedComponents8(bw, bwW, bh);
 
         var boxes = [];
+        var boxLabels = {};
         for (var i = 0; i < cc.stats.length; i++) {
             var st = cc.stats[i];
             if (st.w >= 1.3 * sp && st.h >= 1.2 * sp && st.area < 0.55 * st.w * st.h) {
@@ -960,6 +961,7 @@
                 }
                 if (topCnt / st.w > 0.6 && botCnt / st.w > 0.6) {
                     boxes.push([st.x, st.y, st.x + st.w, st.y + st.h]);
+                    boxLabels[st.label] = true;
                 }
             }
         }
@@ -975,13 +977,11 @@
 
         var cands = [];
         var splitPairs = [];
+        var nonDigitObstacles = [];
         for (var j = 0; j < cc.stats.length; j++) {
             var c = cc.stats[j];
-            if (c.x <= 0 || c.x + c.w >= bwW) continue;
-            if (c.h < 0.65 * sp || c.h > 2.6 * sp || c.w < 0.15 * sp || c.w > 2.6 * sp || c.area < 0.10 * sp * sp) {
-                continue;
-            }
-            if (!isGapZone && bh - (c.y + c.h) > 2.2 * sp) continue;
+            var inBand = isGapZone || (bh - (c.y + c.h) <= 2.2 * sp);
+            var touchesEdge = (c.x <= 0 || c.x + c.w >= bwW);
             var midX = c.x + 0.5 * c.w;
             var midY = c.y + 0.5 * c.h;
             var insideBox = false;
@@ -993,6 +993,33 @@
                 }
             }
             if (insideBox) continue;
+
+            // Keep wide merged-word chunks (e.g. morph-closed letters) and
+            // edge-clipped text glyphs as non-digit neighbors so word filtering
+            // does not leave an adjacent letter (like 's' -> '8') isolated.
+            if (inBand && !boxLabels[c.label]) {
+                var isWideWordChunk = !touchesEdge && c.w > 2.6 * sp && c.w < 0.92 * bwW &&
+                    c.h >= 0.45 * sp && c.h <= 2.6 * sp && c.area >= 0.10 * sp * sp;
+                var isEdgeWordGlyph = touchesEdge && c.w >= 0.30 * sp && c.w <= 4.0 * sp &&
+                    c.h >= 0.45 * sp && c.h <= 2.2 * sp && c.area >= 0.10 * sp * sp;
+                if (isWideWordChunk || isEdgeWordGlyph) {
+                    nonDigitObstacles.push({
+                        x: c.x,
+                        y: c.y,
+                        w: c.w,
+                        h: c.h,
+                        by_bot: c.y + c.h,
+                        nonDigWeight: c.w > 2.6 * sp ? 2 : 1
+                    });
+                    continue;
+                }
+            }
+
+            if (touchesEdge) continue;
+            if (c.h < 0.65 * sp || c.h > 2.6 * sp || c.w < 0.15 * sp || c.w > 2.6 * sp || c.area < 0.10 * sp * sp) {
+                continue;
+            }
+            if (!inBand) continue;
 
             var crop = new Uint8Array(c.w * c.h);
             for (var ry = 0; ry < c.h; ry++) {
@@ -1012,7 +1039,7 @@
                 by_bot: c.y + c.h,
                 blob: normalizeDigitBlob(crop, c.w, c.h)
             });
-            if (c.w >= 1.15 * c.h && c.w >= 0.90 * sp) {
+            if (c.w >= 1.00 * c.h && c.w >= 0.90 * sp) {
                 var parts = splitTouchingBlob(crop, c.x, c.y, c.w, c.h);
                 if (parts) {
                     splitPairs.push({ candIdx: candIdx, parts: parts });
@@ -1020,7 +1047,7 @@
             }
         }
 
-        return { cands: cands, splitPairs: splitPairs, nearTopInk: nearTopInk, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp, isGapZone: isGapZone };
+        return { cands: cands, splitPairs: splitPairs, nonDigitObstacles: nonDigitObstacles, nearTopInk: nearTopInk, bwW: bwW, bh: bh, blockXs: blockXs, scanX0: scanX0, sp: sp, isGapZone: isGapZone };
     }
 
     function decodeSingleProb(pr) {
@@ -1116,8 +1143,26 @@
             return { hyps: [], cluttered: totalClutter() };
         }
 
+        if (Array.isArray(ctx.nonDigitObstacles) && ctx.nonDigitObstacles.length) {
+            for (var oi = 0; oi < ctx.nonDigitObstacles.length; oi++) {
+                var obs = ctx.nonDigitObstacles[oi];
+                allBlobs.push({
+                    x: obs.x,
+                    y: obs.y,
+                    w: obs.w,
+                    h: obs.h,
+                    by_bot: obs.by_bot,
+                    top2: null,
+                    p_digit: 0.0,
+                    isDigit: false,
+                    nonDigWeight: obs.nonDigWeight || 1
+                });
+            }
+        }
+
         // Cluster ALL glyphs on the same baseline before filtering non-digits so vertical
-        // strokes inside text words (e.g. "Wieder gemächlich." -> "111") are rejected as words.
+        // strokes inside text words (e.g. "Wieder gemächlich." -> "111") and broken/touching
+        // multi-digit parts (e.g. broken "15" overlapping by ~0.4sp) stay grouped together.
         allBlobs.sort(function (a, b) { return a.x - b.x; });
         var rawTokens = [];
         for (var bi = 0; bi < allBlobs.length; bi++) {
@@ -1127,8 +1172,9 @@
                 var tok = rawTokens[ci];
                 var last = tok[tok.length - 1];
                 var gap = b.x - (last.x + last.w);
+                var minOverlapGap = -Math.max(0.2 * sp, 0.75 * Math.min(last.w, b.w));
                 var maxHScale = (b.isDigit && last.isDigit) ? 1.45 : 1.75;
-                if (gap >= -0.2 * sp && gap <= 0.85 * sp &&
+                if (gap >= minOverlapGap && gap <= 0.85 * sp &&
                     Math.abs(b.by_bot - last.by_bot) <= 0.45 * sp &&
                     Math.max(b.h, last.h) / Math.max(1.0, Math.min(b.h, last.h)) <= maxHScale) {
                     tok.push(b);
@@ -1143,13 +1189,14 @@
         for (var ti = 0; ti < rawTokens.length; ti++) {
             var token = rawTokens[ti];
             var digs = [];
+            var nonDigCount = 0;
             for (var tj = 0; tj < token.length; tj++) {
                 if (token[tj].isDigit) digs.push(token[tj]);
+                else nonDigCount += (token[tj].nonDigWeight || 1);
             }
             if (!digs.length) continue;
-            var nonDigCount = token.length - digs.length;
             // Reject digits embedded inside multi-letter text words (4+ glyphs with letters, or >=50% non-digit letters)
-            if (nonDigCount > 0 && (token.length >= 4 || nonDigCount >= digs.length)) {
+            if (nonDigCount > 0 && (digs.length + nonDigCount >= 4 || nonDigCount >= digs.length)) {
                 continue;
             }
             clusters.push(digs);
@@ -1230,7 +1277,10 @@
                 valid.push([val, Math.pow(hyps[vi][1], 1.0 / nd)]);
             }
         }
-        return { hyps: valid, cluttered: false };
+        var meanH = 0;
+        for (var bhIdx = 0; bhIdx < bestCl.length; bhIdx++) meanH += bestCl[bhIdx].h;
+        meanH = bestCl.length ? (meanH / bestCl.length) : 0;
+        return { hyps: valid, cluttered: false, meanH: meanH };
     }
 
     function pushCtxBlobs(candCtx, targetBlobs) {
@@ -1362,11 +1412,16 @@
         for (var sIdx = 0; sIdx < cxs.length; sIdx++) {
             var staff = cxs[sIdx];
             var bars = bxs[sIdx];
-            if (!staff || !staff.autoDivisi || !Array.isArray(staff.autoDivisi.staves) || staff.autoDivisi.staves.length !== 2) continue;
+            if (!staff || !staff.autoDivisi || !Array.isArray(staff.autoDivisi.staves)) continue;
+            // Read the top two playing staves once, even when a smaller cue
+            // sits above them. Rest splits belong to the shared timeline.
+            var first = staff.autoDivisi.hasCue ? 1 : 0;
+            var playing = staff.autoDivisi.staves.length - first;
+            if (playing < 2 || playing > 4) continue;
             if (!Array.isArray(bars) || bars.length < 2 || !staff.xs) continue;
 
             var memScale = (staff.autoDivisi.width > 0) ? (gw / staff.autoDivisi.width) : scale;
-            var rawU = staff.autoDivisi.staves[0], rawL = staff.autoDivisi.staves[1];
+            var rawU = staff.autoDivisi.staves[first], rawL = staff.autoDivisi.staves[first + 1];
             var gU = divisiMod.staffGeomFromSystem(rawU);
             var gL = divisiMod.staffGeomFromSystem(rawL);
             if (!gU || !gL) continue;
@@ -1661,6 +1716,7 @@
                         x0: x0,
                         x1: x1,
                         top: top,
+                        bot: bot,
                         sp: sp,
                         isSysStart: Math.abs(left - xStart) < 2.0
                     });
@@ -1702,7 +1758,9 @@
                     var probs1 = digitBlobs1.length ? await predictFn(digitBlobs1) : [];
                     if (digitBlobs1.length && !probs1) return pageData;
 
-                    // Decode pass 1; queue morph-close above retry AND below-staff fallback ONLY when no clear numeral found above
+                    // Decode pass 1; queue morph-close above retry + below-staff fallback when no clear
+                    // numeral found above, and also check tight below-staff zone for competing numerals
+                    // (e.g. unboxed rehearsal number above vs real rest count printed below).
                     var retryItems = [];
                     var digitBlobs2 = [];
                     for (var fi = 0; fi < flagged.length; fi++) {
@@ -1711,9 +1769,10 @@
                         var dec1 = decodeNumeralFromProbs(fItem.candCtx, slice1, false);
                         fItem.hyps = dec1.hyps;
                         fItem.fromBelow = false;
+                        fItem.belowConflict = null;
+                        var staffBotY = Number.isFinite(fItem.m.bot) ? fItem.m.bot : (fItem.m.top + 4.0 * fItem.m.sp);
                         if (!(dec1.hyps.length && dec1.hyps[0][1] >= SUGGEST_PROB)) {
                             var retryCtx = extractCandidateBlobs(gray, gw, gh, fItem.scanX0, fItem.m.x1, fItem.m.top, fItem.m.sp, [], true);
-                            var staffBotY = Number.isFinite(fItem.m.bot) ? fItem.m.bot : (fItem.m.top + 4.0 * fItem.m.sp);
                             var belowRange = { y0: staffBotY + 0.08 * fItem.m.sp, y1: staffBotY + 4.0 * fItem.m.sp, isGapZone: true };
                             var belowCtx = extractCandidateBlobs(gray, gw, gh, fItem.scanX0, fItem.m.x1, staffBotY, fItem.m.sp, [], false, belowRange);
                             var rSpan = retryCtx.cands.length ? pushCtxBlobs(retryCtx, digitBlobs2) : { start: 0, count: 0 };
@@ -1722,7 +1781,27 @@
                                 retryItems.push({
                                     fItem: fItem,
                                     candCtx: retryCtx, blobStart: rSpan.start, blobCount: rSpan.count,
-                                    belowCtx: belowCtx, belowStart: bSpan.start, belowCount: bSpan.count
+                                    belowCtx: belowCtx, belowStart: bSpan.start, belowCount: bSpan.count,
+                                    isConflictCheck: false
+                                });
+                            }
+                        } else {
+                            var tightBelowRange = { y0: staffBotY + 0.08 * fItem.m.sp, y1: staffBotY + 2.4 * fItem.m.sp, isGapZone: true };
+                            var belowCheckCtx = extractCandidateBlobs(gray, gw, gh, fItem.scanX0, fItem.m.x1, staffBotY, fItem.m.sp, [], false, tightBelowRange);
+                            var hasRestSizedBelow = false;
+                            for (var bc = 0; bc < belowCheckCtx.cands.length; bc++) {
+                                if (belowCheckCtx.cands[bc].h >= 0.95 * fItem.m.sp) {
+                                    hasRestSizedBelow = true;
+                                    break;
+                                }
+                            }
+                            if (hasRestSizedBelow) {
+                                var bcSpan = pushCtxBlobs(belowCheckCtx, digitBlobs2);
+                                retryItems.push({
+                                    fItem: fItem,
+                                    candCtx: null, blobStart: 0, blobCount: 0,
+                                    belowCtx: belowCheckCtx, belowStart: bcSpan.start, belowCount: bcSpan.count,
+                                    isConflictCheck: true
                                 });
                             }
                         }
@@ -1741,7 +1820,6 @@
                                         rItem.fItem.fromBelow = false;
                                     }
                                 }
-                                // Only fall back to below-staff numeral when above-staff still has no confident numeral
                                 var aboveStrong = rItem.fItem.hyps.length && rItem.fItem.hyps[0][1] >= SUGGEST_PROB;
                                 if (!aboveStrong && rItem.belowCount) {
                                     var sliceB = probs2.slice(rItem.belowStart, rItem.belowStart + rItem.belowCount);
@@ -1749,6 +1827,24 @@
                                     if (decB.hyps.length && decB.hyps[0][1] >= SUGGEST_PROB) {
                                         rItem.fItem.hyps = decB.hyps;
                                         rItem.fItem.fromBelow = true;
+                                    }
+                                } else if (aboveStrong && rItem.belowCount) {
+                                    var sliceBC = probs2.slice(rItem.belowStart, rItem.belowStart + rItem.belowCount);
+                                    var decBC = decodeNumeralFromProbs(rItem.belowCtx, sliceBC, false);
+                                    if (decBC.hyps.length && decBC.hyps[0][1] >= 0.75 &&
+                                        decBC.meanH >= 0.95 * rItem.fItem.m.sp &&
+                                        Math.round(decBC.hyps[0][0]) !== Math.round(rItem.fItem.hyps[0][0])) {
+                                        var aboveCount = Math.round(rItem.fItem.hyps[0][0]);
+                                        var aboveProb = rItem.fItem.hyps[0][1];
+                                        var belowCount = Math.round(decBC.hyps[0][0]);
+                                        var belowProb = decBC.hyps[0][1];
+                                        if (belowProb >= 0.90 && belowProb > aboveProb + 0.12) {
+                                            rItem.fItem.hyps = decBC.hyps;
+                                            rItem.fItem.fromBelow = true;
+                                            rItem.fItem.belowConflict = [aboveCount, aboveProb];
+                                        } else {
+                                            rItem.fItem.belowConflict = [belowCount, belowProb];
+                                        }
                                     }
                                 }
                             }
@@ -1764,11 +1860,16 @@
                             var candC = hyps[0][0];
                             var combP = fl.pPres * hyps[0][1];
                             if (fl.fromBelow) combP = Math.min(combP, 0.92);
-                            var alt = null;
-                            if (hyps.length > 1 && hyps[1][1] >= 0.10) {
+                            var extraAlts = null;
+                            if (fl.belowConflict) {
+                                combP = Math.min(combP, 0.88);
+                                extraAlts = [[fl.belowConflict[0], Math.round(fl.pPres * fl.belowConflict[1] * 10000) / 10000]];
+                            }
+                            var alt = extraAlts ? extraAlts[0] : null;
+                            if (!alt && hyps.length > 1 && hyps[1][1] >= 0.10) {
                                 alt = [Math.round(hyps[1][0]), Math.round(fl.pPres * hyps[1][1] * 10000) / 10000];
                             }
-                            var alts = collectAltHyps(hyps, Math.round(candC), fl.pPres);
+                            var alts = collectAltHyps(hyps, Math.round(candC), fl.pPres, extraAlts);
                             det = {
                                 bar_idx: fl.m.barIdx,
                                 x0: Math.round(fl.m.left * 10) / 10,
