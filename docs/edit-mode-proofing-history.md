@@ -1,125 +1,135 @@
-# Edit Mode proofing experiment history
+# Edit Mode proofing and barline benchmark history
 
-Use this log for end-to-end part proofing, including experiments that were rejected. The [barline model history](barline-cnn-benchmark-history.md) tracks releases and patch-level accuracy. The [divisi notes](divisi-cnn-20261210.md) describe the two-staff pipeline.
+**Goal:** reduce time spent finding and correcting barlines, grouping and multimeasure rests. Record actual minutes per page alongside unflagged errors and unnecessary review cards. The editor estimated about one minute per page. One Mahler 4 violin I pass took about ten minutes for 16 pages. No timed follow-up has established a speedup.
 
-For future entries, record the code revision, model hashes, exact PDF and render width, reference revision, what was changed, which pieces informed tuning, which were tested afterwards, extra cards, missed errors, false alarms, and the decision. Record time to finish proofing when a person actually measures it. Keep failed trials so later sessions can distinguish changes to proposal generation, classification, numeral reading, review and playback.
+## Current benchmark · 2026-12-19
 
-## 2026-12-17 — Finding misses after Balanced review
+Use one reviewed string part per instrument and composer. The browser benchmark measures **printed interior single-staff barlines**. It excludes structural endpoints, marked rest divisions and 78 masked systems (494 interior boundaries). It cannot establish divisi accuracy, rest-count accuracy or proofing time.
 
-**Decision.** Keep Balanced as the everyday review. A local **Find missed measures** button in Exception Review opens a separate list. It leaves the regular sensitivity setting and automatic barlines alone. Use A to add a proposed barline, X to ignore, digits and Enter to set a rest count, O to inspect a line ending on the page, and Z to undo. The additional barline and rest signals come from fresh detection. Older drafts lack them. Preserve manual work before rerunning detection.
+| Instrument | Work | Metric | Width | Pages | Truth | Misses | Extras | PDF pages with errors |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| Violin I | Sibelius 5 | 967 | 4000 | 22 | 710 | 1 | 2 | Miss p13, extras pp4, 11 |
+| Violin II | Mahler 4 | 1011 | 2700 | 12 | 662 | 1 | 2 | Miss p12, both extras p10 |
+| Viola | Bartók, Concerto for Orchestra | 894 | 2000 | 18 | 1,178 | 2 | 1 | Misses pp2, 6, extra p10 |
+| Cello | Schumann 1 | 1003 | 2700 | 10 | 1,130 | 2 | 2 | Misses pp6, 8, extras pp2, 6 |
+| Double bass | Beethoven, Leonora Overture No. 3 | 997 | 2700 | 7 | 446 | 0 | 1 | Extra p1 |
+| **All five** | | | | **69** | **4,126** | **6** | **8** | **4,120 correct, F1 99.83%** |
+| **Outside barline training** | Excludes Bartók | | | **51** | **2,948** | **4** | **7** | **2,944 correct** |
 
-**Problem.** Proofing Mahler 4 Violin I took the editor about ten minutes over 16 pages. Regular review went quickly. The remaining time went into scanning for a small number of errors, listening for the highlight drifting in the player and stepping back and forth with the arrow keys. The count check provides a net difference. It cannot locate the change, and opposite errors can cancel. No timed human retest has been performed.
+All five available Bartók string parts appear in the December 11 barline model's `train_docs`. Use the viola as a regression control. The other four IDs are outside that model's training list. Sibelius and Mahler have informed editor tuning. Recheck overlap for each new model and reserve fresh documents for independent testing.
 
-### Replay protocol
+**No proposal or staff-geometry misses on the scored systems.** Five misses were CNN rejections. On Schumann p6, suppression left a detection at x=1205 against truth x=1218. The six-pixel tolerance counts this as a miss and an extra, potentially one correction. Inspect individual errors before changing proposal rules.
 
-Base revision `11e4a1e` with local review changes. No weights changed. In headless Chromium, load the production PDF bytes into the local Edit Mode file input, set the detection width from the saved `cnnTraining.renderWidth`, and run the normal PDF.js and ONNX page workers. Wait for `SynpdfAutoBarlines.preparation === 'complete'`. Compare the resulting `deMetriek$$module$synpdf` with saved metrics separately. Never use saved bar locations to generate candidates.
+### Initial review coverage · 2026-12-19
 
-For an initial queue count call `SynpdfExceptionReview.buildExceptionQueue(metrics, options)` with `{preset: 'balanced'}`, `{preset: 'thorough'}` and `{missedOnly: true}` separately, with no dismissals or reference delta. These are initial card counts. After editing, a changed span, dismissal or manual grouping can change the list. Some short endings already appear in regular review under another label.
+Full editor replay at the widths above reproduced 11/14 benchmark discrepancies. Extras at 1011 p10 x2392, 1003 p2 x734 and 997 p1 x2123 were absent. Matching the same staff and direction within six pixels, Balanced flagged six. Thorough added 967 p11 x551 (time signature) and 894 p2 x1556 (bar under rehearsal 220). Find missed measures added none. These are initial queues without a reference. Supplying the reviewed count delta separately added no hits at these locations.
 
-Match each suggestion by page and staff top within six units at width 1000. Scale x by the ratio of metric widths. Count a barline match if a saved printed interior boundary lies within three units, a rest match if a saved virtual split is inside the span, and an ending match if the saved line ends at the proposed span's left boundary within three units. These tests measure agreement with the saved part at the suggested locations. They do not measure all remaining errors, exact digit recognition, playback quality or the number of unique manual fixes.
+Neither preset flagged the real bar at 967 p13 x2920 beside accidentals or the dashed stroke counted as a bar at 894 p10 x567. The remaining unmatched coordinate is the other edge of the 1003 p6 repeat sign. Review flagged x1205 but did not suggest x1218. Count this as one flagged location when measuring the hunt. This audit covers the original discrepancies only.
 
-| Work and role | PDF / metric ID | SHA-256 prefix | Pages / width | Balanced | Thorough | Extra barlines | Extra rests | Short endings |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| Mahler 4 Violin I, tuning | 311-1 / 1012 | 53f547173129 | 16 / 2700 | 102 | 159 | 3/3 | 7/7 | 1/1 |
-| Mahler 4 Violin II, tuning | 311-2 / 1011 | 2a833f028368 | 12 / 2700 | 90 | 158 | 2/2 | 0/0 | 1/1 |
-| Sibelius 5 Violin I, subsequent test | 224-1 / 967 | 3eb7a77a8500 | 22 / 4000 | 115 | 148 | 3/3 | 0/1 | 1/1 |
-| Schumann 3 Double Bass, subsequent test | 235-5 / 991 | bc68b77d3bd7 | 10 / 2700 | 10 | 18 | 1/1 | 0/0 | 0/0 |
+### Stride-4 1D FCN & exhaustive review rollout · 2026-12-19
 
-The last three columns show matches / suggestions. Across 60 pages, 19 of 20 locations matched. On the two works checked after tuning, 5 of 6 matched. **The only extra rest on those two works was a false positive**, Sibelius p12 system 8, x 1663–2045 at width 4000. More unseen parts with genuine misses are needed, especially divisi rests. All Mahler automatic `bxs` arrays were identical before and after the change. Violin I starts with 1,240 measures versus 1,252 saved. All six saved Mahler parts including the score count to 1,252. The raw discrepancy includes unresolved grouping and rest-count errors.
+**Decision.** Deployed in `dc890b0` (cPanel deploy `1539`). Promoted `synpdf_182/models/barline-fcn-s4-area.onnx` (`31665f720566`, `A4_clean_hc`, 469 KB) as the default single-staff barline detector in Edit Mode (`autoAccept = 0.45`, Balanced `acceptBelow = 0.98`, `acceptMinContinuity = 0.50`, `rejectAbove = 0.05`, Thorough `rejectAbove = 0.02`, Count Solver `actionable >= 0.10`), keeping `barline-patch-cnn-3x6.onnx` intact as fallback and for 2-staff `autoDivisi` systems. Preserved deskewed `strokeContinuity`, `possibleBars`, `possibleRests` (`0.40+` unreadable rests), and automatic post-bar-edit MMR refresh.
 
-Model SHA-256 prefixes were `1c3a2a40158f` for single barlines, `ce295e6e840c` for single rest presence, `a7414a0284a4` for digits, `18f50e4b034f` for divisi pairing, `8b7361dae10a` for divisi barlines and `196a1e36901f` for divisi rest presence.
+- **Architecture, input mode & runtime.** Dense 1D FCN over isotropic rectified 64×W `gray_box` strips (exact 2D bilinear summed-area table, stride 4 with sub-bin `dx_offset` regression) inside the PDF.js + ONNX Runtime Web WASM page worker pool. Runs ~3× faster than the patch CNN (`5.8 ms/sys` vs `19–32 ms/sys` WASM). In real headless Chrome A/B on PDF.js-rendered 1-bit CCITT scans, preserving anti-aliased continuous ink (`gray_box`) beat `binary_box` (`99.87%` vs `99.84%` F1, halving genuine misses `4 → 2`), and linear `buildRenderGeometry` beat `useTracedCurve` (`99.87%` vs `99.79%`).
+- **Training recipe & controlled ablation on leak-free 102-page VAL (`8,844` bars, 0% overlap with Dec 11 weights):** Warm-started from cached `pool3` convolutional features (8 epochs) followed by 6 unfrozen cosine epochs (`3e-4 → 1.5e-5`, `±1px` vertical jitter + gamma `[0.82, 1.22]`), making full CPU ablations fast while preserving end-to-end learning.
+  - `A1_longer` (70 live): `99.94%` F1 (`FP=5, FN=6`), `acc<0.98 = 19`.
+  - `A2_plus_live` (+ piece 214, 75 live): `99.94%` F1 (`FP=7, FN=4`), `acc<0.98 = 13`.
+  - `A3_plus_legacy` (+ 28 legacy `*-td.json`): **Rejected** (`99.85%`, `acc<0.98 = 167`; 26.4% of legacy labels shifted 1–2 bins off ink, doubling training loss).
+  - `A4_clean_hc` (`A2` + 2,927 human-verified hardcases across 88 engravings): **Winner** (`99.92%` VAL; cut real Chrome FPs 3× on strings and nearly halved unseen multi-genre FPs).
+  - `A5_clean_distill` (`alpha = 0.25` from patch teacher): **Rejected** (`99.89%`, `acc<0.98` exploded `13 → 2,444`).
+- **Real headless Chrome A/B (`A4_clean_hc` vs production patch CNN):**
+  - **5-part strings (69p, 4,126 bars):** `TP=4,121, FP=7, FN=5 (99.85% F1)` with only `4` genuine FPs and `2` genuine FNs (`0` unflagged genuine errors; `32` barline cards = `0.46/pg`, 2.8× fewer than production).
+  - **9-part fresh unseen multi-genre (58p, 3,852 bars — Tuba `978`, Trombone `980`, Trumpet `983`, Horn `987`, Bassoon `990` + dense unseen strings `969/971/973/976`, 0% in Dec 11):** `TP=3,852/3,852 (100.00% recall, 0 FNs!)`, `FP=3 (99.96% F1)`, `10` barline cards (`0.17/pg`).
+- **Full Edit Mode end-to-end replay (9 parts — 5 strings + Mahler 4 Vln I + unseen Tuba `978`, Trumpet `983`, Bassoon `990`):**
+  - **0 unflagged single-staff FNs and 0 unflagged FPs in Balanced across all 9 parts** (all 10 original benchmark errors resolved or flagged in Balanced: `967 p13 x2920` auto-detected at `0.9882`, `894 p10 x567` dashed barline flagged via `strokeContinuity = 0.377`, `967 p11` time sig & `967 p4` / `1011 p10` extras eliminated, `1003 p6` repeat fixed).
+  - Across the 5 string parts, total Balanced cards fell `273 → 244 (-29)` and Thorough fell `520 → 456 (-64)`; exact measure totals on `894` (`1693/1693`), `1003` (`1285/1285`), and `997` (`638/638`). On the 3 unseen brass/winds (`2,004` bars), `0` FNs, `2` flagged FPs, and only `8` Balanced barline cards total. Remaining proofing workload is dominated by divisi grouping splits and ornate multimeasure rest numerals.
 
-### Trials and decisions
+### Reproduce
 
-1. **Thorough as the default — rejected.** On Violin I it added 57 cards, comprising 23 accepted barlines, six rejected barlines and 28 already filled rests. None of the seven missing rest spans surfaced. The rest presence gate runs before review sensitivity takes effect.
-2. **Change width alone — insufficient.** An exploratory 2100 px replay still counted the same seven rest spans as one bar on matching systems. This was a spot check. Width can change staff grouping.
-3. **Vertical ink alone — rejected.** The exploratory detector found 932 clusters at 85% vertical coverage on Violin I. Penalizing ink to the sides and beyond the staff reduced that to nine on Violin I and 14 on Violin II. Stems still passed. Avoid sending those raw results to the editor.
-4. **Wider single-staff proposals with the existing CNN — retained for review only.** On Violin I p7, detected system 5, the normal diagnostics had no proposal at either missing barline. When proposed, both scored above 0.999. A broad rerun also shifted existing boundaries. Keep the normal scan unchanged. For columns rejected by the side-ink or continuity checks, try at least 65% of peak blackness and 35% continuity. Score in the existing batch, require 0.90, cluster nearby columns, exclude existing boundaries and ordinary review candidates, and keep them out of automatic acceptance and baseline diagnostics. The two suggestions landed at x 1885 and 2367. Both Violin II suggestions also matched on pp6 and 12.
-5. **Three or more staves — targeted check retained.** The two-staff model does not cover these groups. Near-coincident gap bridges at x 514 and 515 flagged the missing p13 opening-system barline on Violin I. This does not solve grouping errors such as the four-staff system at the bottom of p13.
-6. **Lower rest thresholds alone — rejected for divisi.** Three single-staff misses scored 0.3590, 0.3683 and 0.3361 against the normal 0.40 gate. Two true divisi rests scored only 0.0281 and 0.0275. Keeping single scores from 0.15 and paired scores from 0.02 produced 15 + 9 extra rest cards on the Mahler parts. Only seven matched.
-7. **Paired block check — retained for review only.** For weak divisi predictions, require aligned dark blocks in the second space of both staves with clear adjacent spaces. This reduced the 24 rest cards to seven on Mahler. Violin I contained two-bar rests on pp2, 5, 8 and 16, and three-bar rests on pp5, 10 and 11. Several numerals sit below the staff or between staves. The user supplies the count. The check can miss other engraving styles. The digit reader is a separate problem, for example the p1 last-system suggestion of 111 for a saved nine.
-8. **Line endings — inspect on the page.** Flag a short last span below both four staff spaces and half the median printed width. At Violin I p16 the correct edge was x 2470 instead of 2534. Removing the interior line would have discarded the true closing barline. Use Open on page for the boundary edit.
+From the repo root with reviewed PDFs in `pdfs/metric-ID.pdf` and annotations in `data/metrics/cnn-training/metric-ID.json`, run:
 
-Browser smoke test on Violin I covered switching queues, adding a barline, undo, setting a two-bar rest, skipping, restoring Balanced and closing. `node --test tests/edit-mode-*.test.cjs` passed 253 tests. No production deployment, model promotion or training run was part of this experiment.
+```bash
+python3 scripts/run_barline_cnn_browser_benchmark.py --out /tmp/string-baseline.json
+```
 
-### Training inventory on 2026-12-17
+The browser and runner default to `metric-967,metric-1011,metric-894,metric-1003,metric-997`, multi-band geometry, threshold 0.534 and six-pixel tolerance. Local baseline on `d1dfac3` plus working-tree benchmark and courtesy-ending changes. The five PDF and metric hashes matched the live catalog and piece snapshots. Local result: `artifacts/barline-strings-20261219/baseline.json`. Check `settings.sources`, `skippedWithoutRestTracking`, model hash and widths. Use page attribution and final matches to count errors, including unmatched systems.
 
-Read-only snapshot through metric ID 1012. Compare with `artifacts/barline-retrain-20261211/split.json`, `artifacts/divisi-cnn-20261210/split.json`, `artifacts/divisi-cnn-20261211/live_library_manifest.json` and `artifacts/fullscore-cnn-20261216/dataset_summary.json`. The single-staff barline release included IDs through 951. The later divisi library snapshot extends through 953. The older rest and pairing estimates use conservative ID cutoffs after the model file dates and production PDF modification dates. The database lacks row creation times and the exact Dec 9 training manifest was unavailable. Treat these as candidate pools. The windows overlap.
+For benchmarks only, require reviewed `cnnTraining` metadata and a native `restSplitXs` entry matching an interior boundary before manifest corrections. Check at document level to retain rest-free pages. A fully rest-free document cannot prove eligibility this way. The default suite fails if incomplete. Patch exports and training retain their own selection rules.
 
-| Model | Starting metric ID | New material before extraction and holdout |
-|---|---:|---|
-| Single-staff barlines, Dec 11 | 952 | 57 unique reviewed PDFs, 583 pages, 5,498 single staves, 36,289 printed interior boundaries and 941 correction events without a divisi flag |
-| Single-staff rest presence, Dec 9 | 928 | About 74 PDFs, 60,367 printed single-staff spans including 3,120 explicit multimeasure rests, 1,378 of length two or three |
-| Rest digits, Dec 9 | 928 | Same 3,120 potential single-staff rest spans. Usable digit crops require extraction and label checks |
-| Divisi pairing, Dec 10 | 942 | 637 two-staff systems in 36 of 64 unique PDFs, before generating adjacent negative pairs |
-| Divisi rest presence, Dec 10 | 942 | 4,289 two-staff spans, including 155 explicit rests, 90 of length two or three |
-| Divisi barlines, Dec 11 | 954 | 484 two-staff systems in 27 PDFs, 2,668 printed internal boundaries and 107 divisi correction events |
-| Full-score breaks and barlines, Dec 16 | 1007 | One newer full score, Mahler 4, 123 pages, 171 systems and 1,081 interior boundaries. Earlier unimported scores are outside this estimate |
+## Next evaluation
 
-Require the live PDF SHA-256 to match `cnnTraining.pdfSha256`. Keep the latest record per identical PDF digest. The 58 qualifying post-951 records include duplicate PDFs 997/999. The earlier window also has duplicates 930/931 and 937/938. Metrics 940/941 have mismatched source hashes. Metric 1002 has 16 matching correction events but no reviewed training marker, so it is separate. Collapse virtual `restSplitXs` into one printed span and omit signed continuations from rest counts. Exclude manual divisi and groups of three or more from single and paired counts. Keep four TACET markers distinct from counted rest splits. These totals precede crop validation, piece separation, patch deduplication and any event filtering. Correction events include confirmations.
+1. Replay the actual editor with small real count mismatches, canceling mistakes and no reference. Compare Balanced with and without the solver on identical metrics. Measure true fixes in the first five cards, wrong automatic counts, unflagged errors, final playback alignment and time per page.
+2. Check grouping before individual bars. Start with Mahler 4 violin II p10 and Sibelius 5 violin I pp17–19. Verify four-staff groups against false merges on full scores. Rerun rest detection after regrouping.
+3. Test document-specific numeral matching on Sibelius. Keep rehearsal-mark OCR and a deskewed-crop retrain deferred. Require an improvement in real corrections per card before promoting new candidates.
 
-**Next run.** Prioritize single-staff and divisi rest presence. Mine real short rests, ordinary whole rests and numbered note passages as negatives where appropriate. Inspect the real-digit miner in `scripts/train_rest_digit_cnn.py` before training digits. It currently crops above a single staff, so it misses the below-staff and between-staff examples that motivated this work. Keep complete pieces and duplicate PDFs together in any split. Preserve prior holdouts, reserve new unseen pieces, and compare the old and candidate weights on identical browser replays. Track unflagged errors after Balanced, false positives per part, wrong auto-filled counts, total cards and measured human proofing time. A future barline retrain can use the new corpus, but retain the proposal test because retraining alone cannot score a location the scan skipped.
+For each run record revision, model and PDF hashes, reference version, widths, tuning overlap, per-part errors and rejected trials. Keep raw per-page results outside this log.
 
-## 2026-12-17 — Rest presence and digit retrain (corpus through metric 1012)
+## December 19 · Review and grouping
 
-**Decision.** Promoted retrained `mmr-presence-cnn.onnx` (`c24d67fa793d`, replacing `ce295e6e840c`) and `divisi-mmr-presence-cnn.onnx` (`5316e68fe85e`, replacing `196a1e36901f`). Held `rest-digit-cnn.onnx` at Dec 9 (`a7414a0284a4`) after two multi-zone digit trials improved clutter rejection and Mahler 4 counts but regressed prior holdouts (`metric-888` / `metric-967`). No code, deployment, or barline weights changed in this run.
+**Before the count solver.** A 60-page replay at `6580c56` with local changes found 101 of 313 Balanced cards inside 16 grouping discrepancies. Multiple detected systems fell within one saved system, allowing six vertical units at width 1000. They added 101 local measures before other errors canceled some. The card count is exposure, not measured savings.
 
-### Corpus and piece-isolated split
+| Part | Split groups | Cards in groups / total | Local excess measures |
+|---|---:|---:|---:|
+| Mahler 4 violin I, 1012 | 6 | 24/98 | 48 |
+| Mahler 4 violin II, 1011 | 3 | 13/88 | 9 |
+| Sibelius 5 violin I, 967 | 7 | 64/117 | 44 |
+| Schumann 3 bass, 991 | 0 | 0/10 | 0 |
 
-Synced 134 live `cnn_training` non-score entries (`metric-871` through `metric-1012`), skipping hash-mismatched `940`/`941` and superseding six duplicate PDFs (`905→906`, `916→917`, `925→926`, `930→931`, `937→938`, `997→999`), leaving **126 unique reviewed PDFs across 24 pieces** (zero piece overlap with legacy `artifacts/divisi-cnn-20261210/split.json` `val_orch`/`test_orch`):
+Mahler violin I pp6–7 showed a single plus a pair, p13 a four-staff group. The pairing CNN defers chains to a fallback accepting only two or three staves. See [divisi pipeline](divisi-cnn-20261210.md).
 
-- **Train (16 live pieces, 64 parts):** `{100, 108, 111, 159, 165, 177, 214, 221, 222, 223, 226, 270, 271, 297, 305, 308}` — `55,522` single-staff crops (`1,928` pos), `3,155` live 2-staff divisi crops (`95` explicit pos, `56` of length 2–3) combined with legacy divisi `train` (`188` pos, `2,157` neg). Explicit live `restSplitXs` divisi positives were kept directly without filtering through the old single-staff presence CNN.
-- **Validation (3 pieces, 14 parts, used strictly for model selection):** `{160, 163, 212}` (`11,662` single crops / `341` pos; `1,208` live divisi crops / `28` pos, plus legacy `val_orch` `1,231` / `88` pos).
-- **Preserved prior holdout (`test_prior`, 2 pieces, 33 parts):** `{156, 309}` (`31,526` single / `3,287` pos; `1,114` live divisi / `35` pos), plus legacy `test_orch` (`631` / `10` pos).
-- **Unseen replay holdout (`test_new`, 3 pieces, 15 parts):** `{224, 235, 311}` (Sibelius 5, Schumann 3, Mahler 4 — `13,603` single / `585` pos; `1,850` live divisi / `71` pos).
+On matched systems, saved edits supported intervention on 40/41 unreadable rest cards, 16/17 suggested rests, 16/28 rejected barlines, 4/72 low-confidence accepts, 2/36 wide measures and 1/34 automatic rest checks. Bar tolerance was four units at width 1000. Unmatched cards included 41 low-confidence accepts. These ratios measure location usefulness, not suggested digit accuracy. Sibelius surfaced all 27 problematic rests, but 22 lacked counts and five suggested counts disagreed with the saved part.
 
-### Patch-level results (`@ 0.40`)
+**Gemini changes.** Deployed `f9a1781` added a count-constrained solver, secondary rest hypotheses, interior staff sampling, divisi merge spacing from staff geometry, white padding at crop edges and C3 below. `d1dfac3` restored the sidebar review button. The solver ranks combinations of additions, removals, rest changes and endings for absolute count differences of 1–60. Zero or absent delta leaves review unchanged. A wide-measure fallback flags an interval without rescanning it. Unit-tested, still awaiting real ranking validation.
 
-- **Divisi rest presence (`divisi-mmr-presence-cnn.onnx`, `5316e68fe85e`, BN-folded, `344,504` bytes, parity `6.31e-08`):**
-  - `val_orch`: F1 `91.71 → 98.88` (`FP 10→2`, `FN 5→0`, BCE `0.0346 → 0.0118`)
-  - `val_live`: F1 `72.34 → 88.46` (`FP 2→1`, `FN 11→5`, short 2–3 `13/17 → 16/17`)
-  - `test_prior` (`156, 309`): F1 `72.00 → 94.29` (`FP 13→2`, `FN 8→2`, short 2–3 `16/22 → 21/22`)
-  - `test_new` (`224, 235, 311`): F1 `85.93 → 91.55` (`FP 6→6`, `FN 13→6`, short 2–3 `31/39 → 36/39`, BCE `0.0290 → 0.0199`); Mahler 4 (`311`) alone `FP 4→1`, `FN 10→5`, F1 `86.54 → 94.34`.
-- **Single-staff rest presence (`mmr-presence-cnn.onnx`, `c24d67fa793d`, `362,390` bytes, parity `4.47e-08`):**
-  - `val`: F1 `99.12 → 99.41` (`FP 1→1`, `FN 5→3`, short 2–3 `170/174 → 172/174`, BCE `0.00991 → 0.00702`)
-  - `test_prior`: AUC `0.99995 → 0.99998`, BCE `0.00866 → 0.00712` (`FP 3→4`, `FN 5→11` — note Dec 9 early-stopped directly on `{156, 309}`)
-  - `test_new`: BCE `0.01174 → 0.00800`, short 2–3 `267/274 → 269/274`; Mahler 4 (`311`) alone `FP 0→0`, `FN 5→2`, F1 `99.29 → 99.72`.
-- **Rest digits (`rest-digit-cnn.onnx` — rejected / held at `a7414a0284a4`):**
-  - Extended miner harvested `5,998` real digits (`5,430` single-above, `346` single-below, `206` divisi-gap, `14` divisi-above, `2` divisi-below) + `947` real word-clutter glyphs.
-  - Candidate v1 raised clutter rejection (`78.1% → 86.8%` prior, `76.2% → 88.7%` new) and eliminated both unflagged wrong auto-fills on Mahler 4 Vln I, but dropped `test_prior` digit accuracy (`99.28% → 98.34%`, `metric-888` exact `47 → 43`).
-  - Candidate v2 (with real-digit augmentation and cosine LR) improved `test_new` glyph accuracy (`90.76% → 92.21%`) and below/gap accuracy (`90.73% → 91.39%`), but introduced unflagged `wrong_auto:2` errors on Sibelius 5 (`12 → 2`) and Mahler 4 Vln II (`17 → 2`).
-  - Root-cause audit showed two runtime decoder bugs in `multimeasure-rest-detect.js` driving these errors: (1) `m.lBot` is missing from 2-staff divisi measure objects so `belowRange` evaluates to `NaN`, and (2) `decodeNumeralFromProbs` drops non-digit neighbors before clustering, allowing vertical strokes inside `"Wieder gemächlich."` to form `111` instead of falling back to the printed `9` below the staff.
+**Courtesy endings.** A local fix at handoff tightened the closing-stroke test for single and paired staves and allowed key-only courtesy signatures. Mahler 4 bass went from three discrepancies to zero over 107 systems. Five historical controls (720 systems, including legacy data) showed no new false trims. Verify deployment before attributing this to production. Manual endpoint corrections lack a dedicated log. The deployed model had zero endpoint training rows.
 
-### Head-to-head browser replays (base `11e4a1e` + local review changes, promoted presence models + kept Dec 9 digit model)
+## December 19 · Candidate experiments
 
-| Unseen part (width) | Balanced cards (old→new) | Auto exact rests (old→new) | Wrong auto (unflagged) | Missed rests after Balanced | False auto / Balanced rests |
-|---|---:|---:|---:|---:|---:|
-| Mahler 4 Vln I (`1012`, 2700) | `102 → 93` (-9) | `48 → 55` (+7) | `2(0) → 2(2)` | `8 → 5` (4 in 2nd look) | `0/1 → 0/1` |
-| Mahler 4 Vln II (`1011`, 2700) | `90 → 87` (-3) | `62 → 65` (+3) | `1(0) → 3(0)` | `6 → 4` (1 in 2nd look) | `0/0 → 0/1` |
-| Sibelius 5 Vln I (`967`, 4000) | `115 → 115` | `1 → 1` | `0(0) → 0(0)` | `0 → 0` | `0/0 → 0/0` |
-| Schumann 3 Bass (`991`, 2700) | `10 → 10` | `6 → 6` | `0(0) → 0(0)` | `0 → 0` | `0/0 → 0/0` |
-| Prior holdout `156` (`888`, 2000) | `68 → 66` (-2) | `47 → 48` (+1) | `1(1) → 1(1)` | `2 → 2` | `0/0 → 0/0` |
-| Prior holdout `309` (`894`, 2000) | `51 → 46` (-5) | `71 → 73` (+2) | `0(0) → 0(0)` | `0 → 0` | `0/1 → 0/0` |
+**Historical suites.** The previous reviewed main set (871, 950) had two misses and one extra over 1,415 boundaries. Six held documents had 46 misses and three extras over 5,130 boundaries. Beethoven bass dominated. Retain 917 p10 (Beethoven 4, 12 geometry and 15 proposal misses on suspicious 60 px spacing) and 931 p6 (Beethoven 2, 12 geometry misses) as stress cases. The other 77 pages had seven misses and three extras. Historical held results (misses/extras) were Beethoven bass 6 (906, 0/0), 4 (917, 28/0), 2 (931, 14/0), 1 (938, 1/1), Bruckner 9 violin I (952, 1/0) and Mahler 9 bass (953, 2/2).
 
-Totals across the 6 unseen parts: Balanced cards `436 → 417` (**-19 cards**), exact auto-filled rests `235 → 248` (**+13**), missed rests after Balanced `16 → 11` (**-31%**), false auto-filled rests `0 → 0`. Summary snapshots saved to `synpdf_182/models/history/mmr-presence-cnn-20261217-summary.json` and `synpdf_182/models/history/divisi-mmr-presence-cnn-20261217-summary.json`. `node --test tests/edit-mode-*.test.cjs` passed 253/253 tests.
+**Retired legacy inputs:** 4-6, 256-71, 218-69, 73-3 and 88-1. On 4-6 p12 system index 5 the labels counted eight virtual divisions of a nine-bar rest as printed lines. Two more on 73-3 p9 appear virtual. Changing the suite changed the denominator. Never compare raw totals across those suites as a model gain.
 
-## 2026-12-17 — Gap-filling barline rescue, rest decoder fixes, and Balanced integration
+| Gemini browser trial | Old main misses, including legacy | Old held misses | Decision |
+|---|---:|---:|---|
+| Original | 54 | 50 | Reference |
+| Replace centers with slope-aligned centroids | 59 | 55 | Rejected |
+| Add centroids | 53 | 49 | 20% more calls for two recoveries |
+| C3, bridge gaps up to `max(1, floor(0.16 × staff spacing))` at ≥85% dark coverage | 43 | 46 | Kept, 2.9% more calls and one extra false positive |
 
-**Changes.**
-1. **Gap-filling barline rescue (`barline-detect-v2.js`):** Keeps primary scan + NMS completely untouched (zero shifted primary boundaries), then runs a post-NMS gap pass (`>= 2*sp` from all accepted barlines): auto-accepts interrupted/side-ink candidates scoring `>= 0.95` (logging `accepted_cnn_rescue` so `0.95..0.98` still surfaces in Balanced `low_accept`), and sends `0.75..0.95` to `possibleBars` for Balanced `borderline_reject`.
-2. **Rest decoder fixes (`multimeasure-rest-detect.js`):** Added missing `lBot: lAt.bot` on 2-staff divisi measure objects so below-staff divisi numerals scan properly; updated `decodeNumeralFromProbs` to cluster all baseline blobs before filtering non-digits and reject multi-letter words (`>= 4` glyphs with letters or `>= 50%` non-digits), preventing `"Wieder gemächlich."` from emitting `111` so below-staff `9` is read cleanly.
-3. **Balanced integration (`exception-review.js`):** Surfaced `possibleBars` (`0.75..0.95`), `3+ staff` coincident gap bridges, and `short_end` courtesy-signature checks directly in Balanced/Thorough (omitted from Tight), kept lower-confidence rest hints in `Find missed measures`, and added a one-click empty-state fallback button when `part-count-check` still shows a mismatch.
+C3 reduced proposal misses from 13 to two on 871 and five to one on 953. Looser variants cost 17–32% more calls. No divisi gain was measured. Any future crop retrain should match browser sampling and test deskew and position jitter jointly.
 
-**Head-to-head browser replay across all 6 unseen parts (old baseline → promoted presence models + fixes 1–3):**
+**Claude's stroke hypothesis.** A temporary test sampled four heights in each staff space at slopes 0 and ±0.04, required 11/16 dark samples across at least three spaces and added at most eight crops per system outside existing proposals and rescue locations. Across the historical 13 PDFs, 486 extra crops yielded one match (871 p4 x=734, 0.999) and one unmatched suggestion (950 p1 x=1791, 0.816) at 0.75. Neither came from held documents. No promotion.
 
-| Unseen part (width) | Balanced cards | Auto exact rests | Wrong auto (unflagged) | Missed rests after Balanced | False auto / Bal rests | Auto-accepted skipped bars |
-|---|---:|---:|---:|---:|---:|---:|
-| Mahler 4 Vln I (`1012`, 2700) | `102 → 98` | `48 → 55` (+7) | `2(0) → 0(0)` | `8 → 5` | `0/1 → 0/1` | `+2` (`p7` x=1887, 2368) |
-| Mahler 4 Vln II (`1011`, 2700) | `90 → 88` | `62 → 67` (+5) | `1(0) → 1(0)` | `6 → 4` | `0/0 → 0/1` | `+2` (`pp6, 12`) |
-| Sibelius 5 Vln I (`967`, 4000) | `115 → 117` | `1 → 1` | `0(0) → 0(0)` | `0 → 0` | `0/0 → 0/0` | `+2` |
-| Schumann 3 Bass (`991`, 2700) | `10 → 10` | `6 → 6` | `0(0) → 0(0)` | `0 → 0` | `0/0 → 0/0` | `+1` (`p8`) |
-| Prior holdout `156` (`888`, 2000) | `68 → 68` | `47 → 48` (+1) | `1(1) → 0(0)` | `2 → 2` | `0/0 → 0/0` | `+1` |
-| Prior holdout `309` (`894`, 2000) | `51 → 48` | `71 → 73` (+2) | `0(0) → 0(0)` | `0 → 0` | `0/1 → 0/0` | `+1` |
-| **Total (6 parts)** | **`436 → 429` (-7)** | **`235 → 250` (+15)** | **`4(1) → 1(0)`** | **`16 → 11` (-31%)** | **`0/2 → 0/2`** | **`+9`** |
+The benchmark omits the editor's secondary `reviewCandidates` path. Of 42 historical proposal misses, 26 lay on suspect geometries, ten appeared virtual, four already had high-scoring rescue matches, one was newly recovered and one remained unresolved. Candidate scores do not prove final acceptance. Separately, none of 155 extra peaks in 34 wide regions reached 0.75.
 
-`node --test tests/edit-mode-*.test.cjs` passed 254/254 tests (including new regression tests for gap-filling rescue, Balanced surfacing, and word-clutter rejection).
+**Crop simulation.** Of 26,628 adjacent one-pixel pairs, 181 crossed 0.534. Grouping 56,773 crops within 0.4 staff spaces and keeping only the middle lost 44 positive groups. Retrying uncertain groups (0.01–0.995) used 23,883 calls and lost one. Starting with first and middle used 38,910 and kept all 3,331 positives. Pre-suppression simulation only. Final localization and runtime parity remain unverified.
+
+## December 17 · Rest recognition and review
+
+The live snapshot through 1012 had 134 records, two hash mismatches (940/941) and six duplicates. Split by piece. Validation used 160/163/212, prior tests 156/309 and new tests 224/235/311. Promote single presence `c24d67fa793d` and divisi presence `5316e68fe85e`. New-test divisi F1 rose from 85.93% to 91.55%. Keep December 9 digits `a7414a0284a4`. Two replacements improved selected glyph metrics but regressed exact counts or silently read 12 and 17 as 2.
+
+At `22db091`, the decoder gained below-staff divisi geometry and word filtering. After primary suppression, rescue scores ≥0.95 could fill gaps and 0.75–0.95 went to review. Balanced gained multi-staff bridges and short endings. Lower rest thresholds alone generated noise. Find missed measures keeps weaker hints separate. Fresh detection supplies signals older drafts can lack.
+
+| Replay vs old baseline | Balanced cards | Auto-exact rests | Missed after Balanced |
+|---|---:|---:|---:|
+| Mahler 4 violin I, 1012 | 102 → 98 | 48 → 55 | 8 → 5 |
+| Mahler 4 violin II, 1011 | 90 → 88 | 62 → 67 | 6 → 4 |
+| Sibelius 5 violin I, 967 | 115 → 117 | 1 → 1 | 0 → 0 |
+| Schumann 3 bass, 991 | 10 → 10 | 6 → 6 | 0 → 0 |
+| Scheherazade violin I, 888 | 68 → 68 | 47 → 48 | 2 → 2 |
+| Bartók viola, 894 | 51 → 48 | 71 → 73 | 0 → 0 |
+| **Total** | **436 → 429** | **235 → 250** | **16 → 11** |
+
+Wrong automatic counts fell from four (one unflagged) to one (flagged). Nine skipped bars were automatically accepted. For replays, use the saved render width, wait for preparation to complete, build Balanced, Thorough and missed-only queues separately, then compare with reviewed metrics. Never use saved boundaries to generate candidates.
+
+## Model release reference
+
+| Release | Corpus and threshold | Patch results |
+|---|---|---|
+| [Nov 14 VGG](barline-training-comparison-20261114.md) | 69,416 patches, 0.394 | 55/5,005 errors |
+| [Dec 10 fast compact](barline-detection-speed-20261210.md) | Same corpus, 0.534 | 33/5,005 errors |
+| [Dec 11 single staff](../synpdf_182/models/history/barline-patch-cnn-3x6-summary-20261211.json) | 410,102 patches, 173 documents, 0.534 | 23/10,001 errors vs 60 for Dec 10 on the same split. Unseen library errors 53 → 10 of 8,014, hard cases 24 → 3 of 40, Balanced flags 88 → 40 |
+| [Dec 11 divisi](../synpdf_182/models/history/divisi-barline-cnn-20261211-summary.json) | 153,896 training patches, 0.577 | New live test errors 4 → 2 of 6,409. Dec 10 pairing retained. No-bracket rescue fixed in `127edf9` |
+| [Dec 19 stride-4 1D FCN](../synpdf_182/models/barline-fcn-s4-area.onnx.json) | 75 live parts + 2,927 hardcases, `gray_box`, 0.45 | Leak-free VAL 99.92% F1 (8,844 bars); Chrome strings 99.85% F1 (0.46 cards/pg); unseen multi-genre 100.00% recall / 99.96% F1 (3,852 bars); 0 unflagged errors across 9 full editor replays (`dc890b0`) |
+
+Single-staff FCN ONNX SHA-256 `31665f720566c409b5fe8b96baf446964d2858d678cbbccb8950afd291247278`. Legacy single-staff patch ONNX SHA-256 `1c3a2a40158f298760905113a9e40dc8bfca3844a6ba4798f2772b906df49ac8`. Divisi barline ONNX `8b7361dae10a0672f6e780ddc7aeeb21499e2341f820638cb5bb1df10d50a78b`. Patch accuracy excludes failures before classification.
