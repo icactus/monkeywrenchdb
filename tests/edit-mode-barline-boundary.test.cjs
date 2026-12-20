@@ -276,6 +276,27 @@ test('divisi left bracket trim snaps group bars[0] when one member bridged onto 
     const image = { pixelData, stride: width * 4, width };
     const bars = c.normalizeDetectedSystemBarlines(system, [bracketX, staffStart, 300, x2], [bracketX, x2], image);
     assert.deepEqual(plain(bars), [staffStart, 300, x2]);
+
+    // A heavy brace extends into the search area and printed lines project
+    // slightly beyond the bar. The continuous opening stroke resolves both.
+    for (let y=60; y<=200; y++) {
+        const x = Math.round(44 + 3*Math.sin((y-60)*Math.PI/70));
+        for (let dx=0; dx<4; dx++) ink(x+dx,y);
+    }
+    for (const y of cs1.concat(cs2)) {
+        ink(staffStart-1,y);
+        ink(staffStart-2,y);
+    }
+    const start = () => c.BarlineDetectV2.findLeftStaffStartBoundary(system, pixelData, image.stride, width);
+    assert.equal(start(), staffStart);
+    for (let y=101; y<160; y++) {
+        const offset = y*image.stride + 4*staffStart;
+        pixelData.fill(255,offset,offset+4);
+    }
+    assert.equal(start(),null,'two isolated strokes cannot justify the relaxed margin');
+    for (let y=101; y<160; y++) ink(staffStart,y);
+    for (const y of cs1.concat(cs2)) for (let x=bracketX; x<staffStart; x++) ink(x,y);
+    assert.equal(start(),null,'preserve a genuine narrow first measure');
 });
 
 test('a verified printed right bar and its open staff edge yield separate training labels', () => {

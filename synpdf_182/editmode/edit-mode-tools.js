@@ -1844,7 +1844,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     var rightAbs = bars.length > 1 ? Math.abs(bars[bars.length - 1]) : Math.abs(system?.xs?.x2 || 0);
     var internal = bars.length > 2 ? bars.slice(1, -1).map(Math.abs) : [];
     var spatiumSource = (system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length >= 2)
-        ? system.autoDivisi.staves[0]
+        ? system.autoDivisi.staves[system.autoDivisi.hasCue ? 1 : 0]
         : system;
     var spatium = (system && system.autoFullScore && Number.isFinite(system.autoFullScore.sp) && system.autoFullScore.sp > 0)
         ? system.autoFullScore.sp
@@ -1949,7 +1949,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     });
     nmsConflicts.sort(function (a, b) { return a.x - b.x; });
 
-    var isDivisiCnn2 = !!(options.divisiCnn || (system && system.autoDivisi && system.autoDivisi.cnn === true && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === 2));
+    var isDivisiCnn2 = !!(options.divisiCnn || (system && system.autoDivisi && system.autoDivisi.cnn === true && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === (system.autoDivisi.hasCue ? 3 : 2)));
     var isFullScoreCnn = !!(options.fullScoreCnn || (system && system.autoFullScore && system.autoFullScore.cnn === true));
     var sigOut = {
         t: round4(threshold),
@@ -5398,26 +5398,139 @@ function detectDivisiBarlines(system, staves, image) {
     }
 }
 
+// Only probe near an established opening or a bar found in another gap.
+function divisiStrokeNear(image, x, radius, top, bottom) {
+    var first = Math.max(0, Math.round(top));
+    var last = Math.min(Math.floor(image.pixelData.length / image.stride) - 1, Math.round(bottom));
+    if (last <= first) return null;
+    var data = image.pixelData, best = null, bestScore = -1;
+    for (var col = Math.max(1, Math.round(x - radius)); col <= Math.min(image.width - 2, x + radius); col++) {
+        var hits = 0, exact = 0;
+        for (var y = first; y <= last; y++) {
+            var off = y * image.stride + 4 * col;
+            if (data[off] + data[off+1] + data[off+2] < 450) {
+                exact++;
+                hits++;
+            } else if (data[off-4] + data[off-3] + data[off-2] < 450 ||
+                data[off+4] + data[off+5] + data[off+6] < 450) hits++;
+        }
+        if (hits >= 0.85 * (last - first + 1) && hits + exact > bestScore) {
+            best = col;
+            bestScore = hits + exact;
+        }
+    }
+    return best;
+}
+
+// Vote once per gap. A tilted bar can move several pixels between staves,
+// and a damaged stroke can disappear from one of the three gaps.
+function sharedDivisiBars(gaps, group, image) {
+    var sp = divisiStaffSpacing(group[0].system);
+    var hits = [];
+    gaps.forEach(function (xs, gap) {
+        xs.forEach(function (x) { hits.push({ x: x, gap: gap }); });
+    });
+    hits.sort(function (a, b) { return a.x - b.x; });
+    var bars = [], support = gaps.map(function () { return 0; });
+    for (var i = 0; i < hits.length;) {
+        var j = i + 1;
+        while (j < hits.length && hits[j].x - hits[i].x <= 0.75 * sp) j++;
+        // findDivisiBridges already separates hits in one gap by > 3 spaces.
+        if (j - i >= 2) {
+            var sum = 0;
+            for (var k = i; k < j; k++) {
+                support[hits[k].gap]++;
+                sum += hits[k].x;
+            }
+            bars.push(Math.round(sum / (j - i)));
+        }
+        i = j;
+    }
+    // Require repeated agreement across the entire stack before taking a
+    // four-staff system away from the full-score workflow.
+    if (gaps.length === 3 && (bars.length < 3 || support.some(function (n, gap) {
+        return n < 2 || n < gaps[gap].length * 0.6;
+    }))) return [];
+    // In a confirmed stack, recheck a lone strong bridge against the
+    // other gaps with slightly more tolerance for scan dropout.
+    if (gaps.length === 3) hits.forEach(function (hit) {
+        if (bars.some(function (x) { return Math.abs(x - hit.x) <= sp; })) return;
+        for (var g = 0; g < gaps.length; g++) {
+            if (g === hit.gap) continue;
+            var top = getSystemTopBottomAtX(group[g].system, hit.x).bottom;
+            var bottom = getSystemTopBottomAtX(group[g + 1].system, hit.x).top;
+            var other = divisiStrokeNear(image, hit.x, 0.6 * sp, top, bottom);
+            if (other !== null) {
+                bars.push(Math.round((hit.x + other) / 2));
+                break;
+            }
+        }
+    });
+    return bars;
+}
+
+// Cues may have separate interior barlines. Verify both the common opening
+// and the cue's own bar positions before including it in the system envelope.
+function attachDivisiCues(jobs, image, overrides) {
+    for (var i = jobs.length - 1; i > 0; i--) {
+        var job = jobs[i], div = job.system.autoDivisi, cue = jobs[i - 1].system;
+        if (!div || div.hasCue || cue.autoDivisi || cue.cs.length !== 5 ||
+            divisiGroupingSuppressed(cue, overrides, image.width)) continue;
+        var main = div.staves[0], sp = divisiStaffSpacing(main), cueSp = divisiStaffSpacing(cue);
+        if (!(sp > 0 && cueSp >= 0.5 * sp && cueSp < 0.8 * sp) ||
+            Math.abs(main.xs.x2 - cue.xs.x2) > 2 * sp) continue;
+        // Faint cue lines can leave a truncated horizontal scan. Search at
+        // the playing staff's start and require ink through the opening gap.
+        var start = Math.max.apply(null, div.staves.map(function (staff) { return staff.xs.x1; }));
+        var upper = getSystemTopBottomAtX(cue, start), lower = getSystemTopBottomAtX(main, start);
+        var gap = lower.top - upper.bottom;
+        if (gap < sp || gap > 10 * sp) continue;
+        var opening = divisiStrokeNear(image, start, 1.5 * sp, upper.top, lower.top);
+        if (opening === null) continue;
+        var bars = job.divisiResult ? job.divisiResult.barlines : job.legacyBarlines;
+        if (!bars || bars.length < 4) continue;
+        var matching = bars.slice(1, -1).filter(function (x) {
+            var bounds = getSystemTopBottomAtX(cue, x);
+            return divisiStrokeNear(image, x, 0.65 * sp, bounds.top, bounds.bottom) !== null;
+        });
+        if (matching.length < Math.max(2, (bars.length - 2) / 2)) continue;
+        var merged = buildMergedSystemFromSelection([jobs[i - 1], job]);
+        if (!merged) continue;
+        div.hasCue = true;
+        div.staves.unshift(cloneSystemForGeometrySeed(cue));
+        // A brace can extend left of the bar which joins the cue.
+        if (opening > job.bxs[0] + 0.45 * sp && opening < bars[1]) {
+            job.bxs[0] = opening;
+            if (job.legacyBarlines) job.legacyBarlines[0] = opening;
+        }
+        Object.assign(job.system, { cs: merged.system.cs, csl: merged.system.csl, csr: merged.system.csr });
+        jobs.splice(i - 1, 1);
+    }
+    return jobs;
+}
+
 function buildDivisiDetectionJobs(systems, barlines, image, overrides) {
     var items = systems.map(function (system, index) { return { system: normalizeDivisiStaff(system, image), bxs: barlines[index] }; })
         .sort(function (a, b) { return getSystemSortTop(a.system) - getSystemSortTop(b.system); });
     var proposals = divisiProposalPairs(items, scanDivisiGroupCandidates(image));
     var jobs = [];
     for (var i = 0; i < items.length;) {
-        var group = [items[i]], bridges = [];
+        var group = [items[i]], bridges = [], gaps = [];
         var j = i;
         while (j + 1 < items.length && !divisiGroupingSuppressed(items[j].system, overrides, image.width) &&
             !divisiGroupingSuppressed(items[j + 1].system, overrides, image.width)) {
             var pairBridges = findDivisiBridges(items[j].system, items[j + 1].system, image, proposals.has(j + ':' + (j + 1)) ? 1 : 2);
             if (!pairBridges.length) break;
+            gaps.push(pairBridges);
             bridges = bridges.concat(pairBridges);
             group.push(items[++j]);
         }
-        // A larger connected score needs the full-score workflow, not partial divisi groups.
-        if (group.length >= 2 && group.length <= 3) {
+        var shared = group.length === 3 || group.length === 4
+            ? sharedDivisiBars(gaps, group, image) : [];
+        if (group.length === 2 || group.length === 3 || shared.length) {
             var merged = buildMergedSystemFromSelection(group);
             var staves = group.map(function (item) { return cloneSystemForGeometrySeed(item.system); });
-            var detected = merged ? detectDivisiBarlines(merged.system, staves, image) : [];
+            var detected = merged && group.length < 4 ? detectDivisiBarlines(merged.system, staves, image) : [];
             var tolerance = Math.max.apply(null, staves.map(getSystemEstimatedSpatium));
             var matched = bridges.filter(function (x) { return detected.some(function (bar) { return Math.abs(bar - x) <= tolerance; }); });
             if (merged) {
@@ -5425,8 +5538,14 @@ function buildDivisiDetectionJobs(systems, barlines, image, overrides) {
                 // Layout evidence establishes the group. Weak legacy barline
                 // results must never send its connected member staves to CNN.
                 if (detected.length < 3 || matched.length < Math.min(2, bridges.length) || !detected.every(Number.isFinite)) {
-                    detected = normalizeDetectedSystemBarlines(merged.system, bridges, [merged.system.xs.x1, merged.system.xs.x2], image);
+                    detected = normalizeDetectedSystemBarlines(merged.system, shared.length >= 3 ? shared : bridges,
+                        [merged.system.xs.x1, merged.system.xs.x2], image);
                 } else {
+                    // Keep single-gap lines confirmed by the original detector, too.
+                    var missing = shared.filter(function (x) {
+                        return !detected.some(function (bar) { return Math.abs(bar - x) <= tolerance; });
+                    });
+                    if (missing.length) detected = detected.concat(missing).sort(function (a, b) { return a - b; });
                     var leftTrimmed = typeof BarlineDetectV2 !== 'undefined' && typeof BarlineDetectV2.findLeftStaffStartBoundary === 'function'
                         ? BarlineDetectV2.findLeftStaffStartBoundary(merged.system, image.pixelData, image.stride, image.width)
                         : null;
@@ -5440,7 +5559,7 @@ function buildDivisiDetectionJobs(systems, barlines, image, overrides) {
         } else jobs.push.apply(jobs, group);
         i = j + 1;
     }
-    return jobs;
+    return attachDivisiCues(jobs, image, overrides);
 }
 
 async function buildDivisiDetectionJobsAsync(systems, barlines, image, overrides, divisiCnnOptions) {
@@ -5531,21 +5650,20 @@ async function buildDivisiDetectionJobsAsync(systems, barlines, image, overrides
             }
             i += 2;
         } else {
-            // Contiguous unpaired run: if >= 3 staves, run legacy fallback in case of 3-staff divisi; else single staves
+            // Contiguous unpaired run: if >= 3 staves, run legacy fallback for multi-staff divisi; else single staves
             var runStart = i;
             while (i < items.length && !pairedSet[i]) i++;
             var runLen = i - runStart;
             if (runLen >= 3) {
                 var subItems = items.slice(runStart, i);
                 var subJobs = buildDivisiDetectionJobs(subItems.map(function (g) { return g.system; }), subItems.map(function (g) { return g.bxs; }), image, overrides);
-                // Keep 3-staff legacy groups if any, otherwise emit isolated single staves
                 jobs.push.apply(jobs, subJobs);
             } else {
                 for (var sIdx = runStart; sIdx < i; sIdx++) jobs.push(items[sIdx]);
             }
         }
     }
-    return jobs;
+    return attachDivisiCues(jobs, image, overrides);
 }
 
 function getDivisiSingleStaves(system, width) {

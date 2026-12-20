@@ -122,7 +122,7 @@
 
     function isTwoStaffCnnDivisi(system, sig) {
         return !!(system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) &&
-            system.autoDivisi.staves.length === 2 && (system.autoDivisi.cnn === true || sig?.divisiCnn === 1));
+            system.autoDivisi.staves.length === (system.autoDivisi.hasCue ? 3 : 2) && (system.autoDivisi.cnn === true || sig?.divisiCnn === 1));
     }
 
     function isFullScoreCnnSystem(system, sig) {
@@ -153,14 +153,14 @@
     function possibleBarlineItems(system, bars, sig, page, systemIndex, width, dismissed, existingXs, minScore) {
         if (system.autoFullScore || system.trainingDivisi) return [];
         const items = [];
-        const spatium = estimateSpatium(system.autoDivisi?.staves?.[0] || system, sig, width);
+        const spatium = estimateSpatium(system.autoDivisi?.staves?.[system.autoDivisi.hasCue ? 1 : 0] || system, sig, width);
         const common = { page, systemIndex, spatium };
         const prefix = `p${page}:s${systemIndex}:`;
         const candidates = Array.isArray(sig?.possibleBars) ? sig.possibleBars.slice() : [];
         // Legacy divisi systems with 3+ staves have no CNN proposal list.
         // Look for matching vertical bridges through multiple staff gaps.
         const div = system.autoDivisi;
-        if (div?.staves?.length >= 3 && div.width > 0 && Array.isArray(div.bridgeXs)) {
+        if (div?.staves?.length >= (div?.hasCue ? 4 : 3) && div.width > 0 && Array.isArray(div.bridgeXs)) {
             const xs = div.bridgeXs.map(x => x * width / div.width).sort((a, b) => a - b);
             for (let i = 1; i < xs.length; i++) {
                 if (xs[i] - xs[i - 1] < spatium * 0.5) candidates.push({ x: (xs[i] + xs[i - 1]) / 2, bridge: true });
@@ -189,7 +189,7 @@
         if (system.autoFullScore || system.trainingDivisi) return null;
         const i = bars.length - 1;
         if (i < 3 || !isUnsplitSpan(system, bars, i) || sig?.mmr?.some(entry => Math.abs(entry.x1 - bars[i]) < 1)) return null;
-        const spatium = estimateSpatium(system.autoDivisi?.staves?.[0] || system, sig, width);
+        const spatium = estimateSpatium(system.autoDivisi?.staves?.[system.autoDivisi.hasCue ? 1 : 0] || system, sig, width);
         const prefix = `p${page}:s${systemIndex}:`;
         const splits = new Set(system.restSplitXs || []);
         const x0 = bars[i - 1], x1 = bars[i];
@@ -210,7 +210,7 @@
     function missedMeasureItems(system, bars, sig, page, systemIndex, width, dismissed) {
         if (system.autoFullScore || system.trainingDivisi) return [];
         const items = [];
-        const spatium = estimateSpatium(system.autoDivisi?.staves?.[0] || system, sig, width);
+        const spatium = estimateSpatium(system.autoDivisi?.staves?.[system.autoDivisi.hasCue ? 1 : 0] || system, sig, width);
         const common = { page, systemIndex, spatium };
         const prefix = `p${page}:s${systemIndex}:`;
         for (const entry of sig?.possibleRests || []) {

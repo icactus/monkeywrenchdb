@@ -198,6 +198,22 @@ test('2-staff MMR reads centered IN-BETWEEN numeral (Zone B alone) and boosts du
     assert.equal(mmr[1].c, 8, 'dual-zone matching numeral read as 8');
     assert.ok(mmr[1].p > mmr[0].p, `dual-zone agreement boosts confidence (${mmr[1].p} > ${mmr[0].p})`);
     assert.ok(Array.isArray(pageData.cxs[0].restSplitXs) && pageData.cxs[0].restSplitXs.length === 14, 'auto-applied 7+7 rest splits');
+
+    const cue = makeStaffObj(50,950,5,5,8);
+    const extra = makeStaffObj(50,950,310,310,sp);
+    for (const staves of [[cue,uSys,lSys],[cue,uSys,lSys,extra,makeStaffObj(50,950,440,440,sp)]]) {
+        const group = {xs:{x1:50,x2:950}, cs:[5,staves.at(-1).cs.at(-1)],
+            autoDivisi:{width:1000,hasCue:true,staves}};
+        const data = {cxs:[group],bxs:[[50,200,460,500,760,950]],reviewSignals:[null]};
+        await mmrDetect.detectPage({gray:img.gray,width:img.width,height:img.height},data,1000,{
+            divisiPresencePredictFn:async crops=>{
+                assert.equal(crops.length,5,'one rest prediction per interval');
+                return Float32Array.from(crops.map((_,i)=>i===1 || i===3 ? 0.98 : 0.01));
+            },
+            predictFn:async blobs=>blobs.map(()=>prob8)
+        });
+        assert.deepEqual(data.bxs,pageData.bxs,'use the playing pair and apply the shared count once');
+    }
 });
 
 test('Exception Review includes 2-staff CNN autoDivisi and tags Live Edit hardcases with divisi=1', () => {

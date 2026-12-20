@@ -1633,11 +1633,11 @@ var BarlineDetectV2 = (function () {
     }
 
     function findOpenStaffEndBoundary(system, barlines, pixelData, stride, imageWidth) {
-        if (system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === 2) {
+        if (system && system.autoDivisi && Array.isArray(system.autoDivisi.staves) && system.autoDivisi.staves.length === (system.autoDivisi.hasCue ? 3 : 2)) {
             const right = Math.round(system.xs.x2);
             const memberResults = [];
             const memberInks = [];
-            for (let m = 0; m < 2; m++) {
+            for (let m = system.autoDivisi.staves.length - 2; m < system.autoDivisi.staves.length; m++) {
                 const src = system.autoDivisi.staves[m];
                 if (!src) return null;
                 const copy = Object.assign({}, src, {
@@ -1724,8 +1724,18 @@ var BarlineDetectV2 = (function () {
         return presentLines >= 3;
     }
 
-    function hasNoStaffLinesBeforeBar(ink, leftEdge, barLeft) {
+    function hasNoStaffLinesBeforeBar(ink, leftEdge, barLeft, grouped = false) {
         const spacing = ink.spatium;
+        // At a shared opening the printed lines can project slightly past
+        // the bar, and a curved brace crosses different rows on each staff.
+        if (grouped) {
+            const end = barLeft - Math.round(0.2 * spacing);
+            let blank = 0;
+            for (let x = leftEdge + 1; x < end; x++) {
+                if (ink.visibleStaffLinesAt(x) < 3) blank++;
+            }
+            return blank >= Math.max(3, Math.ceil(0.25 * (end - leftEdge - 1)));
+        }
         const gapReq = Math.max(3, Math.round(0.25 * spacing));
         const gapStart = barLeft - gapReq;
         if (gapStart < leftEdge + 1) return false;
@@ -1745,7 +1755,7 @@ var BarlineDetectV2 = (function () {
         return staffLineCols <= Math.max(2, Math.floor(0.20 * prefixCols));
     }
 
-    function findSingleLeftStaffStart(ink, left, right) {
+    function findSingleLeftStaffStart(ink, left, right, grouped = false) {
         const spacing = ink.spatium;
         const minX = Math.ceil(left + Math.max(4, 0.45 * spacing));
         const maxX = Math.floor(Math.min(right - 2 * spacing, left + 3.5 * spacing));
@@ -1761,6 +1771,9 @@ var BarlineDetectV2 = (function () {
 
         for (let i = 0; i < runs.length; i++) {
             const [rStart, rEnd] = runs[i];
+            // A stroke already in progress at the search cutoff can be
+            // the thick inside edge of the brace.
+            if (grouped && rStart === minX && ink.strokeCoverageDrift(minX - 1, 1) >= 0.75) continue;
             let exactLeft = rEnd;
             let exactRight = rStart;
             let bestCol = Math.round((rStart + rEnd) / 2);
@@ -1780,7 +1793,7 @@ var BarlineDetectV2 = (function () {
                 exactLeft = bestCol;
                 exactRight = bestCol;
             }
-            if (!hasNoStaffLinesBeforeBar(ink, left, exactLeft)) continue;
+            if (!hasNoStaffLinesBeforeBar(ink, left, exactLeft, grouped)) continue;
             if (!staffLinesResumeRightOf(ink, exactRight, right)) continue;
             return Math.round((exactLeft + exactRight) / 2);
         }
@@ -1796,7 +1809,8 @@ var BarlineDetectV2 = (function () {
             const right = Math.round(system.xs.x2);
             const memberInks = [];
             const memberResults = [];
-            for (let m = 0; m < system.autoDivisi.staves.length; m++) {
+            const first = system.autoDivisi.hasCue ? 1 : 0;
+            for (let m = first; m < system.autoDivisi.staves.length; m++) {
                 const src = system.autoDivisi.staves[m];
                 if (!src) continue;
                 const copy = Object.assign({}, src, { xs: { x1: left, x2: right } });
@@ -1805,7 +1819,7 @@ var BarlineDetectV2 = (function () {
                 const inkM = staffEndInk(copy, pixelData, stride, imageWidth);
                 if (!inkM) continue;
                 memberInks.push(inkM);
-                memberResults.push(findSingleLeftStaffStart(inkM, left, right));
+                memberResults.push(findSingleLeftStaffStart(inkM, left, right, true));
             }
             if (!memberInks.length) return null;
             const found = memberResults.filter(r => r !== null).sort((a, b) => a - b);
@@ -1813,6 +1827,29 @@ var BarlineDetectV2 = (function () {
             const sps = memberInks.map(inkM => inkM.spatium).sort((a, b) => a - b);
             const sp = sps[Math.floor(sps.length / 2)];
             const cand = found[Math.floor(found.length / 2)];
+            const agreeing = found.filter(r => Math.abs(r - cand) <= 0.75 * sp);
+            // Relax the margin only when two or more staves independently
+            // identify the same stroke and it continues across a staff gap.
+            const connected = agreeing.length >= 2 && memberResults.some((x, m) => {
+                const next = memberResults[m + 1];
+                if (x == null || next == null || Math.abs(x - cand) > 0.75 * sp || Math.abs(next - cand) > 0.75 * sp) return false;
+                const top = memberInks[m].crop(x).staffBot;
+                const bottom = memberInks[m + 1].crop(next).staffTop;
+                if (bottom - top < sp) return false;
+                const drift = Math.max(1, Math.round(sp * 0.12));
+                let covered = 0;
+                for (let y = top; y < bottom; y++) {
+                    const center = Math.round(x + (next - x) * (y - top) / (bottom - top));
+                    for (let col = center - drift; col <= center + drift; col++) {
+                        const offset = y * stride + col * 4;
+                        if (pixelData[offset] + pixelData[offset + 1] + pixelData[offset + 2] < 510) {
+                            covered++;
+                            break;
+                        }
+                    }
+                }
+                return covered >= 0.85 * (bottom - top);
+            });
             const maxBackoff = Math.max(2, Math.round(0.25 * sp));
             for (let m = 0; m < memberInks.length; m++) {
                 let barLeftM = memberResults[m] !== null && Math.abs(memberResults[m] - cand) <= 0.75 * sp
@@ -1823,9 +1860,8 @@ var BarlineDetectV2 = (function () {
                     barLeftM--;
                     stepped++;
                 }
-                if (!hasNoStaffLinesBeforeBar(memberInks[m], left, barLeftM)) return null;
+                if (!hasNoStaffLinesBeforeBar(memberInks[m], left, barLeftM, connected)) return null;
             }
-            const agreeing = found.filter(r => Math.abs(r - cand) <= 0.75 * sp);
             if (agreeing.length >= 2) {
                 const sum = agreeing.reduce((acc, v) => acc + v, 0);
                 return Math.round(sum / agreeing.length);

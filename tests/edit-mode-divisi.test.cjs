@@ -70,7 +70,8 @@ function setup(options) {
         'cloneSystemForGeometrySeed','getRepresentativeSystemLines','buildMergedSystemFromSelection',
         'fitPageSystemsWithStandardGeometry','removeDuplicateFittedStaves','systemSupportsRenderGeometryFit','applyRenderGeometryToSystem',
         'scanDivisiGroupCandidates','normalizeDivisiStaff','divisiStaffSpacing','divisiProposalPairs',
-        'findDivisiBridges','divisiGroupingSuppressed','detectDivisiBarlines','buildDivisiDetectionJobs',
+        'findDivisiBridges','divisiGroupingSuppressed','detectDivisiBarlines','divisiStrokeNear','sharedDivisiBars',
+        'attachDivisiCues','buildDivisiDetectionJobs','buildDivisiDetectionJobsAsync',
         'getDivisiSingleStaves','splitAutoDivisiSystem','normalizeDetectedSystemBarlines','findNearestSystemIndexForPoint','handleYCxs']) {
         vm.runInContext(definition(tools,name), c);
     }
@@ -114,12 +115,70 @@ test('alignment, a left connector, or one interior bridge alone cannot group ord
     }
 });
 
-test('three connected staves form one group; a larger score is left to the score workflow', () => {
+test('three connected staves form one group while weak four-staff evidence and larger scores stay separate', () => {
     const triple=setup({staffCount:3});
     assert.equal(triple.jobs()[0].system.autoDivisi.staves.length,3);
     const score=setup({staffCount:4});
     assert.equal(score.jobs().length,5);
     assert(score.jobs().every(job=>!job.system.autoDivisi));
+    assert.equal(setup({staffCount:5, bridges:[100,160,300]}).jobs().length,6);
+});
+
+test('four playing staves use one set of barlines even with a missing gap and scan skew', () => {
+    const h = setup({staffCount:4, bridges:[100,160,300,380]});
+    const {pixelData, stride} = h.image;
+    for (let y=57; y<88; y++) {
+        pixelData.fill(255, y*stride + 100*4, y*stride + 101*4);
+        pixelData.fill(255, y*stride + 380*4, y*stride + 381*4);
+    }
+    for (let y=105; y<136; y++) pixelData.fill(255, y*stride + 380*4, y*stride + 381*4);
+    h.c.findBarLines$$module$synpdf = () => { throw Error('unexpected legacy detection'); };
+    const jobs = h.jobs();
+    assert.equal(jobs.length,2);
+    assert.equal(jobs[0].system.autoDivisi.staves.length,4);
+    assert.deepEqual(clone(jobs[0].legacyBarlines),[40,100,160,300,440]);
+    const group = h.systems.slice(0,4).map(system=>({system}));
+    assert.deepEqual(clone(h.c.sharedDivisiBars([[99,160,298],[100,161,300],[101,162,301]],group,h.image)),[100,161,300]);
+    assert.deepEqual(clone(h.c.sharedDivisiBars([[99,160,298],[100,161,300],[240,360,390]],group,h.image)),[]);
+});
+
+function withCue(staffCount, { opening = true, matches = true } = {}) {
+    const h = setup({staffCount, bridges:[100,160,300]});
+    const cue = {cs:[8,11,14,17,20],xs:{x1:40,x2:440}};
+    const ink = (x,y) => h.image.pixelData.set([0,0,0,255],y*h.image.stride+x*4);
+    for (const y of cue.cs) for (let x=40; x<=440; x++) ink(x,y);
+    for (const x of matches ? [100,160,300] : [200,250,350]) {
+        for (let y=8; y<=20; y++) ink(x,y);
+    }
+    for (let y=8; y<=(opening ? 40 : 20); y++) ink(40,y);
+    h.systems.unshift(cue);
+    h.bars.unshift([40,440]);
+    return h;
+}
+
+test('a linked cue shares the four-staff timeline and can still be split back out', () => {
+    const h = withCue(4);
+    const jobs = h.jobs();
+    assert.equal(jobs.length,2);
+    assert.equal(jobs[0].system.autoDivisi.hasCue,true);
+    assert.deepEqual(clone(jobs[0].system.cs),[8,200]);
+    assert.deepEqual(clone(jobs[0].legacyBarlines),[40,100,160,300,440]);
+    assert.deepEqual(clone(h.c.getDivisiSingleStaves(jobs[0].system,480)),h.systems.slice(0,5));
+    const override = [{width:480,left:40,right:440,top:7,bottom:21}];
+    assert.equal(h.jobs(override).length,3);
+    for (const opts of [{opening:false},{matches:false}]) assert.equal(withCue(4,opts).jobs().length,3);
+});
+
+test('the cue can precede an independently selected CNN pair without replacing its result', async () => {
+    const h = withCue(2);
+    const cachedBarResult = {barlines:[40,100,160,300,440]};
+    h.c.SynpdfDivisiCnn = { isPairAvailable:()=>true,
+        selectDivisiPairsCnnAsync:async()=>[{idx:1,effP:0.96,cachedBarResult}] };
+    const jobs = await h.c.buildDivisiDetectionJobsAsync(h.systems,h.bars,h.image);
+    assert.equal(jobs.length,2);
+    assert.equal(jobs[0].system.autoDivisi.staves.length,3);
+    assert.equal(jobs[0].divisiResult,cachedBarResult);
+    assert.equal(jobs[0].divisiCnn,true);
 });
 
 test('short cues and incompatible staff sizes cannot be automatically grouped', () => {
