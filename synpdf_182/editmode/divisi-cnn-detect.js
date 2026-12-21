@@ -791,7 +791,9 @@
         }
 
         // Exclude contiguous chains of 3+ positive pairs (i.e. >= 2 adjacent positive edges -> 3+ staves)
-        // so 3+ staff systems remain on the existing fallback!
+        // from 2-staff pairing, while attaching chain metadata so buildDivisiDetectionJobsAsync can
+        // auto-group strongly braced 3-4 staff divisi even with 0-2 interior barlines.
+        var multiChains = [];
         var positiveMask = new Uint8Array(n - 1);
         for (var pm = 0; pm < n - 1; pm++) {
             if (pairWeights[pm] > 0) positiveMask[pm] = 1;
@@ -802,13 +804,35 @@
             while (runEnd + 1 < n - 1 && positiveMask[runEnd + 1]) runEnd++;
             if (runEnd - run >= 1) {
                 // >= 2 consecutive positive edges => 3+ connected staves; suppress all edges in chain
-                for (var clr = run; clr <= runEnd; clr++) pairWeights[clr] = -Infinity;
+                var chainEdges = [];
+                var minEdgeP = 1.0;
+                for (var clr = run; clr <= runEnd; clr++) {
+                    pairWeights[clr] = -Infinity;
+                    var info = pairInfoByIdx[clr];
+                    var ep = info ? info.pEdge : 0;
+                    if (ep < minEdgeP) minEdgeP = ep;
+                    chainEdges.push({
+                        idx: clr,
+                        pEdge: ep,
+                        effP: info ? info.effP : 0,
+                        bridges: info && info.bridges ? info.bridges : []
+                    });
+                }
+                multiChains.push({
+                    start: run,
+                    end: runEnd + 1,
+                    staffCount: runEnd - run + 2,
+                    minEdgeP: minEdgeP,
+                    edges: chainEdges
+                });
             }
             run = runEnd + 1;
         }
 
         var chosen = solveOptimalNonOverlappingPairs(n, pairWeights);
-        return chosen.map(function (idx) { return pairInfoByIdx[idx]; });
+        var result = chosen.map(function (idx) { return pairInfoByIdx[idx]; });
+        result.multiChains = multiChains;
+        return result;
     }
 
     var api = {

@@ -126,6 +126,11 @@ test('1D DP pairing picks globally optimal non-overlapping pairs and excludes 3+
     assert.equal(chosen.length, 1);
     assert.equal(chosen[0].idx, 3, '3-staff chain (0,1,2) excluded; no-bracket pair (3,4) confirmed via Stage-2 interior bars');
     assert.ok(chosen[0].effP >= 0.70 && chosen[0].effP < 0.85, 'Rescued no-bracket pair stays below 0.85 for Exception Review check');
+    assert.ok(Array.isArray(chosen.multiChains) && chosen.multiChains.length === 1, '3-staff chain metadata preserved on multiChains');
+    assert.equal(chosen.multiChains[0].start, 0);
+    assert.equal(chosen.multiChains[0].end, 2);
+    assert.equal(chosen.multiChains[0].staffCount, 3);
+    assert.ok(chosen.multiChains[0].minEdgeP >= 0.95);
 });
 
 test('2-staff open-end / courtesy time signature boundary trims to printed close barline', () => {

@@ -181,6 +181,28 @@ test('the cue can precede an independently selected CNN pair without replacing i
     assert.equal(jobs[0].divisiCnn,true);
 });
 
+test('high-confidence CNN 4-staff chains auto-group even with 0, 1, or 2 interior barlines while weak chains stay separate', async () => {
+    for (const bridges of [[], [240], [160, 320]]) {
+        const h = setup({ staffCount: 4, bridges, connected: bridges.length > 0 });
+        const chosen = [];
+        chosen.multiChains = [{ start: 0, end: 3, staffCount: 4, minEdgeP: 0.99 }];
+        h.c.SynpdfDivisiCnn = { isPairAvailable: () => true, selectDivisiPairsCnnAsync: async () => chosen };
+        const jobs = await h.c.buildDivisiDetectionJobsAsync(h.systems, h.bars, h.image);
+        assert.equal(jobs.length, 2, `bridges=${JSON.stringify(bridges)} should group 4-staff divisi + trailing single staff`);
+        assert.equal(jobs[0].system.autoDivisi.staves.length, 4);
+        assert.equal(jobs[0].system.autoDivisi.pairProb, 0.99);
+        assert.deepEqual(clone(jobs[0].legacyBarlines), [40, ...bridges, 440]);
+    }
+    // Weak Stage-1 chain (< 0.85) with 0 bridges must NOT auto-group
+    const hWeak = setup({ staffCount: 4, bridges: [], connected: false });
+    const weakChosen = [];
+    weakChosen.multiChains = [{ start: 0, end: 3, staffCount: 4, minEdgeP: 0.65 }];
+    hWeak.c.SynpdfDivisiCnn = { isPairAvailable: () => true, selectDivisiPairsCnnAsync: async () => weakChosen };
+    const weakJobs = await hWeak.c.buildDivisiDetectionJobsAsync(hWeak.systems, hWeak.bars, hWeak.image);
+    assert.equal(weakJobs.length, 5);
+    assert.ok(weakJobs.every(j => !j.system.autoDivisi));
+});
+
 test('short cues and incompatible staff sizes cannot be automatically grouped', () => {
     for (const change of [s=>{s.xs.x2=220;},s=>{s.cs=s.cs.map((y,i)=>s.cs[0]+i*2);}]) {
         const h=setup();change(h.systems[1]);

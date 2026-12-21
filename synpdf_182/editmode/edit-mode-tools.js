@@ -5430,7 +5430,7 @@ function divisiStrokeNear(image, x, radius, top, bottom) {
 
 // Vote once per gap. A tilted bar can move several pixels between staves,
 // and a damaged stroke can disappear from one of the three gaps.
-function sharedDivisiBars(gaps, group, image) {
+function sharedDivisiBars(gaps, group, image, cnnConfirmed) {
     var sp = divisiStaffSpacing(group[0].system);
     var hits = [];
     gaps.forEach(function (xs, gap) {
@@ -5453,13 +5453,14 @@ function sharedDivisiBars(gaps, group, image) {
         i = j;
     }
     // Require repeated agreement across the entire stack before taking a
-    // four-staff system away from the full-score workflow.
-    if (gaps.length === 3 && (bars.length < 3 || support.some(function (n, gap) {
+    // four-staff system away from the full-score workflow, unless Stage-1 CNN
+    // already confirmed the braced multi-staff chain across every edge.
+    if (!cnnConfirmed && gaps.length === 3 && (bars.length < 3 || support.some(function (n, gap) {
         return n < 2 || n < gaps[gap].length * 0.6;
     }))) return [];
     // In a confirmed stack, recheck a lone strong bridge against the
     // other gaps with slightly more tolerance for scan dropout.
-    if (gaps.length === 3) hits.forEach(function (hit) {
+    if (gaps.length === 3 || (cnnConfirmed && gaps.length >= 2)) hits.forEach(function (hit) {
         if (bars.some(function (x) { return Math.abs(x - hit.x) <= sp; })) return;
         for (var g = 0; g < gaps.length; g++) {
             if (g === hit.gap) continue;
@@ -5619,6 +5620,25 @@ async function buildDivisiDetectionJobsAsync(systems, barlines, image, overrides
         pairedSet[pi.idx + 1] = true;
     }
 
+    var multiChainByStart = {};
+    var rawMultiChains = Array.isArray(chosenPairs.multiChains) ? chosenPairs.multiChains : [];
+    for (var mc = 0; mc < rawMultiChains.length; mc++) {
+        var chain = rawMultiChains[mc];
+        if (!chain || (chain.staffCount !== 3 && chain.staffCount !== 4)) continue;
+        if (!(chain.minEdgeP >= 0.85)) continue;
+        if (chain.start < 0 || chain.end >= items.length || chain.end - chain.start + 1 !== chain.staffCount) continue;
+        var chainBlocked = false;
+        for (var ci = chain.start; ci <= chain.end; ci++) {
+            if (pairedSet[ci] || divisiGroupingSuppressed(items[ci].system, overrides, gw)) {
+                chainBlocked = true;
+                break;
+            }
+        }
+        if (chainBlocked) continue;
+        multiChainByStart[chain.start] = chain;
+        for (var cm = chain.start; cm <= chain.end; cm++) pairedSet[cm] = true;
+    }
+
     var jobs = [];
     for (var i = 0; i < items.length;) {
         if (pairByStart[i]) {
@@ -5655,6 +5675,62 @@ async function buildDivisiDetectionJobsAsync(systems, barlines, image, overrides
                 jobs.push.apply(jobs, legSub);
             }
             i += 2;
+        } else if (multiChainByStart[i]) {
+            var chainInfo = multiChainByStart[i];
+            var chainGroup = items.slice(chainInfo.start, chainInfo.end + 1);
+            var chainMerged = buildMergedSystemFromSelection(chainGroup);
+            var chainStaves = chainGroup.map(function (it) { return cloneSystemForGeometrySeed(it.system); });
+            if (chainMerged) {
+                var chainGaps = [];
+                var chainBridges = [];
+                for (var cg = 0; cg + 1 < chainGroup.length; cg++) {
+                    var gapBars = findDivisiBridges(chainGroup[cg].system, chainGroup[cg + 1].system, image, 1);
+                    chainGaps.push(gapBars);
+                    chainBridges = chainBridges.concat(gapBars);
+                }
+                var chainShared = sharedDivisiBars(chainGaps, chainGroup, image, true);
+                var chainDetected = chainGroup.length < 4 ? detectDivisiBarlines(chainMerged.system, chainStaves, image) : [];
+                var chainTol = Math.max.apply(null, chainStaves.map(getSystemEstimatedSpatium));
+                var chainMatched = chainBridges.filter(function (x) {
+                    return chainDetected.some(function (bar) { return Math.abs(bar - x) <= chainTol; });
+                });
+                chainMerged.system.autoDivisi = {
+                    width: image.width,
+                    staves: chainStaves,
+                    bridgeXs: chainBridges,
+                    pairProb: Math.round(chainInfo.minEdgeP * 10000) / 10000
+                };
+                var chainLeftStart = chainMerged.system.xs.x1;
+                if (typeof BarlineDetectV2 !== 'undefined' && typeof BarlineDetectV2.findLeftStaffStartBoundary === 'function') {
+                    var chainLeftTrimmed = BarlineDetectV2.findLeftStaffStartBoundary(chainMerged.system, image.pixelData, image.stride, image.width);
+                    if (chainLeftTrimmed > chainMerged.system.xs.x1 && chainLeftTrimmed < chainMerged.system.xs.x2) {
+                        chainLeftStart = chainLeftTrimmed;
+                    }
+                }
+                if (chainDetected.length < 3 || chainMatched.length < Math.min(2, chainBridges.length) || !chainDetected.every(Number.isFinite)) {
+                    chainDetected = normalizeDetectedSystemBarlines(
+                        chainMerged.system,
+                        chainShared,
+                        [chainLeftStart, chainMerged.system.xs.x2],
+                        image
+                    );
+                } else {
+                    var chainMissing = chainShared.filter(function (x) {
+                        return !chainDetected.some(function (bar) { return Math.abs(bar - x) <= chainTol; });
+                    });
+                    if (chainMissing.length) chainDetected = chainDetected.concat(chainMissing).sort(function (a, b) { return a - b; });
+                    chainDetected = normalizeDetectedSystemBarlines(chainMerged.system, chainDetected, [chainLeftStart, chainMerged.system.xs.x2], image);
+                }
+                var chainStartX = chainDetected.length > 0 ? Math.abs(chainDetected[0]) : chainLeftStart;
+                jobs.push({
+                    system: chainMerged.system,
+                    bxs: [chainStartX, chainMerged.system.xs.x2],
+                    legacyBarlines: chainDetected
+                });
+            } else {
+                jobs.push.apply(jobs, chainGroup);
+            }
+            i = chainInfo.end + 1;
         } else {
             // Contiguous unpaired run: if >= 3 staves, run legacy fallback for multi-staff divisi; else single staves
             var runStart = i;
