@@ -47,7 +47,7 @@ try {
         if ($kind === 'hd.pdf' && !$canUpload) throw new DomainException('Only the super admin can download queue originals.');
         $folder = mwPdfQueueFolder($root, $id);
         $item = json_decode(file_get_contents($folder . '/item.json'), true);
-        if ($kind === 'hd.pdf' && !empty($item['fix_skew']) && !in_array($item['status'], ['ready', 'completed'], true)) throw new InvalidArgumentException('This PDF is not ready yet.');
+        if ($kind === 'hd.pdf' && (!empty($item['fix_skew']) || !empty($item['clean_page_splits'])) && !in_array($item['status'], ['ready', 'completed'], true)) throw new InvalidArgumentException('This PDF is not ready yet.');
         $file = $folder . '/' . ($kind === 'hd.pdf' ? mwPdfQueueHdName($item) : $kind);
         if (!is_file($file)) {
             $item = json_decode(file_get_contents($folder . '/item.json'), true);

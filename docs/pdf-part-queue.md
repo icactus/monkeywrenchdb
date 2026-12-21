@@ -38,35 +38,41 @@ master. This happens before the PDF is opened for barline work, so both qualitie
 and the reviewed coordinates line up. The queue shows **Straightening pages**, followed
 by **Compressing**, with page progress and a corrected-page count when ready.
 
-The same checkbox automatically chooses rotation or perspective correction for
-each page. Staff lines with a common tilt use rotation; a consistent change in
-angle down the page uses one projective transform. The detector locates staff
-groups throughout the page and ignores titles without requiring page-specific
-settings. Perspective is chosen only when it clearly explains the measurements
-better than rotation. A low-resolution candidate must improve alignment, and
-the full-resolution result is verified again before acceptance.
+The same checkbox automatically uses a 3-tier cascade for each page, choosing
+the lightest correction needed. Already-straight pages, blanks, and covers
+remain untouched. Staff lines with a common tilt use lossless PDF rotation.
+Pages with keystone fanning or curved/wavy book-arch paper use a smooth 2D
+spline dewarp fitted to the staff lines and per-system vertical barlines. A
+low-resolution candidate must improve alignment, and the full-resolution result
+is verified again before acceptance.
 
 Rotation preserves the original PDF content and embedded scan data. Perspective
-correction resamples once at the visible scan's native sampling density; vector
-pages use 300 DPI. The full transformed page is fitted inside the original page
-dimensions, retaining the page order and all corners. Perspective-resampled
-rasters and their corrected outputs are limited to 50 megapixels so full-page
-warping stays within the worker's memory cap; high-DPI scans (such as 1000+ DPI
-1-bit monochrome scans) are streamed and subsampled during analysis, rotation,
-and compression without an arbitrary pixel-count cutoff.
-No extra Python dependencies are required beyond the installed OpenCV and NumPy.
-The private job metadata retains per-page correction methods and counts.
+and dewarp corrections resample once at the visible scan's native sampling
+density in memory-bounded horizontal tiles (vector pages use 300 DPI). 1-bit
+scans are re-encoded as CCITT Group 4 at the exact midpoint threshold (`128`) to
+avoid resampling moiré; grayscale and color scans retain their color mode.
+Resampled rasters are capped at 50 megapixels for monochrome/grayscale and 16
+megapixels for RGB so full-page warping stays within the worker's memory cap;
+high-DPI scans (such as 1000+ DPI 1-bit monochrome scans) are streamed and
+subsampled during analysis, rotation, and compression without an arbitrary
+pixel-count cutoff. No extra Python dependencies are required beyond the
+installed OpenCV, NumPy, PyMuPDF, and Pillow. The private job metadata retains
+per-page correction methods and counts (rotation, perspective, and dewarp).
 
-Confident rotation tilts between 0.1 and 4.5 degrees are corrected; perspective
-requires several staff groups spanning the page and a meaningful angle trend.
-Blank pages and covers without reliable staff lines remain intact. Inconsistent
-measurements, failed verification, oversized perspective rasters and pages with
-annotations, links or form fields remain unchanged and are listed under
-**Review pages** in the ready queue entry; hover for the reasons. Small printed
-curves are not dewarped. If no pages need correction, the HD
-master remains byte-for-byte identical to the upload. The raw upload stays private
-for retries, which always restart from it rather than rotating an already
-corrected PDF. Temporary copies are removed on publication or queue removal.
+Confident rotation tilts between 0.1 and 4.5 degrees use lossless rotation;
+fanning or wavy staff curves trigger 2D surface dewarping. Blank pages and
+covers without reliable staff lines remain intact. Inconsistent measurements,
+failed verification, oversized warped rasters and pages with annotations, links
+or form fields remain unchanged and are listed under **Review pages** in the
+ready queue entry; hover for the reasons. Select the separate **Page-split
+cleanup** checkbox (`clean_page_splits`) to detect and remove outer book-spine
+crease lines, facing-page gutter bleed, and thin dark scanner borders along a
+safe white corridor strictly outside score content (it can be enabled alongside
+**Straighten pages** or on its own). If no pages
+need correction, the HD master remains byte-for-byte identical to the upload.
+The raw upload stays private for retries, which always restart from it rather
+than transforming an already corrected PDF. Temporary copies are removed on
+publication or queue removal.
 
 Each file has an upload progress bar. All files upload before the batch is
 submitted for server processing. Once files show **Submitted**, the browser can
@@ -174,7 +180,7 @@ requirements command above. It now includes NumPy 1.26.4 and headless OpenCV
 4.9.0.80 alongside PyMuPDF and Pillow. The deployment copies the requirements and
 deskew script into `pdf-queue-tools` too; updating code alone does not install
 Python dependencies. Skew analysis runs in a separate child capped at 768 MB of
-virtual address space and 180 CPU seconds, with one OpenCV/BLAS thread. The shared
+virtual address space and 300 CPU seconds, with one OpenCV/BLAS thread. The shared
 host's Python and OpenCV library mappings alone reserve about 500 MB of address
 space while using under 100 MB of resident RAM; the larger cap permits those
 mappings and page analysis. The compression child uses a 512 MB cap.

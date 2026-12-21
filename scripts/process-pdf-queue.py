@@ -27,10 +27,10 @@ def clean_conversion_temps(folder):
             path.unlink()
 
 
-def process_stage(folder, stage, source, output):
+def process_stage(folder, stage, source, output, extra_args=()):
     """Run each bounded child to completion before starting the next stage."""
     script = {'deskew': 'deskew-pdf.py', 'compress': 'compress-pdf-low-memory.py'}[stage]
-    command = [sys.executable, str(Path(__file__).with_name(script)), str(source), str(output)]
+    command = [sys.executable, str(Path(__file__).with_name(script)), str(source), str(output), *extra_args]
     with (folder / '.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         item = json.loads((folder / 'item.json').read_text())
@@ -147,8 +147,15 @@ def run(root):
                     if path.exists():
                         path.unlink()
                 skew = None
-                if item.get('fix_skew'):
-                    skew = process_stage(folder, 'deskew', master, corrected)
+                fix_skew = bool(item.get('fix_skew'))
+                clean_splits = bool(item.get('clean_page_splits'))
+                if fix_skew or clean_splits:
+                    deskew_args = []
+                    if clean_splits:
+                        deskew_args.append('--clean-page-splits')
+                    if not fix_skew:
+                        deskew_args.append('--no-straighten')
+                    skew = process_stage(folder, 'deskew', master, corrected, extra_args=deskew_args)
                     master = corrected
                 last = process_stage(folder, 'compress', master, output)
                 with (folder / '.lock').open('a') as lock:
@@ -164,6 +171,8 @@ def run(root):
                                     skew_corrections=skew['corrections'], deskew_seconds=skew['seconds'],
                                     rotation_corrected_pages=skew.get('rotation_pages', skew['corrected_pages']),
                                     perspective_corrected_pages=skew.get('perspective_pages', 0),
+                                    dewarp_corrected_pages=skew.get('dewarp_pages', 0),
+                                    page_split_cleaned_pages=skew.get('page_split_cleaned_pages', 0),
                                     straightening_review_pages=skew.get('review_pages', []))
                     write_json(folder / 'item.json', item)
             except Exception as error:

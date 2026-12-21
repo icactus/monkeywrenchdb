@@ -18,7 +18,7 @@ function harness({ failUpload, failSubmit, loseChunkResponse, loseSubmitResponse
             return (bytes, text) => updates.push([file.name, bytes, text]);
         },
         api: async (action, data, id, request) => {
-            calls.push({ action, id, name: data?.name, overwrite: data?.overwrite_token, fixSkew: data?.fix_skew, combined: data?.combined_cello_bass });
+            calls.push({ action, id, name: data?.name, overwrite: data?.overwrite_token, fixSkew: data?.fix_skew, cleanPageSplits: data?.clean_page_splits, combined: data?.combined_cello_bass });
             if (action === 'create') {
                 if (data.name === duplicate && !data.overwrite_token) {
                     const error = new Error('Already uploaded'); error.duplicate = { token: 'confirmed-duplicate' }; throw error;
@@ -151,19 +151,23 @@ test('confirming Overwrite sends the duplicate approval once before transferring
     assert.equal(h.jobs[0].state, 'submitted');
 });
 
-test('skew choice follows each upload through duplicate approval and transfer retries', async () => {
+test('skew and page-split choices follow each upload through duplicate approval and transfer retries', async () => {
     const h = harness({ duplicate: '71-3.pdf', overwrite: true, loseChunkResponse: '71-3.pdf' });
     h.jobs[0].fixSkew = true;
+    h.jobs[0].cleanPageSplits = true;
     assert.equal(await h.c.uploadBatch(h.jobs), 1);
     assert.deepEqual(h.calls.filter(call => call.action === 'create' && call.name === '71-3.pdf').map(call => call.fixSkew), ['1', '1']);
+    assert.deepEqual(h.calls.filter(call => call.action === 'create' && call.name === '71-3.pdf').map(call => call.cleanPageSplits), ['1', '1']);
     assert.equal(h.calls.find(call => call.action === 'create' && call.name === '72-3.pdf').fixSkew, '0');
+    assert.equal(h.calls.find(call => call.action === 'create' && call.name === '72-3.pdf').cleanPageSplits, '0');
     assert.equal(await h.c.retryUpload(h.jobs[0]), 1);
     assert.equal(h.jobs[0].fixSkew, true);
+    assert.equal(h.jobs[0].cleanPageSplits, true);
 });
 
 test('clicking Upload uses the selected batch options and clears the shared-piece choice after submission', async () => {
     let click, change, submitted;
-    const fixSkew = { checked: true }, samePiece = { checked: false }, samePieceOption = { hidden: true };
+    const fixSkew = { checked: true }, cleanPageSplits = { checked: true }, samePiece = { checked: false }, samePieceOption = { hidden: true };
     const files = {
         files: [],
         set value(_) { this.files = []; },
@@ -171,11 +175,12 @@ test('clicking Upload uses the selected batch options and clears the shared-piec
     };
     const context = vm.createContext({
         upload: { addEventListener: (_name, listener) => { click = listener; } },
-        files, fixSkew, samePiece, samePieceOption, canUpload: true, busy: false, uploadWork: 0,
+        files, fixSkew, cleanPageSplits, samePiece, samePieceOption, canUpload: true, busy: false, uploadWork: 0,
         assignment: (_name, useSharedPiece) => { assert.equal(useSharedPiece, true); return {}; },
         chooseMissing: async (_jobs, useSharedPiece) => {
             assert.equal(useSharedPiece, true);
             fixSkew.checked = false;
+            cleanPageSplits.checked = false;
         },
         enqueueUploads: async jobs => { submitted = jobs; }, notify: assert.fail, refresh: () => {}
     });
@@ -190,6 +195,7 @@ test('clicking Upload uses the selected batch options and clears the shared-piec
     await click();
     assert.equal(submitted.length, 2);
     assert(submitted.every(job => job.fixSkew === true));
+    assert(submitted.every(job => job.cleanPageSplits === true));
     assert.equal(samePiece.checked, false);
     assert.equal(samePieceOption.hidden, true);
 });

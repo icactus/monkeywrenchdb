@@ -18,7 +18,7 @@ function mwPdfQueueCanUpload(array $user): bool {
     return $user['role'] === 'admin' && (int) $user['id'] === (defined('MW_SUPER_ADMIN_USER_ID') ? MW_SUPER_ADMIN_USER_ID : 1);
 }
 function mwPdfQueueHdName(array $item): string {
-    return !empty($item['fix_skew']) ? 'deskewed.pdf' : 'hd.pdf';
+    return (!empty($item['fix_skew']) || !empty($item['clean_page_splits'])) ? 'deskewed.pdf' : 'hd.pdf';
 }
 function mwPdfQueueCleanupFiles(string $folder): void {
     $paths = array_map(fn($file) => $folder . '/' . $file, ['hd.pdf', 'deskewed.pdf', 'optimized.pdf', 'draft.json', 'barline-result.json', 'barline-checkpoint.json']);
@@ -79,6 +79,8 @@ function mwPdfQueueCreate(string $root, array $user, array $input, mysqli $db): 
     $details = mwPdfQueueDetails($db, $input);
     $fixSkew = filter_var($input['fix_skew'] ?? '0', FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
     if ($fixSkew === null) throw new InvalidArgumentException('Invalid Fix skew option.');
+    $cleanPageSplits = filter_var($input['clean_page_splits'] ?? '0', FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
+    if ($cleanPageSplits === null) throw new InvalidArgumentException('Invalid Page-split cleanup option.');
     $combined = filter_var($input['combined_cello_bass'] ?? '0', FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
     if ($combined === null) throw new InvalidArgumentException('Invalid Combined cello/bass part option.');
     mwPdfQueueValidateCombined($combined, $details);
@@ -95,7 +97,7 @@ function mwPdfQueueCreate(string $root, array $user, array $input, mysqli $db): 
             $item = json_decode(file_get_contents($folder . '/item.json'), true, 512, JSON_THROW_ON_ERROR);
             if ((int) $item['owner_id'] !== (int) $user['id'] || $item['name'] !== $name || $item['original_bytes'] !== $size ||
                 $item['piece_id'] !== $details['piece_id'] || $item['instrument_id'] !== $details['instrument_id'] || $item['edition_label'] !== $details['edition_label'] ||
-                (bool) ($item['fix_skew'] ?? false) !== $fixSkew || (bool) ($item['combined_cello_bass'] ?? false) !== $combined) {
+                (bool) ($item['fix_skew'] ?? false) !== $fixSkew || (bool) ($item['clean_page_splits'] ?? false) !== $cleanPageSplits || (bool) ($item['combined_cello_bass'] ?? false) !== $combined) {
                 throw new InvalidArgumentException('This upload token belongs to another file.');
             }
             return $item;
@@ -116,6 +118,7 @@ function mwPdfQueueCreate(string $root, array $user, array $input, mysqli $db): 
         if (!mkdir($folder, 0700)) throw new RuntimeException('Could not create the queued PDF.');
         $item = $details + ['id' => $id, 'name' => $name, 'original_bytes' => $size, 'received' => 0,
             'owner_id' => (int) $user['id'], 'created_at' => gmdate('c'), 'status' => 'uploading', 'fix_skew' => $fixSkew,
+            'clean_page_splits' => $cleanPageSplits,
             'combined_cello_bass' => $combined,
             'cnn_training_annotations' => ($input['cnn_training_annotations'] ?? null) === '1'];
         if ($duplicates) $item['replaces'] = array_column($duplicates, 'id');

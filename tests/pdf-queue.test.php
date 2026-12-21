@@ -80,6 +80,7 @@ try {
     qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['piece_id'=>99999]))[0]===400,'Unknown piece ID is rejected.');
     qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['name'=>'../bad.pdf']))[0]===400,'Filenames cannot escape the queue folder.');
     qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['fix_skew'=>'invalid']))[0]===400,'Invalid skew options are rejected.');
+    qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['clean_page_splits'=>'invalid']))[0]===400,'Invalid page-split cleanup options are rejected.');
     qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['combined_cello_bass'=>'invalid']))[0]===400,'Invalid combined part options are rejected.');
     foreach ([3,6,39] as $otherPart) qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['instrument_id'=>$otherPart,'combined_cello_bass'=>'1']))[0]===400,'Combined cello/bass is rejected for instrument '.$otherPart.', including Solo Cello.');
     $input['upload_token']=bin2hex(random_bytes(16));
@@ -87,7 +88,9 @@ try {
     [$code,$created]=qhttp($port,'create',$sessions['owner'],'',$input);qcheck($code===200,'Create queued PDF.');$id=$created['item']['id'];
     qcheck(qhttp($port,'create',$sessions['owner'],'',$input)[1]['item']['id']===$id,'Retrying a lost create response reuses the original upload.');
     qcheck($created['item']['fix_skew']===false,'Skew correction is opt-in.');
+    qcheck($created['item']['clean_page_splits']===false,'Page-split cleanup is opt-in.');
     qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['fix_skew'=>'1']))[0]===400,'Upload retries cannot change the chosen skew option.');
+    qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['clean_page_splits'=>'1']))[0]===400,'Upload retries cannot change the chosen page-split cleanup option.');
     qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($input,['name'=>'72-3.pdf']))[0]===400,'An upload token cannot be reused for another file.');
     qcheck(qhttp($port,'finish',$sessions['owner'],$id,[])[0]===400,'Incomplete uploads cannot start compression.');
     $part=substr(file_get_contents($source),0,1024);file_put_contents($fixture.'/chunk.bin',$part);

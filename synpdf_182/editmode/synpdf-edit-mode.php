@@ -32,7 +32,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <title>Edit Mode</title>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=6">
-    <script src="part-pdf-queue.js?v=23" defer></script>
+    <script src="part-pdf-queue.js?v=24" defer></script>
     <script src="auto-barline-detection.js?v=10" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
@@ -981,7 +981,8 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <h2 id="pdf-queue-title">Parts waiting for barline work</h2>
                 <div id="pdf-queue-upload-controls" hidden>
                     <input id="pdf-queue-files" type="file" accept="application/pdf,.pdf" multiple aria-label="HD PDFs to prepare">
-                    <label title="Automatically correct rotation and keystone (perspective) skew before preparing the PDFs"><input id="pdf-queue-fix-skew" type="checkbox"> Straighten pages</label>
+                    <label title="Automatically straighten tilted, keystoned, or curved/wavy scanned pages before preparing the PDFs"><input id="pdf-queue-fix-skew" type="checkbox"> Straighten pages</label>
+                    <label title="Automatically remove book-spine crease lines and facing-page bleed along outer page edges"><input id="pdf-queue-clean-page-splits" type="checkbox"> Page-split cleanup</label>
                     <label id="pdf-queue-same-piece-option" hidden><input id="pdf-queue-same-piece" type="checkbox"> Same piece for all PDFs</label>
                     <button id="pdf-queue-upload" type="button">Upload PDFs</button>
                     <ul id="pdf-queue-uploads" aria-label="PDF uploads"></ul>

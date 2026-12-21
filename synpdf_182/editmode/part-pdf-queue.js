@@ -7,6 +7,7 @@
     const pieceSelect = form.querySelector('[name=piece_id]'), partSelect = form.querySelector('[name=instrument_id]');
     const files = document.getElementById('pdf-queue-files'), upload = document.getElementById('pdf-queue-upload');
     const fixSkew = document.getElementById('pdf-queue-fix-skew');
+    const cleanPageSplits = document.getElementById('pdf-queue-clean-page-splits');
     const samePiece = document.getElementById('pdf-queue-same-piece');
     const samePieceOption = document.getElementById('pdf-queue-same-piece-option');
     const uploads = document.getElementById('pdf-queue-uploads');
@@ -318,7 +319,8 @@
     }
     async function createUpload(job, request) {
         const data = { name: job.file.name, size: job.file.size, ...job.details, upload_token: job.token,
-            fix_skew: job.fixSkew ? '1' : '0', combined_cello_bass: job.combinedCelloBass ? '1' : '0', cnn_training_annotations: '1' };
+            fix_skew: job.fixSkew ? '1' : '0', clean_page_splits: job.cleanPageSplits ? '1' : '0',
+            combined_cello_bass: job.combinedCelloBass ? '1' : '0', cnn_training_annotations: '1' };
         try {
             return await api('create', data, undefined, request);
         } catch (error) {
@@ -403,7 +405,8 @@
         if (!selected.length) { notify('Choose PDFs to upload.'); return; }
         const useSharedPiece = selected.length > 1 && samePiece.checked;
         const jobs = selected.map(file => ({
-            file, details: assignment(file.name, useSharedPiece), fixSkew: fixSkew.checked
+            file, details: assignment(file.name, useSharedPiece), fixSkew: fixSkew.checked,
+            cleanPageSplits: Boolean(typeof cleanPageSplits !== 'undefined' && cleanPageSplits?.checked)
         }));
         busy = true; upload.disabled = true; files.disabled = true;
         try {
@@ -427,7 +430,7 @@
                 const name = document.createElement('div'); name.className = 'pdf-queue-name'; name.textContent = item.name;
                 const detail = document.createElement('div'); detail.className = 'pdf-queue-detail';
                 const state = item.status === 'processing'
-                    ? `${item.stage === 'barlines' ? (item.staff_progress?.phase === 'geometry' ? 'Fitting staff lines' : 'Scanning barlines') : item.stage === 'deskew' ? 'Straightening pages' : 'Compressing'}${item.pages ? ` (${item.progress || 0}/${item.pages})` : ''}`
+                    ? `${item.stage === 'barlines' ? (item.staff_progress?.phase === 'geometry' ? 'Fitting staff lines' : 'Scanning barlines') : item.stage === 'deskew' ? (!item.fix_skew && item.clean_page_splits ? 'Cleaning page splits' : 'Straightening pages') : 'Compressing'}${item.pages ? ` (${item.progress || 0}/${item.pages})` : ''}`
                     : ({ queued: 'Submitted', ready: 'Ready', uploading: 'Upload incomplete', error: 'Failed' }[item.status] || item.status);
                 detail.textContent = `${label(pieceSelect, item.piece_id)} · ${label(partSelect, item.instrument_id)} · ${state}`;
                 if (item.stage === 'barlines' && item.status === 'processing' && item.staff_progress) {
@@ -441,6 +444,8 @@
                 if (item.stage === 'barlines' && item.status === 'processing') size.textContent += ' · Scanning continues when you leave this page';
                 if (item.fix_skew) size.textContent += item.status === 'ready'
                     ? ` · ${item.skew_corrected_pages || 0} pages straightened` : ' · Straighten pages enabled';
+                if (item.clean_page_splits) size.textContent += item.status === 'ready'
+                    ? ` · ${item.page_split_cleaned_pages || 0} page splits cleaned` : ' · Page-split cleanup enabled';
                 if (item.status === 'ready' && item.straightening_review_pages?.length) {
                     const pages = item.straightening_review_pages.map(review => review.page);
                     size.textContent += ` · Review pages: ${pages.slice(0, 10).join(', ')}${pages.length > 10 ? '…' : ''}`;

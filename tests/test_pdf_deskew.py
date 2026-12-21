@@ -67,6 +67,74 @@ def perspective_fixture(path):
         output.save(path)
 
 
+def wavy_book_fixture(path, is_1bit=True, color=False, add_page_split=False):
+    """Generate a curved/wavy book-arch score (fanning + nonlinear spine arch)."""
+    with fitz.open() as score, fitz.open() as output:
+        page = score.new_page(width=600, height=800)
+        for top in range(90, 710, 56):
+            for line in range(5):
+                page.draw_line((65, top + line * 5.5), (535, top + line * 5.5), width=.6)
+            for x in (65, 220, 380, 535):
+                page.draw_line((x, top), (x, top + 22), width=.6)
+            for x in range(90, 520, 42):
+                page.draw_circle((x, top + (x % 5) * 5.5), 1.8, color=(0, 0, 0), fill=(0, 0, 0))
+        if add_page_split:
+            # Draw a top-left page number (must be preserved) and a right-edge book-spine split + facing-page bleed
+            page.insert_text((36, 54), '6', fontsize=14)
+            page.draw_line((580, 15), (584, 785), width=1.6)
+            for top in range(90, 710, 56):
+                for line in range(5):
+                    page.draw_line((588, top + line * 5.5), (599, top + line * 5.5), width=.8)
+        cs = fitz.csRGB if color else fitz.csGRAY
+        pix = page.get_pixmap(matrix=fitz.Matrix(2.5, 2.5), colorspace=cs, alpha=False)
+        if color:
+            image = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, 3).copy()
+            # Give paper a warm cream tint to verify color preservation
+            image[:, :, 0] = np.minimum(image[:, :, 0], 248)
+            image[:, :, 1] = np.minimum(image[:, :, 1], 242)
+            image[:, :, 2] = np.minimum(image[:, :, 2], 224)
+        else:
+            image = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width).copy()
+        height, width = image.shape[:2]
+        xx, yy = np.meshgrid(np.arange(width, dtype=np.float32), np.arange(height, dtype=np.float32))
+        xn = xx / max(1.0, width - 1)
+        yn = (yy / max(1.0, height - 1)) - 0.5
+        # Smooth book-arch wave + fanning toward right spine
+        dy = (26.0 * yn * np.sin(np.pi * xn) + 14.0 * np.sin(np.pi * xn)).astype(np.float32)
+        border = (248, 242, 224) if color else 255
+        warped = cv2.remap(image, xx, (yy - dy).astype(np.float32), cv2.INTER_CUBIC,
+                           borderMode=cv2.BORDER_CONSTANT, borderValue=border)
+        target = output.new_page(width=600, height=800)
+        if color:
+            buf = io.BytesIO()
+            Image.fromarray(warped, mode='RGB').save(buf, format='JPEG', quality=92)
+            target.insert_image(target.rect, stream=buf.getvalue())
+        elif is_1bit:
+            mono = Image.fromarray(warped >= 128)
+            buf = io.BytesIO()
+            mono.save(buf, format='TIFF', compression='group4', tiffinfo={278: height})
+            buf.seek(0)
+            with Image.open(buf) as tiff:
+                off, length, black1 = tiff.tag_v2[273][0], tiff.tag_v2[279][0], str(tiff.tag_v2[262] != 0).lower()
+            ccitt = buf.getvalue()[off:off + length]
+            xref = output.get_new_xref()
+            output.update_object(
+                xref,
+                f'<< /Type /XObject /Subtype /Image /Width {width} /Height {height} '
+                f'/BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode '
+                f'/DecodeParms << /K -1 /Columns {width} /Rows {height} /BlackIs1 {black1} >> >>',
+            )
+            output.update_stream(xref, ccitt, compress=False)
+            output.xref_set_key(xref, 'Filter', '/CCITTFaxDecode')
+            output.xref_set_key(xref, 'DecodeParms', f'<< /K -1 /Columns {width} /Rows {height} /BlackIs1 {black1} >>')
+            target.insert_image(target.rect, xref=xref, keep_proportion=False)
+        else:
+            ok, png = cv2.imencode('.png', warped)
+            assert ok
+            target.insert_image(target.rect, stream=png.tobytes())
+        output.save(path)
+
+
 class DeskewTests(unittest.TestCase):
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory(prefix='mw-deskew-test-')
@@ -434,6 +502,97 @@ class DeskewTests(unittest.TestCase):
         self.assertEqual(item['error'], 'Skew stage failed')
         self.assertFalse((job / 'optimized.pdf').exists())
         self.assertEqual((job / 'hd.pdf').read_bytes(), self.source.read_bytes())
+
+    def test_wavy_1bit_book_arch_dewarps_as_ccitt4_within_memory_cap(self):
+        source = self.root / 'wavy-1bit.pdf'
+        wavy_book_fixture(source, is_1bit=True, color=False)
+        wrapper = ('import mmap,runpy,sys; reservation=mmap.mmap(-1,220*1024*1024); '
+                   'sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")')
+        result = subprocess.run(
+            [sys.executable, '-c', wrapper, str(ROOT / 'scripts/deskew-pdf.py'), str(source), str(self.output)],
+            capture_output=True, text=True, check=True, timeout=45,
+        )
+        completed = json.loads(result.stdout.splitlines()[-1])
+        self.assertEqual(completed['corrected_pages'], 1)
+        self.assertEqual(completed['dewarp_pages'], 1)
+        self.assertEqual(completed['rotation_pages'], 0)
+        self.assertEqual(completed['review_pages'], [])
+        self.assertLess(completed['peak_rss_kb'], 250 * 1024)
+        with fitz.open(source) as before, fitz.open(self.output) as after:
+            prof_before = DESKEW.staff_profile(DESKEW.analysis_image(before[0]))
+            prof_after = DESKEW.staff_profile(DESKEW.analysis_image(after[0]))
+            self.assertLess(DESKEW.profile_rms(prof_after), DESKEW.profile_rms(prof_before) * 0.35)
+            self.assertLess(DESKEW.profile_error(prof_after), 0.15)
+            images = after[0].get_images()
+            self.assertEqual(len(images), 1)
+            self.assertEqual(images[0][4], 1)
+            self.assertEqual(images[0][8], 'CCITTFaxDecode')
+
+    def test_wavy_color_scan_preserves_rgb_and_records_dewarp_in_queue(self):
+        source = self.root / 'wavy-color.pdf'
+        wavy_book_fixture(source, is_1bit=False, color=True)
+        queue = self.root / 'queue'
+        job = queue / ('b' * 32)
+        job.mkdir(parents=True)
+        (job / 'hd.pdf').write_bytes(source.read_bytes())
+        (job / 'item.json').write_text(json.dumps({'status': 'queued', 'created_at': '', 'fix_skew': True}))
+        subprocess.run([sys.executable, str(ROOT / 'scripts/process-pdf-queue.py'), str(queue)], check=True, timeout=45)
+        item = json.loads((job / 'item.json').read_text())
+        self.assertEqual(item['status'], 'ready', item.get('error'))
+        self.assertEqual(item['skew_corrected_pages'], 1)
+        self.assertEqual(item['dewarp_corrected_pages'], 1)
+        with fitz.open(job / 'deskewed.pdf') as master:
+            images = master[0].get_images()
+            self.assertEqual(len(images), 1)
+            self.assertEqual(images[0][5], 'DeviceRGB')
+            prof_after = DESKEW.staff_profile(DESKEW.analysis_image(master[0]))
+            self.assertLess(DESKEW.profile_error(prof_after), 0.15)
+
+    def test_page_split_cleanup_is_opt_in_and_works_standalone_or_with_straightening(self):
+        source = self.root / 'wavy-split.pdf'
+        wavy_book_fixture(source, is_1bit=True, color=False, add_page_split=True)
+
+        def outer_right_ink(pdf_path):
+            with fitz.open(pdf_path) as doc:
+                gray = DESKEW.analysis_image(doc[0])
+                return float((gray[:, int(gray.shape[1] * 0.96):] < 170).mean())
+
+        def top_left_page_num_ink(pdf_path):
+            with fitz.open(pdf_path) as doc:
+                gray = DESKEW.analysis_image(doc[0])
+                return float((gray[:int(gray.shape[0] * 0.10), int(gray.shape[1] * 0.04):int(gray.shape[1] * 0.10)] < 170).mean())
+
+        self.assertGreater(outer_right_ink(source), 0.03)
+        # 1. Straightening alone leaves the page-split margin untouched.
+        out_straight = self.root / 'straight-only.pdf'
+        res_straight = self.convert(source, out_straight)
+        self.assertEqual(res_straight['dewarp_pages'], 1)
+        self.assertEqual(res_straight['page_split_cleaned_pages'], 0)
+        self.assertGreater(outer_right_ink(out_straight), 0.02)
+
+        # 2. Straightening + page-split cleanup removes the spine bleed and preserves the page number.
+        out_both = self.root / 'both.pdf'
+        res_both = self.convert(source, out_both, straighten=True, clean_page_splits=True)
+        self.assertEqual(res_both['dewarp_pages'], 1)
+        self.assertEqual(res_both['page_split_cleaned_pages'], 1)
+        self.assertLess(outer_right_ink(out_both), 0.001)
+        self.assertGreater(top_left_page_num_ink(out_both), 0.003)
+
+        # 3. Queue with clean_page_splits ONLY (fix_skew=False) cleans the split without straightening!
+        queue = self.root / 'queue-split'
+        job = queue / ('c' * 32)
+        job.mkdir(parents=True)
+        (job / 'hd.pdf').write_bytes(source.read_bytes())
+        (job / 'item.json').write_text(json.dumps({
+            'status': 'queued', 'created_at': '', 'fix_skew': False, 'clean_page_splits': True,
+        }))
+        subprocess.run([sys.executable, str(ROOT / 'scripts/process-pdf-queue.py'), str(queue)], check=True, timeout=45)
+        item = json.loads((job / 'item.json').read_text())
+        self.assertEqual(item['status'], 'ready', item.get('error'))
+        self.assertEqual(item['skew_corrected_pages'], 0)
+        self.assertEqual(item['page_split_cleaned_pages'], 1)
+        self.assertLess(outer_right_ink(job / 'deskewed.pdf'), 0.001)
+        self.assertGreater(top_left_page_num_ink(job / 'deskewed.pdf'), 0.003)
 
 
 if __name__ == '__main__':
