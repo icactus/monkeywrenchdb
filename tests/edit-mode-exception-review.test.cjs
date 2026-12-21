@@ -1010,6 +1010,39 @@ test('Count-constrained DP solver surfaces weakest high-confidence barline when 
     assert.equal(q2[0].x, 600);
 });
 
+test('Count-constrained DP solver never floods queue with 100% barlines for large extra-bar deltas and skips hard-case confirm logging on >=98% solid bars', () => {
+    const cxs = [];
+    const bxs = [];
+    const reviewSignals = [];
+    for (let s = 0; s < 10; s++) {
+        const y0 = 60 + s * 100;
+        cxs.push({ cs: [y0, y0 + 10, y0 + 20, y0 + 30, y0 + 40], xs: { x1: 50, x2: 950 } });
+        const bars = [50, 200, 350, 500, 650, 800, 950];
+        bxs.push(bars);
+        reviewSignals.push({
+            t: 0.577, sp: 10, gap: 0, trim: 0, divisi: 0,
+            acc: [200, 350, 500, 650, 800].map(x => ({ x, s: 1.0 })),
+            rej: [], nms: []
+        });
+    }
+    const metrics = [1000, { cxs, bxs, reviewSignals }];
+    // 26 extra measures across 50 identical 100% barlines => ~52% smeared posterior each,
+    // but large refDelta must NEVER flood Uncertain barlines with 100% solid barlines.
+    const qLarge = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: 26 });
+    assert.equal(qLarge.filter(it => it.kind === 'low_accept').length, 0);
+
+    // Even for +1 extra across 50 identical 100% barlines, uniform 2% posterior must not surface.
+    const qFlatOne = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: 1 });
+    assert.equal(qFlatOne.filter(it => it.kind === 'low_accept').length, 0);
+
+    // Confirming a >=98% solid barline never logs a CNN hard case; genuinely weak or broken ones do.
+    assert.equal(review.shouldLogConfirmHardCase({ kind: 'low_accept', score: 1.0 }), false);
+    assert.equal(review.shouldLogConfirmHardCase({ kind: 'low_accept', score: 0.985 }), false);
+    assert.equal(review.shouldLogConfirmHardCase({ kind: 'low_accept', score: 0.999, continuity: 0.42 }), true);
+    assert.equal(review.shouldLogConfirmHardCase({ kind: 'low_accept', score: 0.85 }), true);
+    assert.equal(review.shouldLogConfirmHardCase({ kind: 'borderline_reject', score: 0.12 }), true);
+});
+
 test('Wide unsplit measures are never surfaced in Balanced, Thorough, or Count Solver', () => {
     const metrics = [
         1200,

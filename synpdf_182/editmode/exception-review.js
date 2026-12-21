@@ -759,6 +759,31 @@
         return ` Count solver (${pct}% likelihood for ${dir}): ${action}.`;
     }
 
+    function shouldSurfaceCountSolverItem(item, entry, refDelta, preset) {
+        if (!item || item.kind !== 'low_accept') return true;
+        const lowCont = Number.isFinite(item.continuity) && item.continuity < 0.58;
+        if (lowCont) return true;
+        const score = Number.isFinite(item.score) ? item.score : 0;
+        if (score < preset.acceptBelow) return true;
+        // High-confidence solid barlines should only surface when a small extra-bar
+        // discrepancy concentrates posterior mass on a specific suspect, never when
+        // a large count mismatch smears uniform probability across dozens of 100% bars.
+        if (!(refDelta > 0)) return false;
+        if (score >= 0.995) {
+            return refDelta <= 3 && entry.posterior >= 0.50;
+        }
+        return refDelta <= 5 && entry.posterior >= 0.25;
+    }
+
+    function shouldLogConfirmHardCase(item) {
+        if (!item) return false;
+        if (item.kind === 'borderline_reject') return true;
+        if (item.kind !== 'low_accept') return false;
+        const lowCont = Number.isFinite(item.continuity) && item.continuity < 0.58;
+        if (lowCont) return true;
+        return !Number.isFinite(item.score) || item.score < 0.98;
+    }
+
     function applyCountSolverToItem(item, entry, refDelta) {
         item.countPosterior = entry.posterior;
         item.countMapMatch = entry.inMap;
@@ -1179,12 +1204,16 @@
                         (b.posterior - a.posterior)
                     );
                     const surfaceCap = Math.min(18, Math.max(6, Math.abs(refDelta) * 3));
-                    for (const entry of newlySurfaced.slice(0, surfaceCap)) {
+                    let surfacedCount = 0;
+                    for (const entry of newlySurfaced) {
+                        if (surfacedCount >= surfaceCap) break;
                         const created = entry.makeItem();
                         if (!created || itemsById.has(created.id)) continue;
+                        if (!shouldSurfaceCountSolverItem(created, entry, refDelta, preset)) continue;
                         applyCountSolverToItem(created, entry, refDelta);
                         itemsById.set(created.id, created);
                         items.push(created);
+                        surfacedCount++;
                     }
                 }
             }
@@ -1796,6 +1825,7 @@
             MMR_KINDS,
             hasReviewSignals,
             solveCountConstrainedPosteriors,
+            shouldLogConfirmHardCase,
             buildExceptionQueue,
             chooseNextQueueIndex,
             addBarlineToMetrics,
@@ -2495,7 +2525,7 @@
         state.pinnedItem = null;
         const metrics = getMetrics();
         let hardCase = null;
-        if (!wasPinned || forceHardCase === true) {
+        if ((!wasPinned || forceHardCase === true) && shouldLogConfirmHardCase(item)) {
             if (item.kind === 'low_accept') {
                 hardCase = recordHardCaseInMetrics(metrics, item.page, item.systemIndex, item.x, 1);
             } else if (item.kind === 'borderline_reject') {
@@ -4031,7 +4061,9 @@
                 : (item.kind === 'trimmed_end'
                     ? 'Press X (or click the amber end barline) to remove it and log as no end-of-line barline.'
                     : (item.kind === 'low_accept' || item.kind === 'borderline_reject'
-                        ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
+                        ? (shouldLogConfirmHardCase(item)
+                            ? `Decision logged as a CNN hard case (${countHardCases(metrics)} saved).`
+                            : `Only removals logged as CNN hard cases (${countHardCases(metrics)} saved).`)
                         : 'Click directly on the staff strip to toggle a barline at any position.')));
         const isTallScoreCard = isFullScoreCnnSystem(metrics?.[item.page]?.cxs?.[item.systemIndex], metrics?.[item.page]?.reviewSignals?.[item.systemIndex]);
         const scrollNote = isTallScoreCard ? 'Scroll preview (wheel or ↑/↓) to inspect all staves · ' : '';
