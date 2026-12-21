@@ -301,6 +301,36 @@ test('stored member geometry and grouping overrides remain usable at another ren
     assert(h.c.divisiGroupingSuppressed(expanded[0],[{width:480,top:40,bottom:104,left:40,right:440}],960));
 });
 
+test('splitAutoDivisiSystem prefers BarlineFcnCNN and keeps reviewSignals aligned', async () => {
+    const h = setup();
+    await h.c.runPageBarlineDetection('cnn_only');
+    h.c.deMetriek$$module$synpdf[1].reviewSignals = [{ divisi: true }, { existing: true }];
+    let fcnLoads = 0, patchCalls = 0;
+    const fcnCalls = [], signalThresholds = [];
+    h.c.buildSystemReviewSignals = (_sys, _bars, _diag, opts) => {
+        signalThresholds.push(opts.threshold);
+        return { threshold: opts.threshold };
+    };
+    h.c.BarlineFcnCNN = {
+        isOnnxConfigured: () => true,
+        loadAsync: async () => { fcnLoads++; return { metadata: { threshold: 0.45, input_mode: 'gray_box' } }; }
+    };
+    h.c.BarlineDetectV2.findBarLinesV2 = async () => { patchCalls++; throw new Error('unexpected patch CNN call'); };
+    h.c.BarlineDetectV2.findBarLinesFcnAsync = async (system, _stride, _pixels, _width, opts) => {
+        fcnCalls.push({ system: clone(system), opts: clone(opts) });
+        return fcnCalls.length === 1 ? [system.xs.x1] : [system.xs.x1, 200];
+    };
+    assert.equal(await h.c.splitAutoDivisiSystem(1, 0, h.image), true);
+    assert.equal(fcnLoads, 1);
+    assert.equal(patchCalls, 0);
+    assert.equal(fcnCalls.length, 2);
+    assert.equal(fcnCalls[0].opts.cnnThreshold, 0.45);
+    assert.equal(fcnCalls[0].opts.fcnInputMode, 'gray_box');
+    assert.deepEqual(signalThresholds, [0.45, 0.45]);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].bxs.slice(0, 2)), [[40, 440], [40, 200, 440]]);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].reviewSignals), [{ threshold: 0.45 }, { threshold: 0.45 }, { existing: true }]);
+});
+
 test('local splitting preserves unrelated CNN crop diagnostics and excludes legacy groups from training', () => {
     const h=setup();
     h.c.document.getElementById=()=>null;

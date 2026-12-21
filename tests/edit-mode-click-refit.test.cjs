@@ -225,6 +225,39 @@ test('$ adds the only staff to an empty page and ignores a nearby blank click', 
     assert.equal(h.metrics()[1].bxs.length, 1);
 });
 
+test('$ prefers the FCN model over the older patch CNN without triggering full model preparation', async () => {
+    const h = setup({ existing: [] });
+    let prepared = 0, fcnLoads = 0, patchCalls = 0, fcnOpts = null, signalOpts = null;
+    const data = h.c.MetricStore.getMetricData();
+    data[1].reviewSignals = [];
+    h.c.MetricStore.setMetricData(data);
+    h.c.prepareBarlineDetectionModel = async () => { prepared++; };
+    h.c.buildSystemReviewSignals = (_sys, _bars, _diag, opts) => { signalOpts = opts; return { ok: true }; };
+    h.c.BarlinePatchCNN = { predictBatchCandidatesAsync() { patchCalls++; } };
+    h.c.BarlineFcnCNN = {
+        isOnnxConfigured: () => true,
+        loadAsync: async () => { fcnLoads++; return { metadata: { threshold: 0.45, input_mode: 'gray_box' } }; }
+    };
+    h.c.BarlineDetectV2 = {
+        ...detector,
+        findBarLinesV2() { patchCalls++; throw new Error('should not call legacy patch CNN'); },
+        async findBarLinesFcnAsync(_staff, _stride, _pixels, _width, opts) {
+            fcnOpts = opts;
+            return [50, 290, 520];
+        }
+    };
+    await h.click(400, 115);
+    assert.equal(fcnLoads, 1);
+    assert.equal(prepared, 0);
+    assert.equal(patchCalls, 0);
+    assert.equal(fcnOpts.cnnThreshold, 0.45);
+    assert.equal(fcnOpts.fcnInputMode, 'gray_box');
+    assert.equal(signalOpts.threshold, 0.45);
+    assert.deepEqual(h.metrics()[1].bxs, [[50, 290, 520, 750]]);
+    assert.deepEqual(h.metrics()[1].reviewSignals, [{ ok: true }]);
+    assert.equal(h.c.staffAddInProgress, false);
+});
+
 test('$ uses the CNN for the new staff and retains edits made on another page during detection', async () => {
     const h = setup({ existing: [] });
     let finish, options;

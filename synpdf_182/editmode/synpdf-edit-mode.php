@@ -33,7 +33,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=6">
     <script src="part-pdf-queue.js?v=24" defer></script>
-    <script src="auto-barline-detection.js?v=10" defer></script>
+    <script src="auto-barline-detection.js?v=11" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>

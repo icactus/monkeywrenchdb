@@ -1371,15 +1371,21 @@ function yieldBarlineDetection() {
 
 
 async function prepareBarlineDetectionModel() {
-    if (barlineModelPrepared || typeof BarlinePatchCNN === 'undefined' || typeof BarlinePatchCNN.loadAsync !== 'function') return;
-    if (typeof BarlinePatchCNN.isOnnxConfigured === 'function' && !BarlinePatchCNN.isOnnxConfigured()) return;
+    if (barlineModelPrepared) return;
+    var hasFcn = typeof BarlineFcnCNN !== 'undefined' && BarlineFcnCNN &&
+        typeof BarlineFcnCNN.isOnnxConfigured === 'function' && BarlineFcnCNN.isOnnxConfigured() &&
+        typeof BarlineFcnCNN.loadAsync === 'function';
+    var hasPatchCnn = typeof BarlinePatchCNN !== 'undefined' && BarlinePatchCNN &&
+        typeof BarlinePatchCNN.loadAsync === 'function' &&
+        (typeof BarlinePatchCNN.isOnnxConfigured !== 'function' || BarlinePatchCNN.isOnnxConfigured());
+    if (!hasFcn && !hasPatchCnn) return;
     const loading = typeof SynpdfPdfLoading !== 'undefined' ? SynpdfPdfLoading : null;
     if (loading) loading.show('model', 'Loading CNN model…', 'The first run downloads the model and prepares the detector. This can take a little longer.');
     try {
         if (!barlineModelPreparation) {
             // Paint the model-loading message before downloading and initializing.
             barlineModelPreparation = yieldBarlineDetection().then(function () {
-                var tasks = [BarlinePatchCNN.loadAsync()];
+                var tasks = [hasFcn ? BarlineFcnCNN.loadAsync() : BarlinePatchCNN.loadAsync()];
                 if (typeof SynpdfMultimeasureRestDetect !== 'undefined' &&
                     typeof SynpdfMultimeasureRestDetect.loadAsync === 'function' &&
                     SynpdfMultimeasureRestDetect.isAvailable && SynpdfMultimeasureRestDetect.isAvailable()) {
@@ -5777,11 +5783,38 @@ async function splitAutoDivisiSystem(pageNumber, systemIndex, image) {
     var error = null;
     try {
         var bars = [], diagnostics = [];
+        var useFcn = false;
+        var cnnThreshold = 0.534;
+        var fcnInputMode = 'gray_box';
+        if (typeof BarlineFcnCNN !== 'undefined' && BarlineFcnCNN &&
+            typeof BarlineFcnCNN.isOnnxConfigured === 'function' && BarlineFcnCNN.isOnnxConfigured() &&
+            typeof BarlineFcnCNN.loadAsync === 'function' &&
+            typeof BarlineDetectV2.findBarLinesFcnAsync === 'function') {
+            try {
+                var fcnRes = await BarlineFcnCNN.loadAsync();
+                if (fcnRes) {
+                    useFcn = true;
+                    cnnThreshold = (fcnRes.metadata && typeof fcnRes.metadata.threshold === 'number')
+                        ? fcnRes.metadata.threshold : 0.45;
+                    if (fcnRes.metadata && fcnRes.metadata.input_mode) fcnInputMode = fcnRes.metadata.input_mode;
+                }
+            } catch (_fcnErr) { /* fall back to patch CNN */ }
+        }
         for (var index = 0; index < staves.length; index++) {
             await updateBarlineDetectionProgress(pageNumber, index, staves.length);
-            var opts = { classifierMode: 'cnn_only', allowV1Fallback: false, cnnThreshold: 0.534, diagnostics: [], perfStats: {} };
-            var detected = await BarlineDetectV2.findBarLinesV2(staves[index], image.stride, image.pixelData, image.width, opts);
-            if (!Array.isArray(detected) || detected.length < 2 || !detected.every(Number.isFinite)) throw new Error('Could not detect barlines for each single staff.');
+            var opts = {
+                classifierMode: 'cnn_only',
+                allowV1Fallback: false,
+                cnnThreshold: cnnThreshold,
+                fcnInputMode: fcnInputMode,
+                reviewMinScore: 0.02,
+                diagnostics: [],
+                perfStats: {}
+            };
+            var detected = useFcn
+                ? await BarlineDetectV2.findBarLinesFcnAsync(staves[index], image.stride, image.pixelData, image.width, opts)
+                : await BarlineDetectV2.findBarLinesV2(staves[index], image.stride, image.pixelData, image.width, opts);
+            if (!Array.isArray(detected) || detected.length < 1 || !detected.every(Number.isFinite)) throw new Error('Could not detect barlines for each single staff.');
             bars.push(normalizeDetectedSystemBarlines(staves[index], detected, [], image));
             diagnostics.push(opts.diagnostics);
         }
@@ -5793,6 +5826,12 @@ async function splitAutoDivisiSystem(pageNumber, systemIndex, image) {
             ? MetricStore.clone(current) : null;
         page.cxs.splice.apply(page.cxs, [systemIndex, 1].concat(staves));
         page.bxs.splice.apply(page.bxs, [systemIndex, 1].concat(bars));
+        if (Array.isArray(page.reviewSignals) && typeof buildSystemReviewSignals === 'function') {
+            var newSigs = staves.map(function (st, idx) {
+                return buildSystemReviewSignals(st, bars[idx], diagnostics[idx] || [], { threshold: cnnThreshold });
+            });
+            page.reviewSignals.splice.apply(page.reviewSignals, [systemIndex, 1].concat(newSigs));
+        }
         var bounds = getSystemVerticalEnvelope(system, [system.xs.x1, system.xs.x2]);
         page.divisiSingles = (page.divisiSingles || []).concat([{
             width: image.width, top: bounds.top, bottom: bounds.bottom, left: system.xs.x1, right: system.xs.x2
@@ -6267,7 +6306,7 @@ function staffEditNeighborBars(metrics, pageNumber, index, direction) {
     return null;
 }
 
-function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, diagnostics = null) {
+function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, diagnostics = null, reviewThreshold = 0.534) {
     const page = metrics[pageNumber];
     const before = metrics[1]?.partJumps && typeof SynpdfPartJumps !== 'undefined' &&
         (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(metrics) : true)
@@ -6292,7 +6331,7 @@ function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, di
     }
     if (page.reviewSignals?.length === page.cxs.length + removeCount - (system ? 1 : 0)) {
         const replacement = system && diagnostics && typeof buildSystemReviewSignals === 'function'
-            ? [buildSystemReviewSignals(system, bars, diagnostics, { threshold: 0.534 })]
+            ? [buildSystemReviewSignals(system, bars, diagnostics, { threshold: reviewThreshold })]
             : (system ? [null] : []);
         page.reviewSignals.splice(index, removeCount, ...replacement);
     }
@@ -6315,13 +6354,41 @@ function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, di
 async function insertClickedStaff(metrics, pageNumber, system, image) {
     const canvas = getCurrentPageCanvas();
     const originalPage = JSON.stringify(metrics[pageNumber]);
-    const useCnn = typeof BarlinePatchCNN !== 'undefined' &&
+    const canUseFcn = typeof BarlineFcnCNN !== 'undefined' && BarlineFcnCNN &&
+        typeof BarlineFcnCNN.isOnnxConfigured === 'function' && BarlineFcnCNN.isOnnxConfigured() &&
+        typeof BarlineFcnCNN.loadAsync === 'function' &&
+        typeof BarlineDetectV2.findBarLinesFcnAsync === 'function';
+    const canUsePatchCnn = typeof BarlinePatchCNN !== 'undefined' &&
         typeof BarlinePatchCNN.predictBatchCandidatesAsync === 'function';
-    const diagnostics = useCnn ? [] : null;
+    const diagnostics = (canUseFcn || canUsePatchCnn) ? [] : null;
     staffAddInProgress = true;
     try {
         let bars;
-        if (useCnn) {
+        let reviewThreshold = 0.534;
+        let useFcn = false;
+        let fcnInputMode = 'gray_box';
+        if (canUseFcn) {
+            try {
+                const fcnRes = await BarlineFcnCNN.loadAsync();
+                if (fcnRes) {
+                    useFcn = true;
+                    reviewThreshold = (fcnRes.metadata && typeof fcnRes.metadata.threshold === 'number')
+                        ? fcnRes.metadata.threshold : 0.45;
+                    if (fcnRes.metadata && fcnRes.metadata.input_mode) fcnInputMode = fcnRes.metadata.input_mode;
+                }
+            } catch (_fcnErr) { /* fall back to patch CNN or heuristic below */ }
+        }
+        if (useFcn) {
+            const detected = await BarlineDetectV2.findBarLinesFcnAsync(system, image.stride, image.pixelData, image.width, {
+                classifierMode: 'cnn_only',
+                cnnThreshold: reviewThreshold,
+                fcnInputMode,
+                reviewMinScore: 0.02,
+                allowV1Fallback: false,
+                diagnostics
+            });
+            bars = normalizeDetectedSystemBarlines(system, detected, undefined, image);
+        } else if (canUsePatchCnn) {
             await prepareBarlineDetectionModel();
             const detected = await BarlineDetectV2.findBarLinesV2(system, image.stride, image.pixelData, image.width,
                 { classifierMode: 'cnn_only', cnnThreshold: 0.534, allowV1Fallback: false, diagnostics });
@@ -6336,7 +6403,7 @@ async function insertClickedStaff(metrics, pageNumber, system, image) {
             JSON.stringify(page) !== originalPage) return;
         const top = getSystemSortTop(system);
         const next = page.cxs.findIndex(staff => getSystemSortTop(staff) > top);
-        saveStaffEdit(live, pageNumber, next < 0 ? page.cxs.length : next, 0, system, bars, diagnostics);
+        saveStaffEdit(live, pageNumber, next < 0 ? page.cxs.length : next, 0, system, bars, diagnostics, reviewThreshold);
     } catch (error) {
         console.error('Could not add the detected staff:', error);
         if (getDisplayedPageNumber() === pageNumber && getCurrentPageCanvas() === canvas) {

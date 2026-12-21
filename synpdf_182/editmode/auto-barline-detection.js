@@ -136,6 +136,8 @@
         // Warm up the parallel page worker pool (or ONNX runtime) while PDF.js loads and renders page 1.
         if (window.SynpdfBarlineDetection?.preloadPageWorkerPool) {
             Promise.resolve().then(() => window.SynpdfBarlineDetection.preloadPageWorkerPool()).catch(() => {});
+        } else if (window.BarlineFcnCNN?.loadAsync && window.BarlineFcnCNN?.isOnnxConfigured?.()) {
+            Promise.resolve().then(() => window.BarlineFcnCNN.loadAsync()).catch(() => {});
         } else if (window.BarlinePatchCNN?.loadAsync && window.BarlinePatchCNN?.isOnnxConfigured?.()) {
             Promise.resolve().then(() => window.BarlinePatchCNN.loadAsync()).catch(() => {});
         }

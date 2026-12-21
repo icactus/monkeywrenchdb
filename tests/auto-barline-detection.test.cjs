@@ -317,6 +317,17 @@ test('CNN loading paints its first-run explanation before download, then returns
     assert.equal(h.elements['pdf-loading-overlay'].hidden, true);
 });
 
+test('prepareBarlineDetectionModel prefers BarlineFcnCNN when configured', async () => {
+    const h = modelHarness();
+    let fcnCalls = 0, patchCalls = 0;
+    h.c.BarlineFcnCNN = { isOnnxConfigured: () => true, loadAsync: async () => { fcnCalls++; } };
+    h.c.BarlinePatchCNN = { isOnnxConfigured: () => true, loadAsync: async () => { patchCalls++; } };
+    await h.c.prepareBarlineDetectionModel();
+    assert.equal(fcnCalls, 1);
+    assert.equal(patchCalls, 0);
+    assert.equal(h.c.barlineModelPrepared, true);
+});
+
 test('a CNN initialization error clears its loading stage and permits retry', async () => {
     const h = modelHarness();
     h.c.BarlinePatchCNN = { loadAsync: async () => { throw new Error('Model download failed'); } };
