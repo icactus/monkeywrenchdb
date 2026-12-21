@@ -220,6 +220,55 @@ class CompressionTests(unittest.TestCase):
             image_ref = prepared[0].get_images()[0]
             self.assertEqual(image_ref[2], 1600)
 
+    def test_mixed_pdf_upscales_low_dpi_8bit_pages_per_page_with_paper_guard(self):
+        mixed_pdf = self.root / 'mixed-pages.pdf'
+        # Page 1: 1200x1600 8-bit clean white-paper scan with a faint anti-aliased stroke (gray=145).
+        img_clean = Image.new('RGB', (1200, 1600), (255, 255, 255))
+        img_clean.paste((145, 145, 145), (200, 400, 1000, 404))
+        buf_clean = io.BytesIO()
+        img_clean.save(buf_clean, format='PNG')
+        # Page 2: 1600x2000 1-bit scan (must stay at native 1600 px width).
+        img_1bit = Image.new('1', (1600, 2000), 1)
+        img_1bit.paste(0, (200, 400, 1400, 420))
+        buf_1bit = io.BytesIO()
+        img_1bit.save(buf_1bit, format='PNG')
+        # Page 3: 1200x1600 8-bit toned/gray-paper scan (paper=150, ink=40 -> must use 128 so paper stays white).
+        img_toned = Image.new('RGB', (1200, 1600), (150, 150, 150))
+        img_toned.paste((40, 40, 40), (200, 400, 1000, 420))
+        buf_toned = io.BytesIO()
+        img_toned.save(buf_toned, format='PNG')
+        with fitz.open() as doc:
+            p1 = doc.new_page(width=600, height=800)
+            p1.insert_image(p1.rect, stream=buf_clean.getvalue())
+            p2 = doc.new_page(width=600, height=750)
+            p2.insert_image(p2.rect, stream=buf_1bit.getvalue())
+            p3 = doc.new_page(width=600, height=800)
+            p3.insert_image(p3.rect, stream=buf_toned.getvalue())
+            doc.save(mixed_pdf)
+        result = subprocess.run(
+            [sys.executable, str(ROOT / 'scripts/compress-pdf-low-memory.py'), str(mixed_pdf), str(self.output)],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(events[-1]['type'], 'completed')
+        self.assertLess(events[-1]['peak_rss_kb'], 200 * 1024)
+        with fitz.open(self.output) as prepared:
+            self.assertEqual(prepared.page_count, 3)
+            ref1 = prepared[0].get_images()[0]
+            ref2 = prepared[1].get_images()[0]
+            ref3 = prepared[2].get_images()[0]
+            self.assertEqual(ref1[2], 4000)
+            self.assertEqual(ref2[2], 1600)
+            self.assertEqual(ref3[2], 4000)
+            # Page 1 faint anti-aliased stroke (145) survives under the 160 clean-paper threshold.
+            px1 = Image.open(io.BytesIO(prepared.extract_image(ref1[0])['image'])).convert('L')
+            self.assertEqual(px1.getpixel((2000, round(402 * px1.height / 1600))), 0)
+            self.assertEqual(px1.getpixel((50, 50)), 255)
+            # Page 3 toned paper (150) falls back to 128 so background stays white and dark ink stays black.
+            px3 = Image.open(io.BytesIO(prepared.extract_image(ref3[0])['image'])).convert('L')
+            self.assertEqual(px3.getpixel((50, 50)), 255)
+            self.assertEqual(px3.getpixel((2000, round(410 * px3.height / 1600))), 0)
+
     def test_failed_image_decode_fails_explicitly_instead_of_emitting_blank_page(self):
         broken_pdf = self.root / 'broken-jpx.pdf'
         with fitz.open() as doc:

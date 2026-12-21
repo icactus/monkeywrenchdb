@@ -63,12 +63,18 @@ def render_gray_pixmap(page, matrix, page_number):
     return pixmap
 
 
-def effective_page_width(page, max_width):
-    """Avoid upscaling full-page scans. Logos and small illustrations do not set page DPI."""
+def page_scan_plan(page, max_width):
+    """Decide per-page render width and whether to Lanczos-upscale a low-DPI multi-bit scan.
+
+    Full-page 1-bit scans keep native width (capped at max_width) so they are not upscaled.
+    Full-page multi-bit (8-bit grayscale/RGB) scans narrower than max_width upscale to
+    max_width before 1-bit binarization so anti-aliased thin strokes stay smooth and legible.
+    """
     import fitz
 
     bounds = page.rect
-    native_widths = []
+    native_1bit_widths = []
+    native_multibit_widths = []
     # Use displayed placements (including images inside a deskewed form), not
     # the resource list, which can contain unused images shared between pages.
     for image in page.get_image_info():
@@ -79,8 +85,39 @@ def effective_page_width(page, max_width):
         transform = fitz.Matrix(image['transform']) * page.rotation_matrix
         width = image['width'] if abs(transform.a) >= abs(transform.c) else image['height']
         if width >= 500:
-            native_widths.append(width)
-    return min(max_width, max(native_widths, default=max_width))
+            if image.get('bpc', 8) == 1:
+                native_1bit_widths.append(width)
+            else:
+                native_multibit_widths.append(width)
+    if native_multibit_widths:
+        multibit_width = max(native_multibit_widths)
+        return max_width, (multibit_width if multibit_width < max_width else None)
+    if native_1bit_widths:
+        return min(max_width, max(native_1bit_widths)), None
+    return max_width, None
+
+
+def effective_page_width(page, max_width):
+    """Avoid upscaling 1-bit full-page scans. Logos and small illustrations do not set page DPI."""
+    return page_scan_plan(page, max_width)[0]
+
+
+def choose_multibit_threshold(gray):
+    """Use 160 on clean white-paper anti-aliased scans to retain thin strokes; 128 on toned paper."""
+    hist = gray.histogram()
+    total = sum(hist)
+    if total <= 0:
+        return 128
+    half = total * 0.5
+    acc = 0
+    median = 255
+    for value, count in enumerate(hist):
+        acc += count
+        if acc >= half:
+            median = value
+            break
+    mid_band = sum(hist[160:225]) / total
+    return 160 if (median >= 240 and mid_band < 0.15) else 128
 
 
 def compress(source, destination, width=4000, max_pages=500, max_height=16000):
@@ -115,7 +152,7 @@ def compress(source, destination, width=4000, max_pages=500, max_height=16000):
                 bounds = page.rect
                 if not bounds.width > 0 or not bounds.height > 0:
                     raise ValueError(f'Page {number + 1} has invalid dimensions.')
-                page_width = effective_page_width(page, width)
+                page_width, multibit_width = page_scan_plan(page, width)
                 target_height = math.ceil(page_width * bounds.height / bounds.width)
                 if target_height > max_height:
                     raise ValueError(f'Page {number + 1} is too tall; split or crop it before uploading.')
@@ -123,16 +160,42 @@ def compress(source, destination, width=4000, max_pages=500, max_height=16000):
                 # scans while rendering to target width, while RLIMIT_AS bounds
                 # peak memory. Check render errors so non-streaming codecs such
                 # as JPXDecode cannot fail into a blank page.
-                scale = page_width / bounds.width
-                pixmap = render_gray_pixmap(page, fitz.Matrix(scale, scale), number + 1)
-                gray = Image.frombytes('L', [pixmap.width, pixmap.height], pixmap.samples)
-                del pixmap
-                if gray.width != page_width:
-                    resized = gray.resize((page_width, target_height), Image.Resampling.LANCZOS)
-                    gray.close()
-                    gray = resized
+                threshold = 128
+                if multibit_width is not None:
+                    pure_raster = not page.get_drawings() and not page.get_text().strip()
+                    if pure_raster:
+                        scale = multibit_width / bounds.width
+                        pixmap = render_gray_pixmap(page, fitz.Matrix(scale, scale), number + 1)
+                        gray = Image.frombytes('L', [pixmap.width, pixmap.height], pixmap.samples)
+                        del pixmap
+                        threshold = choose_multibit_threshold(gray)
+                        resized = gray.resize((page_width, target_height), Image.Resampling.LANCZOS)
+                        gray.close()
+                        gray = resized
+                    else:
+                        scale = page_width / bounds.width
+                        pixmap = render_gray_pixmap(page, fitz.Matrix(scale, scale), number + 1)
+                        gray = Image.frombytes('L', [pixmap.width, pixmap.height], pixmap.samples)
+                        del pixmap
+                        if gray.width != page_width:
+                            resized = gray.resize((page_width, target_height), Image.Resampling.LANCZOS)
+                            gray.close()
+                            gray = resized
+                        threshold = choose_multibit_threshold(gray)
+                else:
+                    scale = page_width / bounds.width
+                    pixmap = render_gray_pixmap(page, fitz.Matrix(scale, scale), number + 1)
+                    gray = Image.frombytes('L', [pixmap.width, pixmap.height], pixmap.samples)
+                    del pixmap
+                    if gray.width != page_width:
+                        resized = gray.resize((page_width, target_height), Image.Resampling.LANCZOS)
+                        gray.close()
+                        gray = resized
                 height = gray.height
-                monochrome = gray.convert('1', dither=Image.Dither.NONE)
+                if threshold == 128:
+                    monochrome = gray.convert('1', dither=Image.Dither.NONE)
+                else:
+                    monochrome = gray.point(lambda value, cut=threshold: 255 if value >= cut else 0, mode='1')
                 gray.close()
                 buffer = BytesIO()
                 # Explicitly request one strip. Each strip is nevertheless handled
