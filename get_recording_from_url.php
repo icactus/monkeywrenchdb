@@ -8,11 +8,9 @@ header('Content-Type: application/json; charset=utf-8');
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 
-if (file_exists(__DIR__ . '/../phpfiles/config.php')) {
-    require_once __DIR__ . '/../phpfiles/config.php';
-} else {
-    require_once __DIR__ . '/phpfiles/config.php';
-}
+$privateDir = is_file(__DIR__ . '/../phpfiles/config.php') ? __DIR__ . '/../phpfiles' : __DIR__ . '/phpfiles';
+require_once $privateDir . '/config.php';
+require_once $privateDir . '/metric-arr-functions.php';
 
 try {
     $recordingId = isset($_GET['recordingId']) ? (int) $_GET['recordingId'] : 0;
@@ -27,21 +25,19 @@ try {
 
     // Prepare the SQL query with a placeholder for recordingId
     $stmt = $conn->prepare("SELECT m.metric_arr_id,
+                                   m.edition_label,
                                    i.instrument_name,
                                    i.part_number,
                                    i.instrument_key,
-                                   i.instrument_id
+                                   i.instrument_id,
+                                   g.instrument_group_name
                             FROM metric_arr m
                             JOIN pieces p ON m.piece_id = p.piece_id
                             JOIN recordings r ON p.piece_id = r.piece_id
                             JOIN instruments i ON m.instrument_id = i.instrument_id
+                            LEFT JOIN instrument_group g ON i.instrument_group_id = g.instrument_group_id
                             WHERE r.recording_id = ?
-                            ORDER BY 
-                                CASE 
-                                    WHEN i.instrument_id = 39 THEN 0
-                                    ELSE 1
-                                END, 
-                                i.instrument_id ASC");
+                            ORDER BY i.instrument_id ASC, m.metric_arr_id ASC");
 
     $stmt->bind_param('i', $recordingId);
     $stmt->execute();
@@ -49,7 +45,7 @@ try {
 
     $metricArrIds = [];
     while ($row = mysqli_fetch_assoc($result)) {
-        $instrumentId = $row['instrument_id'];
+        $instrumentId = (int) $row['instrument_id'];
         $partNumber = $row['part_number'];
         $instrumentKey = $row['instrument_key'];
 
@@ -65,9 +61,25 @@ try {
             'recording_id' => $recordingId,
             'instrument_id' => $instrumentId,
             'metric_arr_id' => $row['metric_arr_id'],
-            'displayText' => $displayText
+            'displayText' => $displayText,
+            'instrument_name' => $row['instrument_name'],
+            'part_number' => $partNumber,
+            'instrument_key' => $instrumentKey,
+            'edition_label' => $row['edition_label'],
+            'instrument_group_name' => $row['instrument_group_name'],
         ];
     }
+
+    $metricArrIds = array_map(static function (array $item): array {
+        unset(
+            $item['instrument_name'],
+            $item['part_number'],
+            $item['instrument_key'],
+            $item['edition_label'],
+            $item['instrument_group_name']
+        );
+        return $item;
+    }, mwOrderPartsInScoreOrder($metricArrIds));
 
     echo json_encode($metricArrIds);
 

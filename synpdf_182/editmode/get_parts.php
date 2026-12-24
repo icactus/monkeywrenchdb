@@ -4,10 +4,11 @@ ini_set('display_errors', 1);
 ini_set('display_startup_errors', 1);
 error_reporting(E_ALL);
 
-require_once '../../phpfiles/read_only_user_config.php';
+require_once __DIR__ . '/../../phpfiles/read_only_user_config.php';
+require_once __DIR__ . '/../../phpfiles/metric-arr-functions.php';
 
 // Helper: Convert edition label to filename-safe slug
-function slugifyEdition($text)
+function getPartsSlugifyEdition($text)
 {
   if (empty($text))
     return '';
@@ -49,11 +50,11 @@ function slugifyEdition($text)
 }
 
 // Helper: Build PDF filename with optional edition label
-function buildPdfFilename($pieceId, $instrumentId, $editionLabel = null)
+function getPartsBuildPdfFilename($pieceId, $instrumentId, $editionLabel = null)
 {
   $base = "{$pieceId}-{$instrumentId}";
   if (!empty($editionLabel)) {
-    $slug = slugifyEdition($editionLabel);
+    $slug = getPartsSlugifyEdition($editionLabel);
     return $slug ? "{$base}-{$slug}.pdf" : "{$base}.pdf";
   }
   return "{$base}.pdf";
@@ -85,11 +86,14 @@ $sql = "
          i.instrument_id AS part_id,
          i.instrument_name,
          i.part_number,
+         i.instrument_key,
+         g.instrument_group_name,
          m.edition_label
   FROM metric_arr m
   JOIN instruments i ON i.instrument_id = m.instrument_id
+  LEFT JOIN instrument_group g ON g.instrument_group_id = i.instrument_group_id
   WHERE m.piece_id = ?
-  ORDER BY i.instrument_name ASC, i.part_number ASC, m.edition_label ASC
+  ORDER BY i.instrument_id ASC, m.metric_arr_id ASC
 ";
 $stmt = $conn->prepare($sql);
 $stmt->bind_param('i', $piece_id);
@@ -115,9 +119,13 @@ while ($row = $res->fetch_assoc()) {
   $parts[] = [
     'part_id' => (int) $row['part_id'],
     'metric_arr_id' => (int) $row['metric_arr_id'],
+    'instrument_name' => $row['instrument_name'],
+    'part_number' => $pn,
+    'instrument_key' => $row['instrument_key'],
+    'instrument_group_name' => $row['instrument_group_name'],
     'label' => $label,
     'edition_label' => $edition,
-    'suggested_pdf' => buildPdfFilename($piece_id, $row['part_id'], $edition),
+    'suggested_pdf' => getPartsBuildPdfFilename($piece_id, $row['part_id'], $edition),
     'has_metric' => true
   ];
 }
@@ -130,30 +138,9 @@ if (!$parts) {
   exit;
 }
 
-/**
- * Reorder with priority IDs first: 39, 48, 50, 82, 81, 85 (in that order),
- * then everything else by natural label order.
- */
-$priorityOrder = [39, 48, 50, 82, 81, 85];
-$priorityIndex = array_flip($priorityOrder);
-
-usort($parts, function ($a, $b) use ($priorityIndex) {
-  $aId = (int) $a['part_id'];
-  $bId = (int) $b['part_id'];
-
-  $aIn = array_key_exists($aId, $priorityIndex);
-  $bIn = array_key_exists($bId, $priorityIndex);
-
-  if ($aIn && $bIn) {
-    return $priorityIndex[$aId] <=> $priorityIndex[$bId];
-  }
-  if ($aIn)
-    return -1;
-  if ($bIn)
-    return 1;
-
-  // Fallback: natural, case-insensitive compare by label (handles numbers nicely)
-  return strnatcasecmp($a['label'], $b['label']);
-});
+$parts = array_map(static function (array $part): array {
+  unset($part['instrument_name'], $part['part_number'], $part['instrument_key'], $part['instrument_group_name']);
+  return $part;
+}, mwOrderPartsInScoreOrder($parts));
 
 echo json_encode($parts, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);

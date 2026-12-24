@@ -5,11 +5,10 @@ error_reporting(E_ALL);
 ini_set('log_errors', 1);
 ini_set('error_log', __DIR__ . '/api_debug.log');
 
-if (file_exists(__DIR__ . '/../phpfiles/read_only_user_config.php')) {
-    require_once __DIR__ . '/../phpfiles/read_only_user_config.php';
-} else {
-    require_once __DIR__ . '/phpfiles/read_only_user_config.php';
-}
+$privateDir = is_file(__DIR__ . '/../phpfiles/read_only_user_config.php')
+    ? __DIR__ . '/../phpfiles' : __DIR__ . '/phpfiles';
+require_once $privateDir . '/read_only_user_config.php';
+require_once $privateDir . '/metric-arr-functions.php';
 header('Content-Type: application/json; charset=utf-8');
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
@@ -128,6 +127,9 @@ try {
     $stmt->close();
     $conn->close();
 
+    foreach ($pieces as $id => $piece) {
+        $pieces[$id]['parts'] = mwOrderPartsInScoreOrder($piece['parts']);
+    }
     echo json_encode([
         'pieces' => array_values($pieces)
     ], JSON_UNESCAPED_UNICODE);

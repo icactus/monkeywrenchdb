@@ -61,7 +61,7 @@ class OptionalInstrumentGroupsTest(unittest.TestCase):
 
     def test_grouped_parts_keep_their_order_and_ungrouped_parts_follow(self):
         rows = self.player_parts(197)
-        self.assertEqual([row['instrument_id'] for row in rows], [72, 39, 50, 83, 84])
+        self.assertEqual([row['instrument_id'] for row in rows], [39, 50, 72, 83, 84])
 
     def test_catalog_keeps_standard_piano_and_manuscript_as_distinct_parts(self):
         rows = self.query('mwLibraryBuildCatalog')

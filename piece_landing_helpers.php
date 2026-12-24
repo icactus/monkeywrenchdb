@@ -110,21 +110,31 @@ function mwResolvePieceLandingBySlug(mysqli $conn, string $slug): ?array
             continue;
         }
 
+        require_once is_file(__DIR__ . '/../phpfiles/metric-arr-functions.php')
+            ? __DIR__ . '/../phpfiles/metric-arr-functions.php'
+            : __DIR__ . '/phpfiles/metric-arr-functions.php';
+
         $metricStmt = $conn->prepare("
-            SELECT metric_arr_id, metric_arr.instrument_id, metric_arr.edition_label, instruments.instrument_name
-            FROM metric_arr
-            JOIN instruments ON metric_arr.instrument_id = instruments.instrument_id
-            WHERE piece_id = ?
-            ORDER BY
-                CASE WHEN metric_arr.instrument_id = 39 THEN 0 ELSE 1 END,
-                metric_arr_id ASC
-            LIMIT 1
+            SELECT
+                m.metric_arr_id,
+                m.instrument_id,
+                m.edition_label,
+                i.instrument_name,
+                i.part_number,
+                i.instrument_key,
+                g.instrument_group_name
+            FROM metric_arr m
+            JOIN instruments i ON m.instrument_id = i.instrument_id
+            LEFT JOIN instrument_group g ON i.instrument_group_id = g.instrument_group_id
+            WHERE m.piece_id = ?
+            ORDER BY m.metric_arr_id ASC
         ");
         $metricStmt->bind_param('i', $piece['piece_id']);
         $metricStmt->execute();
-        $metricResult = $metricStmt->get_result();
-        $metricRow = $metricResult->fetch_assoc();
+        $metricRows = $metricStmt->get_result()->fetch_all(MYSQLI_ASSOC);
         $metricStmt->close();
+        $orderedMetrics = mwOrderPartsInScoreOrder($metricRows);
+        $metricRow = $orderedMetrics[0] ?? null;
 
         $recordingStmt = $conn->prepare("
             SELECT recording_id

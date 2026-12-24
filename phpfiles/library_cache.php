@@ -125,7 +125,8 @@ function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
         $part = [
             'metric_arr_id' => (int) $r['metric_arr_id'], 'instrument_id' => (int) $r['instrument_id'],
             'instrument_name' => $r['instrument_name'], 'part_number' => $r['part_number'],
-            'instrument_key' => $r['instrument_key'], 'edition_label' => $r['edition_label'], 'is_score' => $isScore
+            'instrument_key' => $r['instrument_key'], 'edition_label' => $r['edition_label'], 'is_score' => $isScore,
+            'instrument_group_name' => $r['instrument_group_name']
         ];
         $pdfBytes = mwLibraryPdfBytes($root, $id, $part['instrument_id'], $r['edition_label']);
         if ($pdfBytes !== null) {
@@ -146,6 +147,12 @@ function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
         $pieces[$id]['parts'][] = $part;
         if (!$isScore) $instruments[$r['instrument_name']] = true;
     }
+    foreach ($pieces as $id => $piece) {
+        $pieces[$id]['parts'] = array_map(static function (array $part): array {
+            unset($part['instrument_group_name']);
+            return $part;
+        }, mwOrderPartsInScoreOrder($piece['parts']));
+    }
     $names = array_keys($instruments);
     natcasesort($names);
     return ['pieces' => array_values($pieces), 'instruments' => array_values($names)];
@@ -162,13 +169,13 @@ function mwLibraryBuildPiece(mysqli $db, int $pieceId, string $root): ?array
     $piece['piece_id'] = (int) $piece['piece_id'];
     $piece['parts'] = []; $piece['recordings'] = [];
     $stmt = $db->prepare('SELECT m.metric_arr_id, m.edition_label, m.metric_arr_data,
-        i.instrument_id, i.instrument_name, i.part_number, i.instrument_key
+        i.instrument_id, i.instrument_name, i.part_number, i.instrument_key,
+        g.instrument_group_name
         FROM metric_arr m JOIN instruments i ON i.instrument_id = m.instrument_id
         JOIN pieces p ON p.piece_id = m.piece_id
         LEFT JOIN instrument_group g ON g.instrument_group_id = i.instrument_group_id
         WHERE m.piece_id = ?
-        ORDER BY CASE WHEN i.instrument_id = p.solo_instrument_id THEN 0 ELSE 1 END,
-            g.instrument_group_order IS NULL, g.instrument_group_order, i.instrument_id, m.metric_arr_id');
+        ORDER BY g.instrument_group_order IS NULL, g.instrument_group_order, i.instrument_id, m.metric_arr_id');
     $stmt->bind_param('i', $pieceId); $stmt->execute();
     foreach ($stmt->get_result() as $row) {
         $json = $row['metric_arr_data']; unset($row['metric_arr_data']);
@@ -184,6 +191,10 @@ function mwLibraryBuildPiece(mysqli $db, int $pieceId, string $root): ?array
         }
         $piece['parts'][] = $row;
     }
+    $piece['parts'] = array_map(static function (array $part): array {
+        unset($part['instrument_group_name']);
+        return $part;
+    }, mwOrderPartsInScoreOrder($piece['parts']));
     $stmt->close();
     $hasSyncSource = false;
     $colCheck = $db->query("SHOW COLUMNS FROM recordings LIKE 'sync_source'");

@@ -32,7 +32,7 @@ try {
         'CREATE TABLE piece_categories (category_id INT PRIMARY KEY, category_name VARCHAR(100))',
         'CREATE TABLE pieces (piece_id INT PRIMARY KEY, piece_name VARCHAR(100), composer_id INT, category_id INT, solo_instrument_id INT)',
         'CREATE TABLE instrument_group (instrument_group_id INT PRIMARY KEY, instrument_group_name VARCHAR(100), instrument_group_order INT)',
-        'CREATE TABLE instruments (instrument_id INT PRIMARY KEY, instrument_name VARCHAR(100), part_number VARCHAR(10), instrument_key VARCHAR(30), instrument_group_id INT)',
+        'CREATE TABLE instruments (instrument_id INT PRIMARY KEY, instrument_name VARCHAR(100), part_number VARCHAR(64), instrument_key VARCHAR(30), instrument_group_id INT)',
         'CREATE TABLE metric_arr (metric_arr_id INT PRIMARY KEY, piece_id INT, instrument_id INT, edition_label VARCHAR(100), metric_arr_data LONGTEXT, measures_version INT DEFAULT 1)',
         'CREATE TABLE recordings (recording_id INT PRIMARY KEY, piece_id INT, youtube_id VARCHAR(20), offset_js DECIMAL(10,2), year INT, conductor_name VARCHAR(100), ensemble_name VARCHAR(100), times_arr_data LONGTEXT)',
         "INSERT INTO composers VALUES (1, 'Antonín', 'Dvořák')",
@@ -150,8 +150,17 @@ try {
     mwLibraryRefresh($db, 1, $fixture);
     checkLibrary(libraryRequest($port, 'library-manifest.php?recordingId=91', 'POST')[0] === 404, 'Deleted recordings are removed from current lookup maps.');
 
+    $db->query("INSERT INTO instrument_group VALUES (5, 'Scores', 0)");
+    $db->query("INSERT INTO instruments VALUES (5, 'Double Bass', NULL, '', 1), (39, 'Full Score', NULL, '', 5)");
     $numberedParts = file_get_contents($root . '/docs/migrations/2026-12-numbered-string-parts.sql');
     $db->query($numberedParts);
+    $db->query("INSERT INTO metric_arr (metric_arr_id, piece_id, instrument_id)
+        VALUES (45, 2, 5), (46, 2, 39), (47, 2, 98), (48, 2, 99), (49, 2, 100), (50, 2, 101), (51, 2, 105)");
+    $scoreOrder = [105, 98, 99, 100, 101, 5];
+    $legacyViolin = mwLibraryBuildPiece($db, 2, $fixture);
+    checkLibrary(array_column($legacyViolin['parts'], 'instrument_id') === [39, ...$scoreOrder],
+        'The player keeps the score first and sorts string parts even with the original combined violin name.');
+
     $rename = file_get_contents($root . '/docs/migrations/2026-12-violin-combined-part-name.sql');
     $db->query($rename);
     checkLibrary($db->affected_rows === 1, 'The combined violin name migrates in place.');
@@ -160,6 +169,102 @@ try {
     $db->query($numberedParts);
     checkLibrary($db->affected_rows === 0, 'The earlier numbered parts migration recognizes the renamed part.');
 
+    $catalog = mwLibraryBuildCatalog($db);
+    $catalogParts = array_column($catalog['pieces'], 'parts', 'piece_id')[2];
+    $stringParts = array_filter($catalogParts, static fn($part) => !$part['is_score']);
+    checkLibrary(array_column($stringParts, 'instrument_id') === $scoreOrder && $stringParts[array_key_first($stringParts)]['instrument_name'] === 'Violin',
+        'The catalog lists string parts in score order and groups the combined part with Violin.');
+
+    mkdir($fixture . '/public/editmode', 0700, true);
+    copy($root . '/synpdf_182/editmode/get_parts.php', $fixture . '/public/editmode/get_parts.php');
+    copy($root . '/fetch_pieces.php', $fixture . '/fetch_pieces.php');
+    copy($fixture . '/phpfiles/config.php', $fixture . '/phpfiles/read_only_user_config.php');
+    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=2');
+    $editorParts = json_decode($body, true);
+    checkLibrary($status === 200 && array_column($editorParts, 'part_id') === [39, ...$scoreOrder]
+        && $editorParts[1]['label'] === 'Violin 1 & 2' && $editorParts[1]['suggested_pdf'] === '2-105.pdf',
+        'The editor follows score order and keeps the combined violin PDF tied to its existing ID.');
+    [$status, , $body] = libraryRequest($port, 'fetch_pieces.php?instrumentIds=5,98,99,100,101,105');
+    checkLibrary($status === 200 && array_column(json_decode($body, true)['pieces'][0]['parts'], 'instrument_id') === $scoreOrder,
+        'Legacy instrument-filtered results list the strings in score order.');
+
+    $db->query('UPDATE pieces SET solo_instrument_id = 101 WHERE piece_id = 2');
+    $solo = mwLibraryBuildPiece($db, 2, $fixture);
+    checkLibrary(array_column($solo['parts'], 'instrument_id') === [39, ...$scoreOrder],
+        'The player always leads with the full score and keeps score order even when a solo instrument is set.');
+
+    // Full orchestral score order (including high-ID parts like Flute 3, Celeste, Harp, transposed brass, and Opera Full Score).
+    $db->query("INSERT INTO instrument_group VALUES (2, 'Woodwinds', 4), (3, 'Brass', 5), (4, 'Percussion', 7), (6, 'Voice', 6), (8, 'Keyboard', 2)");
+    $db->query("INSERT INTO instruments (instrument_id, instrument_name, part_number, instrument_key, instrument_group_id) VALUES
+        (1, 'Violin', '1', '', 1),
+        (4, 'Cello', NULL, '', 1),
+        (6, 'Flute', '1', '', 2),
+        (7, 'Flute', '2', '', 2),
+        (8, 'Piccolo', NULL, '', 2),
+        (9, 'Oboe', '1', '', 2),
+        (11, 'English Horn', NULL, '', 2),
+        (12, 'Clarinet', '1', '', 2),
+        (14, 'Clarinet', 'E-flat', '', 2),
+        (15, 'Bass Clarinet', NULL, '', 2),
+        (16, 'Bassoon', '1', '', 2),
+        (18, 'Contrabassoon', NULL, '', 2),
+        (19, 'French Horn', '1', '', 3),
+        (20, 'French Horn', '2', '', 3),
+        (23, 'Trumpet', '1', '', 3),
+        (27, 'Trombone', '1', '', 3),
+        (30, 'Bass Trombone', NULL, '', 3),
+        (31, 'Tuba', NULL, '', 3),
+        (33, 'Timpani', NULL, '', 4),
+        (35, 'Percussion', NULL, '', 4),
+        (40, 'Trombone', 'Alto', '', 3),
+        (44, 'French Horn', '1 F (transposed)', '', 3),
+        (48, 'Choral Score', NULL, '', 5),
+        (49, 'Flute', '3', '', 2),
+        (50, 'Piano', NULL, '', 8),
+        (51, 'Celeste', NULL, '', 8),
+        (52, 'Harp', NULL, '', 4),
+        (75, 'Soprano Solo', NULL, '', 6),
+        (82, 'Opera Full Score', NULL, '', 5)");
+    $db->query("INSERT INTO pieces VALUES (4, 'Nutcracker Suite', 1, 1, NULL), (5, 'La Boheme', 1, 1, NULL)");
+    $orchIds = [1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 18, 19, 20, 23, 27, 30, 31, 33, 35, 39, 40, 44, 48, 49, 50, 51, 52, 75];
+    $mid = 200;
+    foreach ($orchIds as $iid) {
+        $db->query("INSERT INTO metric_arr (metric_arr_id, piece_id, instrument_id) VALUES ($mid, 4, $iid)");
+        $mid++;
+    }
+    $db->query("INSERT INTO metric_arr (metric_arr_id, piece_id, instrument_id) VALUES (300, 5, 1), (301, 5, 49), (302, 5, 82)");
+    $db->query("INSERT INTO recordings VALUES (95, 5, 'abcdefghijk', 0, 2000, 'Opera', 'Orchestra', '[{\"t\":0,\"mix\":0}]')");
+
+    $expectedOrchOrder = [
+        39, 48,                             // Full Score, Choral Score
+        8, 6, 7, 49, 9, 11, 14, 12, 15, 16, 18, // Woodwinds (Piccolo, Flute 1-3, Oboe, EH, Eb Cl, Cl 1, BCl, Bsn, Cbsn)
+        19, 44, 20, 23, 27, 40, 30, 31,     // Brass (Horn 1, Horn 1 transposed, Horn 2, Trp, Trb 1, Trb Alto, Bass Trb, Tuba)
+        33, 35,                             // Percussion (Timpani, Percussion)
+        52, 51, 50,                         // Harp & Keyboard (Harp, Celeste, Piano)
+        75,                                 // Voice
+        1, 2, 3, 4, 5,                      // Strings (Violin 1, Violin 2, Viola, Cello, Double Bass)
+    ];
+    $orchPiece = mwLibraryBuildPiece($db, 4, $fixture);
+    checkLibrary(array_column($orchPiece['parts'], 'instrument_id') === $expectedOrchOrder,
+        'Player piece snapshot sorts full orchestral parts in score order and leads with Full Score.');
+    $orchCatalog = mwLibraryBuildCatalog($db);
+    $orchCatalogParts = array_column($orchCatalog['pieces'], 'parts', 'piece_id')[4];
+    checkLibrary(array_column($orchCatalogParts, 'instrument_id') === $expectedOrchOrder,
+        'Homepage catalog sorts full orchestral parts in score order and leads with Full Score.');
+    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=4');
+    checkLibrary($status === 200 && array_column(json_decode($body, true), 'part_id') === $expectedOrchOrder,
+        'Edit Mode part loader sorts full orchestral parts in score order and leads with Full Score.');
+    [$status, , $body] = libraryRequest($port, 'fetch_pieces.php?instrumentIds=' . implode(',', $orchIds));
+    $orchLegacyParts = array_column(json_decode($body, true)['pieces'], 'parts', 'piece_id')[4];
+    checkLibrary($status === 200 && array_column($orchLegacyParts, 'instrument_id') === $expectedOrchOrder,
+        'Legacy fetch_pieces endpoint sorts full orchestral parts in score order and leads with Full Score.');
+
+    $operaPiece = mwLibraryBuildPiece($db, 5, $fixture);
+    checkLibrary(array_column($operaPiece['parts'], 'instrument_id') === [82, 49, 1],
+        'Opera pieces lead with Opera Full Score followed by parts in score order.');
+    $operaLanding = mwResolvePieceLandingBySlug($db, 'dvorak-la-boheme');
+    checkLibrary($operaLanding !== null && $operaLanding['instrument_id'] === 82,
+        'Piece landing pages default to Opera Full Score when present.');
     echo "Passed $checks library cache checks.\n";
 } finally {
     if (is_resource($server)) { proc_terminate($server); proc_close($server); }
