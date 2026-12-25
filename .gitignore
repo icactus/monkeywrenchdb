@@ -77,3 +77,6 @@ __pycache__/
 
 # Recording sync_source migration (manual vs dtw)
 !docs/migrations/2026-12-recordings-sync-source.sql
+
+# Local-only IMSLP gap workspace (removed from repository)
+/imslp_orchestral_gap/
