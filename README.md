@@ -25,7 +25,7 @@ The "Monkey Wrench Database" name and logo are trademarks of Isaac Trapkus. You 
 
 Without the help of volunteers, this database will not be able to scale. If you find this project valuable and want to contribute (code fixes, syncing music, or otherwise), I'd love to hear from you.
 
-Contact: **icactusmusic AT gmail DOT com**
+Contact: **monkeywrenchdb@gmail.com**
 
 ### JavaScript dependencies and PDF tests
 
