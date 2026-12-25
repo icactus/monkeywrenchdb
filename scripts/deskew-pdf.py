@@ -14,17 +14,53 @@ gutter bleed along a safe white-corridor seam without clipping score content.
 import argparse
 from contextlib import ExitStack
 import hashlib
+import importlib.util
 from io import BytesIO
 import json
 import math
 import os
 from pathlib import Path
+import re
 import resource
 import shutil
 import sys
 import tempfile
 import time
 import zlib
+
+_RUST_MOD = False
+
+
+def _load_rust_deskew():
+    global _RUST_MOD
+    if _RUST_MOD is not False:
+        return _RUST_MOD
+    mod_path = Path(__file__).resolve().with_name('rust_deskew.py')
+    if not mod_path.is_file():
+        _RUST_MOD = None
+        return None
+    try:
+        spec = importlib.util.spec_from_file_location('mw_rust_deskew', mod_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        _RUST_MOD = mod
+    except Exception:
+        _RUST_MOD = None
+    return _RUST_MOD
+
+
+def resolve_backend(backend=None):
+    choice = (backend or os.environ.get('MONKEYWRENCH_DESKEW_BACKEND') or 'auto').strip().lower()
+    if choice not in ('auto', 'rust', 'python'):
+        raise ValueError(f'Unknown deskew backend: {choice!r}')
+    if choice == 'python':
+        return 'python'
+    rust_mod = _load_rust_deskew()
+    if rust_mod is not None and rust_mod.is_available():
+        return 'rust'
+    if choice == 'rust':
+        raise RuntimeError('Rust deskew worker binary is not available.')
+    return 'python'
 
 
 def emit(kind, **values):
@@ -162,12 +198,18 @@ def estimate_staff_spacing(horiz_ink):
     return best_d
 
 
-def detect_staff_geometry(gray, fixed_spacing=None):
+def detect_staff_geometry(gray, fixed_spacing=None, backend=None):
     """Detect 5-line staves and trace each staff center y(x) across its full width.
 
     Returns (profile, spacing, bbox) where profile entries contain linear tilt,
     nonlinear curvature sag, vertical RMS, and dense (xs, ys, ws) ridge samples.
     """
+    if resolve_backend(backend) == 'rust':
+        profile, spacing, bbox, _, _ = _load_rust_deskew().get_worker().detect_staff_geometry(
+            gray, fixed_spacing=fixed_spacing, clean_borders=False
+        )
+        return profile, spacing, bbox
+
     import cv2
     import numpy as np
 
@@ -357,9 +399,9 @@ def detect_staff_geometry(gray, fixed_spacing=None):
     return profile, d, (x_left, y_top, x_right, y_bot)
 
 
-def staff_profile(gray, fixed_spacing=None):
+def staff_profile(gray, fixed_spacing=None, backend=None):
     """Measure distinct staves throughout the page, automatically ignoring titles."""
-    profile, _, _ = detect_staff_geometry(gray, fixed_spacing=fixed_spacing)
+    profile, _, _ = detect_staff_geometry(gray, fixed_spacing=fixed_spacing, backend=backend)
     return profile
 
 
@@ -667,8 +709,11 @@ def fit_horizontal_warp(gray_yrect, eval_dy, profile, spacing, bbox):
     return eval_dx
 
 
-def build_surface_warp(gray, profile, spacing, bbox):
+def build_surface_warp(gray, profile, spacing, bbox, backend=None):
     """Build verified smooth 2D displacement control grids (128x128) or return None."""
+    if resolve_backend(backend) == 'rust':
+        return _load_rust_deskew().get_worker().build_surface_warp(gray, profile, spacing, bbox)
+
     import cv2
     import numpy as np
 
@@ -777,12 +822,16 @@ def encode_ccitt4_strips(gray_img, threshold=128):
     return width, height, black_is_one, strips
 
 
-def clean_frame_borders(img, fill_value=255):
+def clean_frame_borders(img, fill_value=255, backend=None):
     """Remove thin dark scanner border strips directly touching the outer 4 image edges.
 
     Only removes dark connected components touching the outermost 3-pixel boundary
     that stay strictly inside a narrow outer margin (< 1.8% top/bottom, < 0.6% left/right).
     """
+    if resolve_backend(backend) == 'rust':
+        cleaned, _ = _load_rust_deskew().get_worker().clean_frame_borders(img, fill_value=fill_value)
+        return cleaned
+
     import cv2
     import numpy as np
 
@@ -821,12 +870,15 @@ def clean_frame_borders(img, fill_value=255):
     return out
 
 
-def compute_gutter_seams(gray, bbox=None):
+def compute_gutter_seams(gray, bbox=None, backend=None):
     """Detect facing-page gutter bleed / spine split on left and right edges safely.
 
     Returns dict with optional normalized 'left_seam' / 'right_seam' arrays lying
     strictly inside a clean white corridor between outer gutter bleed and real page ink.
     """
+    if resolve_backend(backend) == 'rust':
+        return _load_rust_deskew().get_worker().compute_gutter_seams(gray, bbox=bbox)
+
     import cv2
     import numpy as np
 
@@ -1103,11 +1155,211 @@ def insert_raster_page(output, page_rect, raster, is_1bit, has_color, has_lossy)
         target.insert_image(target.rect, xref=xref, keep_proportion=False)
 
 
+def insert_ccitt4_page(output, page_rect, width, height, data, black_is_one=False):
+    """Write a single-strip 1-bit CCITT Group 4 image stream directly into a new PDF page."""
+    black_str = 'true' if black_is_one else 'false'
+    target = output.new_page(width=page_rect.width, height=page_rect.height)
+    xref = output.get_new_xref()
+    output.update_object(
+        xref,
+        f'<< /Type /XObject /Subtype /Image /Width {width} /Height {height} '
+        f'/BitsPerComponent 1 /ColorSpace /DeviceGray /Filter /CCITTFaxDecode '
+        f'/DecodeParms << /K -1 /Columns {width} /Rows {height} /BlackIs1 {black_str} >> >>',
+    )
+    output.update_stream(xref, data, compress=False)
+    output.xref_set_key(xref, 'Filter', '/CCITTFaxDecode')
+    output.xref_set_key(
+        xref,
+        'DecodeParms',
+        f'<< /K -1 /Columns {width} /Rows {height} /BlackIs1 {black_str} >>',
+    )
+    target.insert_image(target.rect, xref=xref, keep_proportion=False)
+
+
+_CONTENT_TOKEN_RE = re.compile(
+    rb'q|Q|((?:[-+]?(?:\d+\.?\d*|\.\d+)\s+){6})cm|/([A-Za-z0-9_.-]+)\s+Do\b'
+)
+_SIMPLE_IMG_CONTENTS_RE = re.compile(
+    rb'^(?:\s*(?:q|Q|(?:[-+]?(?:\d+\.?\d*|\.\d+)\s+){6}cm|/[A-Za-z0-9_.-]+\s+Do))+\s*$'
+)
+
+
+def _parse_single_image_ctm(contents, expected_name):
+    """Parse CTM for a pure single-image content stream (0.05ms vs 200ms get_image_rects)."""
+    if b'%' in contents:
+        contents = re.sub(rb'%[^\r\n]*', b'', contents)
+    if not _SIMPLE_IMG_CONTENTS_RE.match(contents):
+        return None
+    ctm = (1.0, 0.0, 0.0, 1.0, 0.0, 0.0)
+    stack = []
+    drawn = None
+    for m in _CONTENT_TOKEN_RE.finditer(contents):
+        tok = m.group(0)
+        if tok == b'q':
+            stack.append(ctm)
+        elif tok == b'Q':
+            if not stack:
+                return None
+            ctm = stack.pop()
+        elif m.group(1) is not None:
+            a, b, c, d, e, f = (float(x) for x in m.group(1).split())
+            ca, cb, cc, cd, ce, cf = ctm
+            ctm = (
+                a * ca + b * cc,
+                a * cb + b * cd,
+                c * ca + d * cc,
+                c * cb + d * cd,
+                e * ca + f * cc + ce,
+                e * cb + f * cd + cf,
+            )
+        else:
+            if drawn is not None:
+                return None
+            name = m.group(2).decode('latin1')
+            if expected_name and name != expected_name:
+                return None
+            drawn = ctm
+    return drawn
+
+
+def analysis_dimensions(page):
+    scale = min(1250 / page.rect.width, 1780 / page.rect.height)
+    # Match MuPDF pixmap dimensions for Matrix(scale, scale)
+    w = max(1, int(math.floor(page.rect.width * scale + 0.5)))
+    h = max(1, int(math.floor(page.rect.height * scale + 0.5)))
+    return w, h
+
+
+def extract_direct_ccitt4(doc, page):
+    """Return (raw_bytes, w_px, h_px, invert_polarity) iff page is a single upright full-page
+    ITU-T T.6 (K=-1) 1-bit CCITT Group 4 scan with no overlays; otherwise None.
+    """
+    if doc is None or page.rotation != 0:
+        return None
+    if page.get_xobjects():
+        return None
+    imgs = page.get_images(full=True)
+    if len(imgs) != 1:
+        return None
+    xref, smask, w_px, h_px, bpc, colorspace = imgs[0][:6]
+    img_name = imgs[0][7] if len(imgs[0]) > 7 else ''
+    filt = imgs[0][8] if len(imgs[0]) > 8 else ''
+    if smask != 0 or bpc != 1 or filt != 'CCITTFaxDecode':
+        return None
+    if colorspace not in ('DeviceGray', 'CalGray', ''):
+        return None
+    if w_px <= 0 or h_px <= 0:
+        return None
+
+    mb = page.mediabox
+    cb = page.cropbox
+    if (
+        abs(mb.x0 - cb.x0) > 1.0
+        or abs(mb.y0 - cb.y0) > 1.0
+        or abs(mb.x1 - cb.x1) > 1.0
+        or abs(mb.y1 - cb.y1) > 1.0
+    ):
+        return None
+
+    contents = page.read_contents()
+    if not contents:
+        return None
+    ctm = _parse_single_image_ctm(contents, img_name)
+    if ctm is None:
+        return None
+    ca, cb_m, cc_m, cd, ce, cf = ctm
+    if (
+        abs(cb_m) > 1e-4
+        or abs(cc_m) > 1e-4
+        or ca <= 0
+        or cd <= 0
+        or abs(ce - mb.x0) > 1.0
+        or abs(cf - mb.y0) > 1.0
+        or abs(ca - mb.width) > 1.0
+        or abs(cd - mb.height) > 1.0
+    ):
+        return None
+
+    obj = doc.xref_object(xref, compressed=False)
+    if re.search(r'/(?:S?Mask)\b', obj) or re.search(r'/ImageMask\s+true\b', obj):
+        return None
+    # Filter must be strictly CCITTFaxDecode (bare or 1-element array)
+    fm = re.search(r'/Filter\s*(\[[^\]]*\]|/[A-Za-z0-9]+)', obj)
+    if not fm:
+        return None
+    filter_tokens = re.findall(r'/[A-Za-z0-9]+', fm.group(1))
+    if filter_tokens != ['/CCITTFaxDecode']:
+        return None
+
+    # Resolve DecodeParms (inline dict, 1-element array, or indirect reference)
+    parms = ''
+    dp_ref = re.search(r'/DecodeParms\s+(\d+)\s+0\s+R\b', obj)
+    if dp_ref:
+        parms = doc.xref_object(int(dp_ref.group(1)), compressed=False)
+    else:
+        dp_inline = re.search(r'/DecodeParms\s*(?:\[\s*)?(<<[^>]*>>)', obj, re.S)
+        if dp_inline:
+            parms = dp_inline.group(1)
+    if not parms or not re.search(r'/K\s+-1\b', parms):
+        return None
+    if re.search(r'/EncodedByteAlign\s+true\b', parms) or re.search(r'/EndOfLine\s+true\b', parms):
+        return None
+
+    cm = re.search(r'/Columns\s+(\d+)\b', parms)
+    cols = int(cm.group(1)) if cm else 1728
+    if cols != w_px:
+        return None
+    rm = re.search(r'/Rows\s+(\d+)\b', parms)
+    if rm and int(rm.group(1)) not in (0, h_px):
+        return None
+
+    black_is_1 = bool(re.search(r'/BlackIs1\s+true\b', parms))
+    decode_inv = False
+    dm = re.search(r'/Decode\s*\[\s*([-+]?\d*\.?\d+)\s+([-+]?\d*\.?\d+)\s*\]', obj)
+    if dm:
+        d0, d1 = float(dm.group(1)), float(dm.group(2))
+        if d0 == 1.0 and d1 == 0.0:
+            decode_inv = True
+        elif not (d0 == 0.0 and d1 == 1.0):
+            return None
+    elif '/Decode ' in obj or '/Decode[' in obj:
+        return None
+
+    raw = doc.xref_stream_raw(xref)
+    if not raw:
+        return None
+    return raw, w_px, h_px, (black_is_1 ^ decode_inv)
+
+
 def add_surface_page(output, page, dx_grid, dy_grid, page_number=None,
-                     seams=None, trim_frame_borders=False):
+                     seams=None, trim_frame_borders=False, backend=None,
+                     direct_ccitt4=None):
     """Apply smooth 2D dewarp (and optional gutter cleanup) once at native scan density."""
     import fitz
     import numpy as np
+
+    active_backend = resolve_backend(backend)
+    if active_backend == 'rust':
+        ccitt_info = direct_ccitt4 if direct_ccitt4 is not None else extract_direct_ccitt4(page.parent, page)
+        if ccitt_info is not None:
+            raw_ccitt, w_px, h_px, invert = ccitt_info
+            if w_px * h_px > 50_000_000:
+                return False
+            res = _load_rust_deskew().get_worker().process_surface_ccitt4(
+                raw_ccitt,
+                w_px,
+                h_px,
+                invert=invert,
+                dx_grid=dx_grid,
+                dy_grid=dy_grid,
+                trim_borders=trim_frame_borders,
+                seams=seams,
+            )
+            if res is not None:
+                _, _, payload = res
+                insert_ccitt4_page(output, page.rect, w_px, h_px, payload, black_is_one=False)
+                del payload
+                return True
 
     scale, is_1bit, has_color, has_lossy = page_scan_properties(page)
     width = math.ceil(page.rect.width * scale)
@@ -1124,11 +1376,44 @@ def add_surface_page(output, page, dx_grid, dy_grid, page_number=None,
         del pix
         return False
 
+    if active_backend == 'rust':
+        channels = 3 if has_color else 1
+        pix_box = [pix]
+        samples_mv = pix.samples_mv
+        del pix
+
+        def release_pix():
+            pix_box.clear()
+
+        _, out_mode, payload = _load_rust_deskew().get_worker().process_surface_page(
+            samples_mv,
+            width,
+            height,
+            channels,
+            is_1bit and not has_color,
+            dx_grid=dx_grid,
+            dy_grid=dy_grid,
+            trim_borders=trim_frame_borders,
+            seams=seams,
+            on_sent=release_pix,
+        )
+        del samples_mv
+        pix_box.clear()
+        if out_mode == 1:
+            insert_ccitt4_page(output, page.rect, width, height, payload, black_is_one=False)
+        else:
+            shape = (height, width, 3) if has_color else (height, width)
+            corrected = np.frombuffer(payload, np.uint8).reshape(shape)
+            insert_raster_page(output, page.rect, corrected, False, has_color, has_lossy)
+            del corrected
+        del payload
+        return True
+
     if has_color:
         src = np.frombuffer(pix.samples_mv, np.uint8).reshape(height, width, 3)
         fill = estimate_paper_color(src)
         if trim_frame_borders:
-            src = clean_frame_borders(src, fill_value=fill)
+            src = clean_frame_borders(src, fill_value=fill, backend='python')
         corrected = remap_tiled(src, dx_grid, dy_grid, border_value=fill) if dx_grid is not None else src.copy()
         del src, pix
         if seams is not None:
@@ -1136,7 +1421,7 @@ def add_surface_page(output, page, dx_grid, dy_grid, page_number=None,
     else:
         gray = np.frombuffer(pix.samples_mv, np.uint8).reshape(height, width)
         if trim_frame_borders:
-            gray = clean_frame_borders(gray, fill_value=255)
+            gray = clean_frame_borders(gray, fill_value=255, backend='python')
         corrected = remap_tiled(gray, dx_grid, dy_grid, border_value=255) if dx_grid is not None else gray.copy()
         del gray, pix
         if seams is not None:
@@ -1149,11 +1434,16 @@ def add_surface_page(output, page, dx_grid, dy_grid, page_number=None,
 
 def perspective_canvas(matrix, width, height):
     """Translate transformed page bounds into a canvas without clipping corners."""
-    import cv2
     import numpy as np
 
-    corners = np.array([[[0, 0], [width - 1, 0], [width - 1, height - 1], [0, height - 1]]], dtype=np.float64)
-    transformed = cv2.perspectiveTransform(corners, matrix)[0]
+    corners = np.array(
+        [[0.0, 0.0, 1.0], [width - 1.0, 0.0, 1.0], [width - 1.0, height - 1.0, 1.0], [0.0, height - 1.0, 1.0]],
+        dtype=np.float64,
+    )
+    proj = corners @ np.asarray(matrix, dtype=np.float64).T
+    if np.any(np.abs(proj[:, 2]) < 1e-12):
+        raise ValueError('Perspective correction would distort the page excessively.')
+    transformed = proj[:, :2] / proj[:, 2:3]
     low = np.floor(transformed.min(axis=0)) - 3
     high = np.ceil(transformed.max(axis=0)) + 3
     size = np.ceil(high - low + 1).astype(int)
@@ -1254,11 +1544,13 @@ def save_output(output, path):
         output.save(path, garbage=4, deflate=True)
 
 
-def deskew(source, destination, max_pages=500, straighten=True, clean_page_splits=False):
-    import cv2
+def deskew(source, destination, max_pages=500, straighten=True, clean_page_splits=False, backend=None):
     import fitz
 
-    cv2.setNumThreads(1)
+    active_backend = resolve_backend(backend)
+    if active_backend == 'python':
+        import cv2
+        cv2.setNumThreads(1)
     fitz.TOOLS.mupdf_display_errors(False)
     fitz.TOOLS.mupdf_display_warnings(False)
     source, destination = Path(source), Path(destination)
@@ -1288,34 +1580,130 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
             os.close(handle)
             output = output_stack.enter_context(fitz.open())
             emit('started', pages=pages)
+
+            worker = _load_rust_deskew().get_worker() if active_backend == 'rust' else None
+            pending_unchanged_start = None
+            dirty_since_flush = 0
+
+            def flush_unchanged_before(end_page_exclusive):
+                nonlocal pending_unchanged_start
+                if pending_unchanged_start is not None:
+                    if end_page_exclusive > pending_unchanged_start:
+                        output.insert_pdf(
+                            document,
+                            from_page=pending_unchanged_start,
+                            to_page=end_page_exclusive - 1,
+                        )
+                    pending_unchanged_start = None
+
+            def prepare_input(idx):
+                p = document[idx]
+                b = p.rect
+                if b.width <= 0 or b.height <= 0 or 2000 * b.height / b.width > 16000:
+                    raise ValueError(f'Page {idx + 1} has unsupported dimensions.')
+                inter = p.first_annot is not None or p.first_widget is not None or bool(p.get_links())
+                if inter:
+                    return {'interactive': True, 'ccitt4': None, 'gray': None, 'dst': None}
+                if active_backend == 'rust':
+                    c4 = extract_direct_ccitt4(document, p)
+                    if c4 is not None:
+                        dw, dh = analysis_dimensions(p)
+                        if c4[1] >= dw and c4[2] >= dh:
+                            return {'interactive': False, 'ccitt4': c4, 'gray': None, 'dst': (dw, dh)}
+                return {
+                    'interactive': False,
+                    'ccitt4': None,
+                    'gray': analysis_image(p, page_number=idx + 1),
+                    'dst': None,
+                }
+
+            prefetched = None  # (idx, payload_dict_or_None, exc_or_None)
             for number in range(pages):
                 page = document[number]
                 bounds = page.rect
-                if bounds.width <= 0 or bounds.height <= 0 or 2000 * bounds.height / bounds.width > 16000:
-                    raise ValueError(f'Page {number + 1} has unsupported dimensions.')
-                # show_pdf_page / raster replacement does not copy interactive annotations/widgets.
-                # Preserve such pages intact rather than dropping their content.
-                interactive = page.first_annot is not None or page.first_widget is not None or bool(page.get_links())
+                if prefetched is not None and prefetched[0] == number:
+                    _, prep, prep_err = prefetched
+                    prefetched = None
+                    if prep_err is not None:
+                        raise prep_err
+                else:
+                    prep = prepare_input(number)
+
                 corrected = False
                 gutter_cleaned = False
+                wrote_raster = False
                 method = None
                 review = None
-                if interactive:
+                if prep['interactive']:
                     review = 'Page contains annotations, links or form fields.'
                 else:
-                    analysis_raw = analysis_image(page, page_number=number + 1)
-                    analysis = clean_frame_borders(analysis_raw) if clean_page_splits else analysis_raw
-                    border_changed = clean_page_splits and int((analysis != analysis_raw).sum()) > 100
-                    profile, spacing, bbox = detect_staff_geometry(analysis)
+                    direct_c4 = prep['ccitt4']
+                    analysis_raw = prep['gray']
+                    analysis = None
+                    border_changed = False
+
+                    if active_backend == 'rust':
+                        # Submit page `number` to Rust worker, then overlap preparing page `number + 1`
+                        # (MuPDF JBIG2/Flate decode or raw CCITT4 read) on the other CPU core!
+                        if direct_c4 is not None:
+                            dw, dh = prep['dst']
+                            tok = worker.send_detect_staff_ccitt4(
+                                direct_c4[0],
+                                direct_c4[1],
+                                direct_c4[2],
+                                dw,
+                                dh,
+                                invert=direct_c4[3],
+                                clean_borders=clean_page_splits,
+                                return_gray_mode=2,
+                            )
+                        else:
+                            tok = worker.send_detect_staff(analysis_raw, clean_borders=clean_page_splits)
+
+                        if number + 1 < pages:
+                            try:
+                                prefetched = (number + 1, prepare_input(number + 1), None)
+                            except Exception as exc:
+                                prefetched = (number + 1, None, exc)
+
+                        res_detect = worker.recv_detect_staff(tok)
+                        if res_detect is None:
+                            # Direct CCITT4 decode hit an unsupported stream variant; fall back to MuPDF
+                            direct_c4 = None
+                            analysis_raw = analysis_image(page, page_number=number + 1)
+                            res_detect = worker.detect_staff_geometry(
+                                analysis_raw, clean_borders=clean_page_splits
+                            )
+                        profile, spacing, bbox, border_px, cleaned = res_detect
+                        analysis = cleaned if cleaned is not None else analysis_raw
+                        border_changed = clean_page_splits and border_px > 100
+                    else:
+                        analysis = clean_frame_borders(analysis_raw, backend='python') if clean_page_splits else analysis_raw
+                        border_changed = clean_page_splits and int((analysis != analysis_raw).sum()) > 100
+                        profile, spacing, bbox = detect_staff_geometry(analysis, backend='python')
+
                     tier, angle = classify_page_tier(profile) if straighten else ('straight', None)
 
                     if tier in ('perspective', 'dewarp') and bbox is not None:
-                        surface = build_surface_warp(analysis, profile, spacing, bbox)
+                        if analysis is None:
+                            analysis_raw = analysis_image(page, page_number=number + 1)
+                            analysis = (
+                                clean_frame_borders(analysis_raw, backend=active_backend)
+                                if clean_page_splits
+                                else analysis_raw
+                            )
+                        surface = build_surface_warp(analysis, profile, spacing, bbox, backend=active_backend)
                         if surface is not None:
                             dx_grid, dy_grid, candidate = surface
-                            after_cand, _, bbox_cand = detect_staff_geometry(candidate, fixed_spacing=spacing)
+                            after_cand, _, bbox_cand = detect_staff_geometry(
+                                candidate, fixed_spacing=spacing, backend=active_backend
+                            )
                             verified = improved_profile(profile, after_cand)
-                            seams = compute_gutter_seams(candidate, bbox_cand or bbox) if (verified and clean_page_splits) else None
+                            seams = (
+                                compute_gutter_seams(candidate, bbox_cand or bbox, backend=active_backend)
+                                if (verified and clean_page_splits)
+                                else None
+                            )
                             has_seam = seams is not None and (seams['left_seam'] is not None or seams['right_seam'] is not None)
                             del candidate
                             if verified:
@@ -1327,14 +1715,38 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
                                         page_number=number + 1,
                                         seams=seams if has_seam else None,
                                         trim_frame_borders=clean_page_splits,
+                                        backend=active_backend,
+                                        direct_ccitt4=direct_c4,
                                     ):
-                                        after = staff_profile(
-                                            analysis_image(candidate_document[0], page_number=number + 1),
-                                            fixed_spacing=spacing,
-                                        )
+                                        after = None
+                                        if active_backend == 'rust':
+                                            cand_c4 = extract_direct_ccitt4(candidate_document, candidate_document[0])
+                                            if cand_c4 is not None:
+                                                cdw, cdh = analysis_dimensions(candidate_document[0])
+                                                if cand_c4[1] >= cdw and cand_c4[2] >= cdh:
+                                                    vres = worker.detect_staff_geometry_ccitt4(
+                                                        cand_c4[0],
+                                                        cand_c4[1],
+                                                        cand_c4[2],
+                                                        cdw,
+                                                        cdh,
+                                                        invert=cand_c4[3],
+                                                        fixed_spacing=spacing,
+                                                        clean_borders=False,
+                                                        return_gray_mode=0,
+                                                    )
+                                                    if vres is not None:
+                                                        after = vres[0]
+                                        if after is None:
+                                            after = staff_profile(
+                                                analysis_image(candidate_document[0], page_number=number + 1),
+                                                fixed_spacing=spacing,
+                                                backend=active_backend,
+                                            )
                                         if improved_profile(profile, after):
+                                            flush_unchanged_before(number)
                                             output.insert_pdf(candidate_document)
-                                            corrected, method = True, tier
+                                            corrected, method, wrote_raster = True, tier, True
                                             if has_seam or border_changed:
                                                 gutter_cleaned = True
                                             corrections.append({
@@ -1356,9 +1768,15 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
                             target = candidate_document.new_page(width=bounds.width, height=bounds.height)
                             target.show_pdf_page(target.rect, document, number, rotate=angle, keep_proportion=True)
                             rot_analysis = analysis_image(target, page_number=number + 1)
-                            after, _, bbox_rot = detect_staff_geometry(rot_analysis, fixed_spacing=spacing)
+                            after, _, bbox_rot = detect_staff_geometry(
+                                rot_analysis, fixed_spacing=spacing, backend=active_backend
+                            )
                             if improved_profile(profile, after):
-                                seams = compute_gutter_seams(rot_analysis, bbox_rot or bbox) if clean_page_splits else None
+                                seams = (
+                                    compute_gutter_seams(rot_analysis, bbox_rot or bbox, backend=active_backend)
+                                    if clean_page_splits
+                                    else None
+                                )
                                 has_seam = seams is not None and (seams['left_seam'] is not None or seams['right_seam'] is not None)
                                 if has_seam:
                                     with fitz.open() as cleaned_doc:
@@ -1367,10 +1785,13 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
                                             page_number=number + 1,
                                             seams=seams,
                                             trim_frame_borders=True,
+                                            backend=active_backend,
                                         ):
+                                            flush_unchanged_before(number)
                                             output.insert_pdf(cleaned_doc)
-                                            corrected, method, gutter_cleaned = True, 'rotation', True
+                                            corrected, method, gutter_cleaned, wrote_raster = True, 'rotation', True, True
                                 if not corrected:
+                                    flush_unchanged_before(number)
                                     output.insert_pdf(candidate_document)
                                     corrected, method = True, 'rotation'
                                 corrections.append({
@@ -1384,7 +1805,10 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
 
                     # Page-split cleanup for pages left unstraightened (Tier 0, --no-straighten, or skipped).
                     if not corrected and clean_page_splits:
-                        seams = compute_gutter_seams(analysis, bbox)
+                        if analysis is None:
+                            analysis_raw = analysis_image(page, page_number=number + 1)
+                            analysis = clean_frame_borders(analysis_raw, backend=active_backend)
+                        seams = compute_gutter_seams(analysis, bbox, backend=active_backend)
                         has_seam = seams['left_seam'] is not None or seams['right_seam'] is not None
                         if has_seam or border_changed:
                             with fitz.open() as cleaned_doc:
@@ -1393,30 +1817,38 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
                                     page_number=number + 1,
                                     seams=seams if has_seam else None,
                                     trim_frame_borders=True,
+                                    backend=active_backend,
+                                    direct_ccitt4=direct_c4,
                                 ):
+                                    flush_unchanged_before(number)
                                     output.insert_pdf(cleaned_doc)
-                                    gutter_cleaned = True
-                    del analysis, analysis_raw
+                                    gutter_cleaned, wrote_raster = True, True
+                    del analysis, analysis_raw, direct_c4
 
                 if gutter_cleaned:
                     page_split_cleaned_pages += 1
                 if not corrected and not gutter_cleaned:
-                    output.insert_pdf(document, from_page=number, to_page=number)
+                    if pending_unchanged_start is None:
+                        pending_unchanged_start = number
                 if review:
                     review_pages.append({'page': number + 1, 'reason': review})
-                del page
-                # Commit each page to the private scratch file and reopen it.
-                # Closing the document releases the PDF streams before the
-                # next page needs memory for its full-resolution raster.
-                if number + 1 < pages:
+                del page, prep
+                # Flush & reopen the scratch file only when a rasterized page was
+                # written (or after accumulating 32 modified pages) so unchanged
+                # pages don't trigger expensive save/reopen cycles.
+                if wrote_raster:
+                    dirty_since_flush += 1
+                if number + 1 < pages and dirty_since_flush >= 1:
                     save_output(output, temporary)
                     output_stack.close()
                     output = output_stack.enter_context(fitz.open(temporary))
+                    dirty_since_flush = 0
                 fitz.TOOLS.store_shrink(100)
                 emit('page', done=number + 1, pages=pages, corrected=corrected,
                      method=method, gutter_cleaned=gutter_cleaned, review=review)
             has_changes = bool(corrections) or page_split_cleaned_pages > 0
             if has_changes:
+                flush_unchanged_before(pages)
                 metadata = document.metadata.copy()
                 metadata['modDate'] = fitz.get_pdf_now()
                 output.set_metadata(metadata)
@@ -1436,6 +1868,11 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
         with destination.open('rb') as stream:
             for chunk in iter(lambda: stream.read(1024 * 1024), b''):
                 digest.update(chunk)
+        worker_rss_kb = (
+            _load_rust_deskew().shared_worker_peak_rss_kb()
+            if active_backend == 'rust' and _load_rust_deskew() is not None
+            else 0
+        )
         result = {
             'pages': pages,
             'corrected_pages': len(corrections),
@@ -1447,7 +1884,8 @@ def deskew(source, destination, max_pages=500, straighten=True, clean_page_split
             'review_pages': review_pages,
             'bytes': destination.stat().st_size,
             'sha256': digest.hexdigest(),
-            'peak_rss_kb': peak_memory_kb(),
+            'peak_rss_kb': peak_memory_kb() + worker_rss_kb,
+            'backend': active_backend,
             'seconds': round(time.perf_counter() - started, 3),
         }
         emit('completed', **result)
@@ -1465,7 +1903,13 @@ def main():
                         help='Remove outer spine crease lines and facing-page gutter bleed')
     parser.add_argument('--no-straighten', action='store_true',
                         help='Skip rotation/dewarp straightening (use with --clean-page-splits)')
+    parser.add_argument('--backend', choices=('auto', 'rust', 'python'), default=None,
+                        help='Compute backend: auto (default, prefers static Rust worker), rust, or python')
+    parser.add_argument('--threads', type=int, default=None,
+                        help='Worker thread count for Rust backend (default: 2)')
     options = parser.parse_args()
+    if options.threads is not None:
+        os.environ['MONKEYWRENCH_DESKEW_THREADS'] = str(max(1, min(4, options.threads)))
     # NumPy/OpenCV stay within one private child and do not start CPU pools.
     os.environ['OPENBLAS_NUM_THREADS'] = '1'
     os.environ['OMP_NUM_THREADS'] = '1'
@@ -1484,6 +1928,7 @@ def main():
             options.destination,
             straighten=not options.no_straighten,
             clean_page_splits=options.clean_page_splits,
+            backend=options.backend,
         )
     except Exception as error:
         emit('error', message=str(error) or type(error).__name__)

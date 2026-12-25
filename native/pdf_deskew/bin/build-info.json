@@ -1,0 +1,19 @@
+{
+  "compiler": "rustc 1.99.0 (b940084d7 2026-09-28)",
+  "target": "x86_64-unknown-linux-musl",
+  "target_cpu": "x86-64-v3",
+  "profile": "release",
+  "binary_bytes": 795808,
+  "binary_sha256": "e4c03092f575bedce3055f5f09ac09b83013aa8618108fda6cb5403c65b5fb69",
+  "sources_sha256": {
+    "native/pdf_deskew/src/ccitt4.rs": "b8d51e9fa7d74d5b3cc7692a48ef58a1fad7ac2b03c241b4272983ead1577848",
+    "native/pdf_deskew/src/fft.rs": "bdfbbe6fb09e75d6b26036c5cbd6bdc7c4d44d62474dd3c7264ca3395e0a844a",
+    "native/pdf_deskew/src/gutter.rs": "b36de942a10ca32aaa0b9ff98fd7e0e5f847116cfdfdd22307056d0454b77d4e",
+    "native/pdf_deskew/src/imgops.rs": "4b2342668a6b9104b82bf177ccdcec275c7ce1e27296e960efa5078b035a36ea",
+    "native/pdf_deskew/src/linalg.rs": "49cde4b084f1dfd315d2171e858f879065c285e3065b79d3e2a1e87f81d9464c",
+    "native/pdf_deskew/src/main.rs": "e1c6a699fbc4a7617fd377a51f0a26f7909b472d091e0856974fe6d7229008f9",
+    "native/pdf_deskew/src/staff.rs": "6332cbf84fc5a5d6b8dafa45e7d574e6608fdba090035de7314091d050ea1b42",
+    "native/pdf_deskew/Cargo.toml": "b7fff3941a3b0d27e9e17fa52baa0bf4e4a17f815a26e946fc715a6530568c8a"
+  },
+  "dependencies": "Rust standard library only (static musl)"
+}

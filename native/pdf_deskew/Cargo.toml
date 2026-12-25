@@ -1,0 +1,16 @@
+[package]
+name = "monkeywrench_pdf_deskew"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Static zero-dependency Rust worker for PDF score deskewing, 2D spline dewarping, gutter cleanup, and CCITT Group 4 encoding"
+
+[[bin]]
+name = "mw-pdf-deskew-worker"
+path = "src/main.rs"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
