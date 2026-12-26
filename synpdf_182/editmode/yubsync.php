@@ -1243,7 +1243,7 @@ if ($yubsyncTutorial) {
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
     <script src="yubsync-tools.js?v=97"></script>
     <?php if (!$yubsyncTutorial): ?>
-    <script src="yubsync-live-edit.js?v=16"></script>
+    <script src="yubsync-live-edit.js?v=17"></script>
     <script src="yubsync-progress.js?v=5"></script>
     <?php endif; ?>
     <?php endif; ?>

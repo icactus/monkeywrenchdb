@@ -157,9 +157,14 @@
     const canEdit = () => window.yubsyncCanEditScore === true;
     let session = null, mode = '', first = null, gesture = null, busy = false, savePromise = null;
     let draft, lineage, splitInput = null, history = [];
+    // Full-score and piano instrument IDs used by the PDF queue. Compact
+    // groups can be shorter than the single-staff fitter's height limit.
+    const groupedPartIds = new Set([39, 48, 50, 81, 82, 83, 84, 85, 88, 89, 90, 91]);
+    const drawing = () => mode === 'w' || mode === 'exact';
     const hints = {
         q: 'Q: click to add or remove a barline. Alt-click the last barline on a line to link or unlink a wrapped measure.',
-        w: 'W: click the top-left and bottom-right corners of a staff. Lines fit automatically.',
+        w: 'W: click opposite corners or drag around a system. Shift+W keeps your exact boundaries.',
+        exact: 'Shift+W: click opposite corners or drag to set exact system boundaries.',
         s: 'S: click a multimeasure rest, then press its measure count. Hold Shift for multiple digits.',
         y: 'Y: click to refit a staff, drag to combine systems using the starting system’s bars, or Ctrl-click to combine the page.'
     };
@@ -198,7 +203,7 @@
         toolbar.classList.toggle('is-editing', !!session);
         toolbar.setAttribute('aria-busy', String(busy));
         toolbar.querySelectorAll('[data-yub-edit]').forEach(button => {
-            button.setAttribute('aria-pressed', String(!!session && mode === button.dataset.yubEdit));
+            button.setAttribute('aria-pressed', String(!!session && (drawing() ? 'w' : mode) === button.dataset.yubEdit));
             button.disabled = busy || !!session?.saved;
         });
         saveButton.disabled = !session || busy || (!history.length && !session.saved);
@@ -313,13 +318,15 @@
             x: (point.clientX - rect.left) * scale,
             y: (point.clientY - rect.top) * scale };
     }
-    function fit(system, canvas) {
+    function fit(system, canvas, optional = false) {
         const envelope = bounds(system, (system.xs.x1 + system.xs.x2) / 2);
         if (system.cs.length > 5 || envelope.bottom - envelope.top > canvas.width * 0.1) {
+            if (optional) return null;
             throw new Error('Click refitting is for a single staff. Drag in Y mode to merge full-score systems.');
         }
         const image = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
         const fitted = window.BarlineDetectV2.buildRenderGeometry(system, image.data, canvas.width * 4, canvas.width);
+        if (!fitted && optional) return null;
         if (!fitted) throw new Error('Could not fit those staff lines. Try drawing a tighter staff box.');
         // Retain horizontal barline anchors. Endpoint fits supply the sloping staff envelope.
         system.csl = fitted.left.lines.slice(); system.csr = fitted.right.lines.slice();
@@ -338,10 +345,11 @@
             beforeLineage[page.number] = page.lineage;
         }
         try {
-            if (!action()) return;
+            const change = action();
+            if (!change) return;
             const mapped = remapSession(before, draft, lineage, state, beforeLineage, backup.wrappedEdit);
             restore(mapped, draft);
-            history.push(backup); first = null; paint(pageNumber); update();
+            history.push(backup); first = null; paint(drawing() ? change : null); update();
             const success = wrap ? (wrap.marked ? 'Measure unlinked.' : 'Measure linked across lines.') : 'Measure geometry updated.';
             message(`${success} ${hints[mode]} Unsaved corrections: ${history.length}.`);
         } catch (error) {
@@ -352,28 +360,52 @@
             if (backup.jumps) draft[1].partJumps = backup.jumps;
             else delete draft[1].partJumps;
             restore(state, draft);
-            message(error.message); paint(pageNumber);
+            message(error.message); paint();
         }
     }
     function act(ctx, event) {
         const page = draft[ctx.page], owners = lineage[ctx.page];
         const index = hit(page, ctx.x, ctx.y, mode === 'q');
-        if (mode === 'w') {
+        if (drawing()) {
             if (!first || first.page !== ctx.page) { first = ctx; paint(); message('W: now click the opposite corner on this page.'); return; }
             const start = first; first = null;
             commit(ctx.page, () => {
                 const xs = { x1: Math.min(start.x, ctx.x), x2: Math.max(start.x, ctx.x) };
                 const top = Math.min(start.y, ctx.y), bottom = Math.max(start.y, ctx.y);
                 if (xs.x2 - xs.x1 < 20 || bottom - top < 8) throw new Error('Draw a box around the staff, from its top-left to bottom-right corner.');
+                const selection = page.cxs.flatMap((staff, i) => {
+                    if (staff.xs.x2 <= xs.x1 || staff.xs.x1 >= xs.x2) return [];
+                    const b = bounds(staff, (xs.x1 + xs.x2) / 2);
+                    return b.bottom >= top && b.top <= bottom ? [i] : [];
+                });
                 const system = { cs: [top, bottom], xs };
-                const image = fit(system, ctx.canvas);
-                const detected = window.BarlineDetectV2.findBarLinesV2(system, ctx.canvas.width * 4, image.data, ctx.canvas.width, { classifierMode: 'heuristic' });
-                const bars = Array.from(new Set([xs.x1, ...detected.filter(x => x > xs.x1 + 3 && x < xs.x2 - 3), xs.x2])).sort((a, b) => a - b);
-                const selection = page.cxs.map((s, i) => ({ i, b: bounds(s, (xs.x1 + xs.x2) / 2) })).filter(({ b }) => b.bottom >= top && b.top <= bottom).map(({ i }) => i);
+                // Five-line fitting is useful for a single staff only. A system
+                // redraw must still work with multiple staves or a faint scan.
+                const source = selection[0], previous = page.cxs[source];
+                const prior = page.bxs[source] || [];
+                const grouped = groupedPartIds.has(Number(session.context.partId)) || selection.length > 1 ||
+                    previous?.autoFullScore || previous?.autoDivisi || previous?.trainingDivisi || previous?.cs.length > 5;
+                const image = mode === 'w' && !grouped && fit(system, ctx.canvas, true);
+                let interior;
+                if (image) {
+                    const detected = window.BarlineDetectV2.findBarLinesV2(system, ctx.canvas.width * 4, image.data, ctx.canvas.width, { classifierMode: 'heuristic' });
+                    interior = [...new Set(detected.filter(x => x > xs.x1 + 3 && x < xs.x2 - 3))].sort((a, b) => a - b);
+                } else {
+                    // Keep the existing measure anchors when adjusting a system
+                    // envelope, including signed continuations and manual splits.
+                    interior = prior.slice(1, -1).filter(x => Math.abs(x) > xs.x1 && Math.abs(x) < xs.x2);
+                    if (previous?.restSplitXs) system.restSplitXs = previous.restSplitXs.filter(x => interior.some(b => Math.abs(b) === x));
+                    if (previous?.tacetXs) system.tacetXs = previous.tacetXs.filter(x => x > xs.x1 && x < xs.x2);
+                    if (previous?.trainingDivisi || previous?.autoDivisi || selection.length > 1) system.trainingDivisi = true;
+                }
+                const bars = [prior[0] < 0 ? -Math.max(xs.x1, draft[0] / 10000) : xs.x1,
+                    ...interior, prior.at(-1) < 0 ? -xs.x2 : xs.x2];
                 const inherited = [...new Set(selection.flatMap(i => owners[i]))];
+                if (!inherited.length) inherited.push('draw:' + history.length);
                 selection.sort((a, b) => b - a).forEach(i => { page.cxs.splice(i, 1); page.bxs.splice(i, 1); owners.splice(i, 1); });
                 page.cxs.push(system); page.bxs.push(bars); owners.push(inherited);
-                sortPage(page, owners); return true;
+                sortPage(page, owners);
+                return { canvas: ctx.canvas, system };
             });
         } else if (index >= 0 && mode === 'q') {
             if (event.altKey) {
@@ -414,8 +446,33 @@
             });
         } else if (index < 0) message('Click within the staff lines to change its measures.');
     }
-    function paint() {
+    function paint(result) {
         notation.querySelectorAll('.yubsync-edit-overlay').forEach(el => el.remove());
+        if (!drawing() || (!first && !result)) return;
+        // Sync highlights just the playing measure. Show the actual redraw
+        // separately, even when editing a different system during playback.
+        const { canvas, system } = result || first;
+        const scale = draft[0] / canvas.getBoundingClientRect().width;
+        const overlay = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        overlay.setAttribute('class', 'yubsync-edit-overlay');
+        Object.assign(overlay.style, { position: 'absolute', pointerEvents: 'none', zIndex: 4,
+            left: '0', top: (Number(canvas.dataset.pageOffset) || 0) + 'px',
+            width: draft[0] + 'px', height: canvas.height + 'px' });
+        const shape = document.createElementNS('http://www.w3.org/2000/svg', system ? 'polygon' : 'circle');
+        if (system) {
+            const { x1, x2 } = system.xs, left = bounds(system, x1), right = bounds(system, x2);
+            shape.setAttribute('points', `${x1},${left.top} ${x2},${right.top} ${x2},${right.bottom} ${x1},${left.bottom}`);
+            shape.setAttribute('fill', 'none');
+            shape.setAttribute('stroke', '#087f72');
+            shape.setAttribute('stroke-width', 2 * scale);
+        } else {
+            shape.setAttribute('cx', first.x);
+            shape.setAttribute('cy', first.y);
+            shape.setAttribute('r', 4 * scale);
+            shape.setAttribute('fill', '#087f72');
+        }
+        overlay.appendChild(shape);
+        notation.appendChild(overlay);
     }
     function block(event) { event.preventDefault(); event.stopImmediatePropagation(); }
     function field(target) { return target?.closest('input:not([type="button"]):not([type="submit"]):not([type="checkbox"]), textarea, select, [contenteditable]:not([contenteditable="false"])'); }
@@ -453,7 +510,7 @@
                 block(event); if (splitInput.value && !event.repeat) applySplit(splitInput.value); return;
             }
         }
-        if ('qwsy'.includes(key) && key.length === 1) { block(event); if (!event.repeat) begin(key); return; }
+        if ('qwsy'.includes(key) && key.length === 1) { block(event); if (!event.repeat) begin(key === 'w' && event.shiftKey ? 'exact' : key); return; }
         if (busy) { block(event); return; }
         if (session && event.key === 'Escape') {
             block(event); mode = ''; first = gesture = null;
@@ -466,21 +523,21 @@
         if (event.key === 'Shift' && splitInput.value) { block(event); applySplit(splitInput.value); }
     }, true);
     notation.addEventListener('pointerdown', event => {
-        if (!session || mode !== 'y') return;
+        if (!session || (mode !== 'y' && !drawing())) return;
         block(event);
-        if (!mode || busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
+        if (busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
         const ctx = context(event); if (!ctx) return;
-        if (mode === 'y' && !event.ctrlKey) {
+        if (mode !== 'y' || !event.ctrlKey) {
             gesture = { ...ctx, clientX: event.clientX, clientY: event.clientY, pointerId: event.pointerId };
             notation.setPointerCapture(event.pointerId);
         } else act(ctx, event);
     }, true);
-    // Match live edit's mouse/touch capture path. Pointer events are reserved
-    // for Y dragging; processing both would toggle a barline twice per click.
+    // W and Y use pointer capture for both clicks and drags. Ignore their
+    // compatibility mouse/touch events so each gesture is applied only once.
     ['mousedown', 'touchstart'].forEach(type => notation.addEventListener(type, event => {
         if (!session || !mode) return;
         block(event);
-        if (mode === 'y' || busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
+        if (mode === 'y' || drawing() || busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
         const ctx = context(event);
         if (ctx) act(ctx, event.touches?.[0] || event);
     }, { capture: true, passive: false }));
@@ -489,10 +546,16 @@
         block(event);
         if (!gesture || gesture.pointerId !== event.pointerId || busy) return;
         const start = gesture; gesture = null;
-        const end = context(event, start.canvas);
+        const end = context(event, drawing() ? undefined : start.canvas);
         if (!end) return;
         const moved = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 5;
         if (!moved) { act(start, event); return; }
+        if (drawing()) {
+            if (end.page !== start.page) { message('Finish the box on the same page.'); return; }
+            first = start;
+            act(end, event);
+            return;
+        }
         const page = draft[start.page], source = hit(page, start.x, start.y);
         const minY = Math.min(start.y, end.y), maxY = Math.max(start.y, end.y);
         const selected = page.cxs.map((s, i) => ({ i, b: bounds(s, start.x) })).filter(({ b }) => b.bottom >= minY && b.top <= maxY).map(({ i }) => i);

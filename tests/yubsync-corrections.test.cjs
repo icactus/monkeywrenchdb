@@ -73,11 +73,16 @@ function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
         if (touch) pointer.touchend(event);
         else { pointer.mouseup(event); pointer.click(event); }
     }
+    function drag(x1, y1, x2, y2) {
+        const event = { button: 0, pointerId: 1, preventDefault() {}, stopImmediatePropagation() {} };
+        pointer.pointerdown({ ...event, clientX: x1, clientY: y1 });
+        pointer.pointerup({ ...event, clientX: x2, clientY: y2 });
+    }
     const snapshot = () => clone({ times: c.deTijden$$module$synpdf, offset: c.offset$$module$synpdf,
         last: c.lastSynced$$module$synpdf, detix: c.detix$$module$synpdf, demix: c.demix$$module$synpdf,
         time: c.elmed$$module$synpdf.currentTime, cursor: c.msc_wz$$module$synpdf.cursorTime,
         scrollTop: notation.scrollTop, scrollLeft: notation.scrollLeft });
-    return { c, toolbar, buttons, modes, requests, key, click, snapshot, overlays, canvas };
+    return { c, toolbar, buttons, modes, requests, key, click, drag, snapshot, overlays, canvas };
 }
 
 function usePlayerGeometry(h) {
@@ -103,6 +108,74 @@ test('corrections ignore unpainted pages until the bitmap is ready', () => {
     h.canvas.dataset.pdfState = 'ready';
     h.click(300, 120);
     assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].bxs[0]), [50, 300, 500, 950]);
+});
+
+test('W redraws a tall system in place without refitting one staff or losing the current sync', async () => {
+    const h = setup(); usePlayerGeometry(h);
+    const page = h.c.deMetriek$$module$synpdf[1];
+    page.cxs[0] = { cs: [85, 450], csl: [82, 447], csr: [88, 453], xs: { x1: 30, x2: 975 },
+        restSplitXs: [500], tacetXs: [700] };
+    page.bxs[0] = [30, 255, 500, 850, 975];
+    h.c.BarlineDetectV2.buildRenderGeometry = () => assert.fail('Cannot fit a full score as a single staff');
+    h.c.deTijden$$module$synpdf.push({ t: 4, mix: 1 });
+    h.c.detix$$module$synpdf = h.c.demix$$module$synpdf = h.c.lastSynced$$module$synpdf = 1;
+    const before = h.snapshot(), oldPage = clone(page);
+    h.key('w'); h.click(65, 100);
+    assert.equal(h.overlays[0].children[0].attributes.cx, 65);
+    h.click(935, 480);
+    assert.deepEqual(clone(page.bxs), [[65, 255, 500, 850, 935]]);
+    assert.deepEqual(clone(page.cxs), [{ cs: [100, 480], xs: { x1: 65, x2: 935 }, restSplitXs: [500], tacetXs: [700] }]);
+    assert.deepEqual(h.c.msc_wz$$module$synpdf.maatloper.box, { left: 255, top: 100, width: 245, height: 380 });
+    assert.equal(h.overlays[0].children[0].attributes.points, '65,100 935,100 935,480 65,480');
+    assert.deepEqual(h.snapshot(), before);
+    h.key('z', { ctrlKey: true });
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1]), oldPage);
+    assert.deepEqual(h.snapshot(), before);
+    assert.equal(h.overlays.length, 0);
+    h.click(65, 100); h.click(935, 480);
+    h.key('Escape');
+    assert.equal(h.overlays.length, 0);
+    assert.equal(await h.c.YubSyncLiveEdit.prepareSubmission(), true);
+    assert.deepEqual(JSON.parse(h.requests[0].values.metric_arr_data)[1].bxs, [[65, 255, 500, 850, 935]]);
+});
+
+test('W keeps compact full-score systems out of the single-staff fitter', () => {
+    const h = setup(); usePlayerGeometry(h);
+    h.c.yubsyncMetricContext.partId = '39';
+    const page = h.c.deMetriek$$module$synpdf[1];
+    page.bxs[0] = [50, 155, 420, 800, 950];
+    h.key('w'); h.drag(45, 95, 955, 177);
+    assert.deepEqual(clone(page.bxs[0]), [45, 155, 420, 800, 955]);
+    assert.deepEqual(clone(page.cxs[0].cs), [95, 177]);
+    assert.equal(h.c.msc_wz$$module$synpdf.maatloper.box.height, 82);
+});
+
+test('Shift+W uses the exact dragged rectangle on page two, keeping wrapped measures', () => {
+    const h = setup({ pageCount: 2 }); usePlayerGeometry(h);
+    const metrics = h.c.deMetriek$$module$synpdf;
+    metrics[1].bxs[0][2] = -950;
+    metrics[2].bxs[0][0] = -50;
+    h.c.BarlineDetectV2.buildRenderGeometry = () => assert.fail('Exact redraw should bypass fitting');
+    const before = h.snapshot();
+    h.key('W', { shiftKey: true });
+    h.drag(925, 749, 70, 698);
+    assert.deepEqual(clone(metrics[2].bxs), [[-70, 500, 925]]);
+    assert.deepEqual(clone(metrics[2].cxs[0].cs), [98, 149]);
+    assert.equal(h.overlays[0].style.top, '600px');
+    assert.equal(h.c.deMaten$$module$synpdf[1].linkedBoxes[0].y, 698);
+    assert.deepEqual(h.snapshot(), before);
+});
+
+test('W still detects single-staff bars and falls back to the drawn corners if fitting fails', () => {
+    const h = setup(); usePlayerGeometry(h);
+    const page = h.c.deMetriek$$module$synpdf[1];
+    h.c.BarlineDetectV2.findBarLinesV2 = () => [230, 435, 720];
+    h.key('w'); h.click(55, 98, true); h.click(920, 142, true);
+    assert.deepEqual(clone(page.bxs), [[55, 230, 435, 720, 920]]);
+    h.c.BarlineDetectV2.buildRenderGeometry = () => null;
+    h.click(60, 90); h.click(910, 150);
+    assert.deepEqual(clone(page.cxs[0].cs), [90, 150]);
+    assert.deepEqual(clone(page.bxs), [[60, 230, 435, 720, 910]]);
 });
 
 test('Q mouse clicks immediately update the loaded array and split the current player highlight', () => {
