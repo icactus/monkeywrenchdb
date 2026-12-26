@@ -852,9 +852,14 @@ function removeBarlinesInSplitDrag(event) {
 
         cxsBxsData[pagenum].bxs[j] = bxs_group.filter(function (barlineX) {
             const absX = Math.abs(barlineX);
-            if (absX < minX || absX > maxX) {
-                return true;
-            }
+            const system = cxsBxsData[pagenum].cxs[j];
+            const cnn = window.SynpdfFullScoreCnn;
+            const path = cnn?.getBarlinePath(system, absX, cxsBxsData[0]);
+            if (path) {
+                const xs = [minY, maxY].map(y => cnn.barlineXAtY(system, absX, y, cxsBxsData[0]));
+                path.ys.forEach((y, i) => { if (y > minY && y < maxY) xs.push(path.xs[i]); });
+                if (Math.max(...xs) < minX || Math.min(...xs) > maxX) return true;
+            } else if (absX < minX || absX > maxX) return true;
 
             const hitBounds = getSystemHitBounds(pagenum, j, cs_group, absX);
             const intersectsY = !(hitBounds.bottom < minY || hitBounds.top > maxY);
@@ -1013,9 +1018,10 @@ function SplitgenerateCoordinates(clickCoords, clickEvent) {
 
             for (let i = 0; i < bxs_group.length; i++) {
                 const boundary = Math.abs(bxs_group[i]);
-                if (boundary < x) {
+                const edge = window.SynpdfFullScoreCnn?.barlineXAtY(cxsBxsData[pagenum].cxs[j], boundary, y, cxsBxsData[0]) ?? boundary;
+                if (edge < x) {
                     closestLeft = boundary;
-                } else if (boundary > x) {
+                } else if (edge > x) {
                     closestRight = boundary;
                     break;
                 }
@@ -1063,11 +1069,13 @@ function handleSplitMark(event) {
     var x = point.x;
     var y = Math.round(point.y);
 
+    const edgeX = (j, bar) => window.SynpdfFullScoreCnn?.barlineXAtY(
+        cxsBxsData[pagenum].cxs[j], bar, y, cxsBxsData[0]) ?? Math.abs(bar);
     let clickingWrappedBarline = false;
     for (let j = 0; j < cxsBxsData[pagenum].cxs.length; j++) {
         let hitBounds = getSystemHitBounds(pagenum, j, cxsBxsData[pagenum].cxs[j].cs, x);
         if (y >= hitBounds.top && y <= hitBounds.bottom) {
-            if (cxsBxsData[pagenum].bxs[j].some(bar => bar < 0 && Math.abs(x - Math.abs(bar)) <= 10)) {
+            if (cxsBxsData[pagenum].bxs[j].some(bar => bar < 0 && Math.abs(x - edgeX(j, bar)) <= 10)) {
                 clickingWrappedBarline = true;
             }
             break;
@@ -1090,7 +1098,7 @@ function handleSplitMark(event) {
             for (let i = 0; i < bxs_group.length; i++) {
                 let barlineX = Math.abs(bxs_group[i]); // Handle already-negative values
 
-                if (Math.abs(x - barlineX) <= 10) {
+                if (Math.abs(x - edgeX(j, barlineX)) <= 10) {
                     // Determine if we're marking or unmarking
                     const isMarking = bxs_group[i] >= 0;
 
@@ -2418,8 +2426,9 @@ function addRemoveBxs$$module$synpdf(event, options) {
 
             // Check each bxs value
             for (let i = 0; i < cxsBxsData[pagenum].bxs[j].length; i++) {
-                // If the click is within 5 pixels left or right of the bxs value
-                if (Math.abs(x - cxsBxsData[pagenum].bxs[j][i]) <= 5) {
+                const bar = cxsBxsData[pagenum].bxs[j][i];
+                const edge = window.SynpdfFullScoreCnn?.barlineXAtY(cxsBxsData[pagenum].cxs[j], bar, y, cxsBxsData[0]) ?? bar;
+                if (Math.abs(x - edge) <= 5) {
                     // Remove the value from the array
                     removedX = Math.abs(cxsBxsData[pagenum].bxs[j][i]);
                     cxsBxsData[pagenum].bxs[j].splice(i, 1);

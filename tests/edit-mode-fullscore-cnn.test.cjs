@@ -370,6 +370,86 @@ test('refineLeftBoundary snaps x1 past left-margin instrument labels onto the pr
     assert(Math.abs(refinedX1 - xLeftBar) <= 2, `expected refined x1 near ${xLeftBar}, got ${refinedX1}`);
 });
 
+test('level staves with sheared barlines keep the heavy opening stroke beyond the part names', async () => {
+    const mod = loadFullScoreModule();
+    const w = 1200, h = 1400, sp = 10;
+    const gray = new Uint8Array(w * h).fill(255);
+    const staves = [];
+    const drift = y => (y - 670) * 0.03;
+    for (let top = 100; top <= 1200; top += 100) {
+        for (let y = top; y <= top + 40; y += sp) {
+            drawLine(gray, w, h, 260 + drift(y), y, 1080 + drift(y), y);
+        }
+        // Dense, aligned text strokes stop at each staff, unlike the system bar.
+        for (let x = 80; x <= 216; x += 8) drawLine(gray, w, h, x, top, x, top + 40, 4);
+        staves.push({ x1: 80, x2: 1080 + drift(top + 20), ltop: top, rtop: top,
+            lbot: top + 40, rbot: top + 40, sp });
+    }
+    for (const x of [260, 600, 1080]) {
+        drawLine(gray, w, h, x + drift(100), 100, x + drift(1240), 1240, x === 260 ? 6 : 2);
+    }
+    const result = await mod.detectFullScoreGroupsAsync(gray, w, h, [staves], {
+        barlinePredictFn: async (_, count) => new Float32Array(count).fill(1)
+    });
+    const [sys] = result.cxs;
+    const [bars] = result.bxs;
+    assert.equal(bars.length, 3);
+    for (const [i, center] of [260, 600, 1080].entries()) {
+        assert(Math.abs(bars[i] - center) <= 2, String(bars));
+        for (const y of [100, 670, 1240]) {
+            const x = mod.barlineXAtY(sys, bars[i], y, w);
+            assert(Math.abs(x - (center + drift(y))) <= 2, 'x=' + x + ' at y=' + y);
+        }
+    }
+    assert.equal(sys.xs.x1, bars[0]);
+    assert.equal(sys.xs.x2, bars.at(-1));
+});
+
+test('Edit Mode draws and edits the saved contour after scaling, including split measures', () => {
+    const cnn = loadFullScoreModule();
+    const elements = [];
+    const sys = {
+        cs: [50, 270], xs: { x1: 50, x2: 550 },
+        autoFullScore: { width: 1200, barlineXs: { 600: [570, 610, 600] },
+            staves: [100, 300, 500].map(y => ({ cs: [y, y + 40], xs: { x1: 100, x2: 1100 } })) }
+    };
+    const metrics = [600, { cxs: [sys], bxs: [[50, 150, -300, 550]] }];
+    const ctx = vm.createContext({
+        SynpdfFullScoreCnn: cnn, deMetriek$$module$synpdf: metrics,
+        deMaten$$module$synpdf: [], deTijden$$module$synpdf: [], opt$$module$synpdf: { advncd: true },
+        $(name) {
+            if (name === '.maten') return { remove() {} };
+            if (name === '#notation') return { append(el) { elements.push(el); } };
+            return { css(style) { Object.assign(this, style); return this; } };
+        },
+        document: { getElementById: () => ({ value: '1' }) },
+        getNotationPoint: e => e, getSystemHitBounds: () => ({ top: 50, bottom: 270 }),
+        MetricStore: { getMetricData: () => metrics, setMetricData() {} },
+        SynpdfCorrectionTools: { updateAcceptedBarlinesForPage() {} }, requestRefresh() {}
+    });
+    ctx.window = ctx;
+    function load(file, functions) {
+        const source = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode', file), 'utf8');
+        for (const name of functions) {
+            const start = source.indexOf('function ' + name + '(');
+            vm.runInContext(source.slice(start, source.indexOf('\n}', start) + 2), ctx);
+        }
+    }
+    load('synpdf-edit-mode.js', ['knip$$module$synpdf', 'markNarrowMeasure$$module$synpdf', 'maatStrepen$$module$synpdf']);
+    load('edit-mode-tools.js', ['addRemoveBxs$$module$synpdf']);
+    ctx.knip$$module$synpdf({}, metrics[1], 800);
+    ctx.maatStrepen$$module$synpdf();
+    assert.equal(elements.length, 3);
+    assert.equal(elements[1].width, 155); // interior bow reaches x=305
+    assert.equal(elements[2].left, 283); // extrapolated to the top of the first staff
+    assert(elements[1].clipPath.includes('155px 110px'));
+    assert(elements[2].clipPath.includes('22px 110px'));
+    assert.equal(cnn.barlineXAtY(sys, 150, 60, 600), 150, 'inserted bar stays independent');
+    metrics[1].bxs[0][2] = 300;
+    ctx.addRemoveBxs$$module$synpdf({ x: 285, y: 60 });
+    assert.deepEqual(metrics[1].bxs[0], [50, 150, 550]);
+});
+
 test('findOpenStaffEndBoundary trims open-staff courtesy key/time signature tails without trimming closed systems', () => {
     const mod = loadFullScoreModule();
     const gw = 1200, gh = 800, sp = 10;

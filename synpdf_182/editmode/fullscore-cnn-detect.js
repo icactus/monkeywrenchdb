@@ -4,7 +4,7 @@
  *   Stage 1: fullscore-break-cnn.onnx (96x64x1 slope-deskewed dual-edge 3-band adjacent-staff system grouping)
  *   Stage 2: Skew- & wobble-tracking Viterbi DP candidate generator + fullscore-barline-cnn.onnx (128x32x3 seam-aligned mean/max/staff-mask CNN)
  *
- * Mirrors scripts/fullscore_cnn_common.py 1:1 for sub-pixel numerical parity.
+ * CNN inputs mirror scripts/fullscore_cnn_common.py. Edit Mode also tracks system edges and retains display paths.
  */
 (function (global) {
     'use strict';
@@ -1018,7 +1018,85 @@
         return hits / staves.length;
     }
 
-    function refineLeftBoundary(gray, gw, gh, staves, bounds) {
+    // A scan can shear vertically even when all five staff lines are level.
+    // Follow the opening/closing stroke through alternating staff and gap bands
+    // without forcing it to be perpendicular to the staves.
+    function traceSystemEdge(gray, gw, gh, staves, bounds, left) {
+        var sp = bounds.sp, n = staves.length;
+        if (n < 2) return null;
+        var reach = Math.max(3 * sp, 0.035 * (bounds.yBot - bounds.yTop));
+        var start = Math.max(1, Math.floor((left ? bounds.x1 : bounds.x2) - reach));
+        var end = Math.min(gw - 2, Math.ceil(left
+            ? Math.min(bounds.x2 - 4 * sp, bounds.x1 + Math.min(0.32 * gw, 40 * sp))
+            : bounds.x2 + reach));
+        var width = end - start + 1;
+        if (width < 3) return null;
+
+        var bands = [], back = [], prev = new Float32Array(width);
+        var radius = Math.max(1, Math.round(0.35 * sp));
+        var step = Math.max(2, Math.ceil(0.25 * sp));
+        for (var k = 0; k < 2 * n - 1; k++) {
+            var st = staves[k >> 1], gap = k % 2;
+            var ink = new Float32Array(width);
+            for (var i = 0; i < width; i++) {
+                var x = start + i;
+                var lines = interpStaffAtX(st, x);
+                var top = gap ? lines.bot : lines.top;
+                var bot = gap ? interpStaffAtX(staves[(k >> 1) + 1], x).top : lines.bot;
+                for (var j = 0; j < 13; j++) {
+                    var y = Math.round(top + (bot - top) * (0.1 + 0.8 * j / 12));
+                    if (y >= 0 && y < gh && gray[y * gw + x] <= 200) ink[i]++;
+                }
+            }
+            bands.push(ink);
+            var next = new Float32Array(width), offsets = new Int16Array(width);
+            for (var p = 0; p < width; p++) {
+                // Prefer the center of a heavy continuous stroke to a thin
+                // parallel bracket, but retain evidence for one-pixel rules.
+                var support = 0;
+                for (var r = 1; r <= radius; r++) {
+                    support += Math.min(ink[p - r] || 0, ink[p + r] || 0);
+                }
+                var best = prev[p];
+                for (var d = Math.max(-step, -p); d <= Math.min(step, width - 1 - p); d++) {
+                    var score = prev[p + d] - 3 * d * d / (step * step);
+                    if (score > best) { best = score; offsets[p] = d; }
+                }
+                next[p] = best + ink[p] + 0.5 * support / radius;
+            }
+            back.push(offsets);
+            prev = next;
+        }
+
+        var pos = 0;
+        for (var q = 1; q < width; q++) if (prev[q] > prev[pos]) pos = q;
+        var xs = new Array(n), staffHits = 0, gapHits = 0, before = 0, after = 0;
+        for (var b = bands.length - 1; b >= 0; b--) {
+            if (b % 2) {
+                if (bands[b][pos] >= 9) gapHits++;
+            } else {
+                if (bands[b][pos] >= 10) staffHits++;
+                var bx = xs[b >> 1] = start + pos;
+                var one = [staves[b >> 1]];
+                before += staffLinePresence(gray, gw, gh, one, bx - 4.5 * sp, bx - 0.8 * sp);
+                after += staffLinePresence(gray, gw, gh, one, bx + 0.6 * sp, bx + 5 * sp);
+            }
+            pos += back[b][pos];
+        }
+        if (staffHits < 0.70 * n) return null;
+        // Closing strokes can stop between instrument families. Require every
+        // staff to end on ink at the traced x before relaxing the gap check.
+        if (gapHits < 0.55 * (n - 1) && (left || staffHits !== n ||
+            !staves.every(function (st, index) { return Math.abs(st.x2 - xs[index]) <= 0.6 * sp; }))) return null;
+        // Reject interior measures, outer brackets and vertical text strokes.
+        if ((left ? before : after) > 0.40 * n || (left ? after : before) < 0.55 * n) return null;
+        return xs;
+    }
+
+    function refineLeftBoundary(gray, gw, gh, staves, bounds, path) {
+        if (path === undefined) path = traceSystemEdge(gray, gw, gh, staves, bounds, true);
+        if (path) return medianNum(path);
+        // Keep the straight-spine fallback for short systems and faint scans.
         var K = staves.length;
         if (K === 0) return bounds.x1;
         var sp = bounds.sp, slope = bounds.slope, yMid = bounds.yMid;
@@ -1143,7 +1221,10 @@
         var K = staves.length;
         if (K === 0) return { bounds: null, candidates: [] };
         var bounds = computeSystemBounds(staves);
-        bounds.x1 = refineLeftBoundary(gray, gw, gh, staves, bounds);
+        bounds.leftXs = traceSystemEdge(gray, gw, gh, staves, bounds, true);
+        bounds.rightXs = traceSystemEdge(gray, gw, gh, staves, bounds, false);
+        bounds.x1 = refineLeftBoundary(gray, gw, gh, staves, bounds, bounds.leftXs);
+        if (bounds.rightXs) bounds.x2 = medianNum(bounds.rightXs);
         var x1 = bounds.x1, x2 = bounds.x2, sp = bounds.sp, slope = bounds.slope, yMid = bounds.yMid;
         if (x2 - x1 < Math.max(24.0, 4.0 * sp)) return { bounds: bounds, candidates: [] };
 
@@ -1574,6 +1655,44 @@
         return { x1: x1, x2: x2, ltop: ltop, rtop: rtop, lbot: lbot, rbot: rbot, sp: sp };
     }
 
+    // Member staves and paths stay in detection pixels when metrics are scaled.
+    function getBarlinePath(system, x, targetWidth) {
+        var meta = system.autoFullScore;
+        if (!meta || !meta.barlineXs || !meta.width || !Array.isArray(meta.staves)) return null;
+        var ratio = (targetWidth || meta.width) / meta.width;
+        var raw = meta.barlineXs[Math.round(Math.abs(x) / ratio)];
+        if (!Array.isArray(raw) || raw.length < 2 || raw.length !== meta.staves.length) return null;
+        var xs = [], ys = [], top, bot;
+        for (var i = 0; i < raw.length; i++) {
+            var staff = memberStaffToGeom(meta.staves[i], ratio);
+            if (!staff || !Number.isFinite(raw[i])) return null;
+            var sx = raw[i] * ratio;
+            var lines = interpStaffAtX(staff, sx);
+            xs.push(sx);
+            if (i === 0) top = lines.top;
+            if (i === raw.length - 1) bot = lines.bot;
+            var mid = (lines.top + lines.bot) / 2;
+            if (i && mid <= ys[i - 1]) return null;
+            ys.push(mid);
+        }
+        // Extend the first and last segments to the outside staff lines.
+        var last = xs.length - 1;
+        function extend(i, j, y) {
+            return xs[i] + (xs[j] - xs[i]) * (y - ys[i]) / (ys[j] - ys[i]);
+        }
+        var xTop = extend(0, 1, top), xBot = extend(last, last - 1, bot);
+        xs.unshift(xTop);
+        ys.unshift(top);
+        xs.push(xBot);
+        ys.push(bot);
+        return { xs: xs, ys: ys };
+    }
+
+    function barlineXAtY(system, x, y, width) {
+        var path = getBarlinePath(system, x, width);
+        return path ? interp1DClamped(y, path.ys, path.xs) : Math.abs(x);
+    }
+
     function splitMemberStavesAtY(system, splitY, targetWidth) {
         if (!system || !system.autoFullScore || !Array.isArray(system.autoFullScore.staves) || system.autoFullScore.staves.length < 2) {
             return null;
@@ -1775,7 +1894,7 @@
 
             // Check for open-staff courtesy key/time signature ending at x2
             var accXs = accepted.map(function (a) { return a.x; });
-            var trimX = findOpenStaffEndBoundary(gray, gw, gh, plan.group.staves, bounds, accXs);
+            var trimX = bounds.rightXs ? null : findOpenStaffEndBoundary(gray, gw, gh, plan.group.staves, bounds, accXs);
             if (trimX !== null) {
                 var roundedTrim = Math.round(trimX);
                 bounds.x2 = roundedTrim;
@@ -1785,9 +1904,19 @@
                 sysObj = buildFullScoreSystemObject(plan.group.staves, bounds, gw, plan.group);
             }
 
+            // Keep bxs numeric for editing, ordering and split markers. Key the
+            // paths by their original x so inserts/deletes cannot reassign them.
             var barlines = [xLeft];
-            for (var bi = 0; bi < accepted.length; bi++) barlines.push(accepted[bi].x);
+            var paths = {};
+            if (bounds.leftXs) paths[xLeft] = bounds.leftXs;
+            for (var bi = 0; bi < accepted.length; bi++) {
+                var bar = accepted[bi];
+                barlines.push(bar.x);
+                paths[bar.x] = plan.candidates[scored.indexOf(bar)].seamXs.map(Math.round);
+            }
             barlines.push(xRight);
+            if (bounds.rightXs) paths[xRight] = bounds.rightXs;
+            if (plan.group.staves.length > 1) sysObj.autoFullScore.barlineXs = paths;
 
             cxs.push(sysObj);
             bxs.push(barlines);
@@ -1841,6 +1970,8 @@
         extractFullScoreBarlinePatch: extractFullScoreBarlinePatch,
         predictBreaksAsync: predictBreaksAsync,
         predictBarlinesAsync: predictBarlinesAsync,
+        getBarlinePath: getBarlinePath,
+        barlineXAtY: barlineXAtY,
         splitMemberStavesAtY: splitMemberStavesAtY,
         mergeMemberStaves: mergeMemberStaves,
         getMemberStaffGaps: getMemberStaffGaps,

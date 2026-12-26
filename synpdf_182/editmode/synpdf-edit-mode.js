@@ -744,56 +744,46 @@ function knip$$module$synpdf(a, b, c) {
         var g = f[0];
         var p = f[f.length - 1];
         var m = b[e];
+        var paths = system.autoFullScore?.barlineXs && typeof SynpdfFullScoreCnn !== 'undefined'
+            ? m.map(function (bar) {
+                var path = SynpdfFullScoreCnn.getBarlinePath(system, bar, deMetriek$$module$synpdf[0]);
+                if (path && c) path.ys = path.ys.map(function (y) { return y + c; });
+                return path;
+            }) : null;
         for (f = 0; f < m.length - 1; ++f) {
             // Use absolute values for coordinates (negative = split marker)
             var n = Math.abs(m[f]);
             var l = Math.abs(m[f + 1]);
-            var topLeft = interpolateSystemLine(system, 0, n);
-            var topRight = interpolateSystemLine(system, 0, l);
-            var bottomLeft = interpolateSystemLine(system, system.cs.length - 1, n);
-            var bottomRight = interpolateSystemLine(system, system.cs.length - 1, l);
+            var leftPath = paths && paths[f], rightPath = paths && paths[f + 1];
+            var topLeft = interpolateSystemLine(system, 0, leftPath ? leftPath.xs[0] : n);
+            var topRight = interpolateSystemLine(system, 0, rightPath ? rightPath.xs[0] : l);
+            var bottomLeft = interpolateSystemLine(system, system.cs.length - 1, leftPath ? leftPath.xs.at(-1) : n);
+            var bottomRight = interpolateSystemLine(system, system.cs.length - 1, rightPath ? rightPath.xs.at(-1) : l);
             if ([topLeft, topRight, bottomLeft, bottomRight].some(function (v) { return typeof v !== "number"; })) {
                 topLeft = topRight = g;
                 bottomLeft = bottomRight = p;
             }
             var boxTop = Math.min(topLeft, topRight, bottomLeft, bottomRight);
             var boxBottom = Math.max(topLeft, topRight, bottomLeft, bottomRight);
-
-            // If LEFT barline is negative, this is a continuation segment
-            // Add it to the previous measure's linkedBoxes instead of creating new entry
-            if (m[f] < 0 && deMaten$$module$synpdf.length > 0) {
-                var prevMeasure = deMaten$$module$synpdf[deMaten$$module$synpdf.length - 1];
-                if (!prevMeasure.linkedBoxes) {
-                    prevMeasure.linkedBoxes = [];
-                }
-                prevMeasure.linkedBoxes.push({
-                    x: n,
-                    y: boxTop,
-                    w: l - n,
-                    h: boxBottom - boxTop,
-                    ytl: topLeft,
-                    ytr: topRight,
-                    ybl: bottomLeft,
-                    ybr: bottomRight
-                });
-                prevMeasure.split = true;  // Mark as split
-                continue;  // Don't create separate deMaten entry
+            var box = {
+                x: n, y: boxTop, w: l - n, h: boxBottom - boxTop,
+                ytl: topLeft, ytr: topRight, ybl: bottomLeft, ybr: bottomRight
+            };
+            if (leftPath || rightPath) {
+                box.leftPath = leftPath;
+                box.rightPath = rightPath;
             }
 
-            // Normal measure - create new deMaten entry
-            // Mark as split if RIGHT barline is negative (first half of split)
-            var isSplit = m[f + 1] < 0;
-            deMaten$$module$synpdf.push({
-                x: n,
-                y: boxTop,
-                w: l - n,
-                h: boxBottom - boxTop,
-                ytl: topLeft,
-                ytr: topRight,
-                ybl: bottomLeft,
-                ybr: bottomRight,
-                split: isSplit
-            })
+            // A negative left barline continues the preceding measure.
+            if (m[f] < 0 && deMaten$$module$synpdf.length > 0) {
+                var prevMeasure = deMaten$$module$synpdf[deMaten$$module$synpdf.length - 1];
+                if (!prevMeasure.linkedBoxes) prevMeasure.linkedBoxes = [];
+                prevMeasure.linkedBoxes.push(box);
+                prevMeasure.split = true;
+            } else {
+                box.split = m[f + 1] < 0;
+                deMaten$$module$synpdf.push(box);
+            }
         }
     }
     for (e = deTijden$$module$synpdf.length; e < deMaten$$module$synpdf.length; ++e) deTijden$$module$synpdf.push({
@@ -2704,57 +2694,36 @@ function markNarrowMeasure$$module$synpdf(element, measure) {
 }
 
 function maatStrepen$$module$synpdf() {
-    $(".maten").remove();
-    if (opt$$module$synpdf.advncd)
-        for (var a = 0; a < deMaten$$module$synpdf.length; ++a) {
-            var b = deMaten$$module$synpdf[a];
-            // Use purple for split measures, otherwise alternating green/blue
-            var bgColor = b.split
-                ? "rgba(180, 100, 255, 0.35)"  // Light purple for split measures
-                : (a & 1 ? "rgba(0,255,0,0.2)" : "rgba(0,0,255,0.2)");
-            var box = $('<div class="maten"/>').css({
-                background: bgColor,
-                left: b.x,
-                top: b.y,
-                width: b.w,
-                height: b.h
-            });
-            if ([b.ytl, b.ytr, b.ybl, b.ybr].every(function (v) { return typeof v === "number"; })) {
-                box.css({
-                    clipPath: 'polygon(' +
-                        '0px ' + (b.ytl - b.y) + 'px,' +
-                        b.w + 'px ' + (b.ytr - b.y) + 'px,' +
-                        b.w + 'px ' + (b.ybr - b.y) + 'px,' +
-                        '0px ' + (b.ybl - b.y) + 'px)'
+    function drawMeasure(b, color) {
+        // A clip path cannot paint beyond its element. Enclose both complete
+        // edges while leaving the measure's logical x and width unchanged.
+        var left = b.leftPath || { xs: [b.x, b.x], ys: [b.ytl, b.ybl] };
+        var right = b.rightPath || { xs: [b.x + b.w, b.x + b.w], ys: [b.ytr, b.ybr] };
+        var x0 = Math.min(...left.xs, ...right.xs);
+        var x1 = Math.max(...left.xs, ...right.xs);
+        var element = $('<div class="maten"/>').css({
+            background: color, left: x0, top: b.y, width: x1 - x0, height: b.h
+        });
+        if ([b.ytl, b.ytr, b.ybl, b.ybr].every(Number.isFinite)) {
+            function points(edge, top, bottom) {
+                return edge.xs.map(function (x, i) {
+                    var y = i === 0 ? top : i === edge.xs.length - 1 ? bottom : edge.ys[i];
+                    return (x - x0) + 'px ' + (y - b.y) + 'px';
                 });
             }
-            markNarrowMeasure$$module$synpdf(box, b);
-            $("#notation").append(box);
-
-            // Also draw linkedBoxes for split measures (second half)
-            if (b.linkedBoxes) {
-                for (var i = 0; i < b.linkedBoxes.length; i++) {
-                    var lbox = b.linkedBoxes[i];
-                    var linkedEl = $('<div class="maten"/>').css({
-                        background: "rgba(180, 100, 255, 0.35)",  // Purple for linked boxes
-                        left: lbox.x,
-                        top: lbox.y,
-                        width: lbox.w,
-                        height: lbox.h
-                    });
-                    if ([lbox.ytl, lbox.ytr, lbox.ybl, lbox.ybr].every(function (v) { return typeof v === "number"; })) {
-                        linkedEl.css({
-                            clipPath: 'polygon(' +
-                                '0px ' + (lbox.ytl - lbox.y) + 'px,' +
-                                lbox.w + 'px ' + (lbox.ytr - lbox.y) + 'px,' +
-                                lbox.w + 'px ' + (lbox.ybr - lbox.y) + 'px,' +
-                                '0px ' + (lbox.ybl - lbox.y) + 'px)'
-                        });
-                    }
-                    $("#notation").append(linkedEl);
-                }
-            }
+            var polygon = points(left, b.ytl, b.ybl).reverse().concat(points(right, b.ytr, b.ybr));
+            element.css({ clipPath: 'polygon(' + polygon.join(',') + ')' });
         }
+        markNarrowMeasure$$module$synpdf(element, b);
+        $("#notation").append(element);
+    }
+    $(".maten").remove();
+    if (!opt$$module$synpdf.advncd) return;
+    var purple = "rgba(180, 100, 255, 0.35)";
+    deMaten$$module$synpdf.forEach(function (measure, index) {
+        drawMeasure(measure, measure.split ? purple : (index & 1 ? "rgba(0,255,0,0.2)" : "rgba(0,0,255,0.2)"));
+        if (measure.linkedBoxes) measure.linkedBoxes.forEach(function (linked) { drawMeasure(linked, purple); });
+    });
 }
 
 function drawStaffLines$$module$synpdf() {
