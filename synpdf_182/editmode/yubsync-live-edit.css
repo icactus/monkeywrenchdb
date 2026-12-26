@@ -139,6 +139,12 @@ body > section2 { flex: 1; min-height: 60vh; height: auto; }
 #addnewrecordingform input[type="submit"] { width: 100%; margin-top: 24px; padding: 12px; font-size: 15px; font-weight: 600; background: var(--home-teal); color: var(--home-on-teal); border: none; }
 #addnewrecordingform input[type="submit"]:disabled { opacity: .5; cursor: default; }
 #yubsync-submit-status { margin-top: 12px; font-size: 13px; }
+#yubsync-resume-sync {
+    width: 100%; padding: 11px; border: 1px solid var(--home-strong-line); border-radius: 6px;
+    background: var(--home-surface); color: var(--home-ink); font-weight: 600; cursor: pointer;
+}
+#yubsync-resume-sync:enabled:hover { background: var(--home-teal-soft); }
+#yubsync-resume-sync:disabled { opacity: .5; cursor: default; }
 @media screen and (max-width: 767px) {
     #yubsync-site-header { flex-wrap: wrap; gap: 12px; padding: 12px 16px; }
     .yubsync-brand { gap: 8px; }

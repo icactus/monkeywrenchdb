@@ -14,7 +14,7 @@ function definition(name, source = core) {
 }
 function setup({ sync = true, pending = false, confirm = true } = {}) {
     const calls = [];
-    const jq = { css() { return this; }, attr() { return this; }, html() { return this; }, toggle() { return this; }, prop(key, value) { calls.push([key, value]); return this; } };
+    const jq = { blur() {}, css() { return this; }, attr() { return this; }, html() { return this; }, toggle() { return this; }, prop(key, value) { calls.push([key, value]); return this; } };
     const c = vm.createContext({
         window: { confirm(message) { calls.push(['confirm', message]); return confirm; } }, $: selector => Object.assign(Object.create(jq), {
             toggle(value) { calls.push(['toggle', selector, value]); return this; },
@@ -356,8 +356,7 @@ test('resuming an early ending removes its closing marker before recording more 
     assert.equal(c.demix$$module$synpdf, 6);
 });
 
-test('the End sync here button enables submission for a selected section', () => {
-    const { c } = earlyEndingFixture();
+function bindGuidance(c) {
     const elements = new Map();
     function element(id) {
         if (!elements.has(id)) elements.set(id, {
@@ -371,7 +370,9 @@ test('the End sync here button enables submission for a selected section', () =>
     c.confirm = c.window.confirm;
     c.window = c;
     c.document = { getElementById: element };
-    c.addEventListener = () => {};
+    const events = {};
+    c.addEventListener = (name, handler) => { events[name] = handler; };
+    c.elmed$$module$synpdf.pauseVideo = () => {};
     c.setInterval = () => {};
     c.deMetriek$$module$synpdf = [];
     c.pdfDoc$$module$synpdf = { numPages: 4 };
@@ -379,6 +380,72 @@ test('the End sync here button enables submission for a selected section', () =>
     c.yubsyncLoadedVideoId = c.opt$$module$synpdf.yubvid = 'abcdefghijk';
     c.yubchk$$module$synpdf = true;
     vm.runInContext(tools.slice(tools.indexOf('(function bindYubSyncGuidance()')), c);
+    return { element, events };
+}
+
+test('Resume syncing discards only the final B after rewind, saves the draft and enables Backspace', () => {
+    const { c, calls } = setup();
+    renderPage(c); c.addDummySys$$module$synpdf();
+    c.deTijden$$module$synpdf = [{ t: 0, mix: 0 }, { t: 2, mix: 1 }];
+    c.offset$$module$synpdf = 4.8;
+    c.detix$$module$synpdf = c.demix$$module$synpdf = c.lastSynced$$module$synpdf = 1;
+    const { element } = bindGuidance(c), resume = element('yubsync-resume-sync');
+    const edits = c.deMetriek$$module$synpdf;
+    c.elmed$$module$synpdf.getCurrentTime = () => 10;
+    assert.equal(resume.hidden, true);
+    c.msc_wz$$module$synpdf.keySync('b');
+    assert.equal(c.demix$$module$synpdf, 0);
+    assert.equal(resume.hidden, false);
+    assert.equal(resume.disabled, false);
+    element('year').value = '2026';
+    let saved;
+    c.YubSyncProgress = { save() {
+        saved = { times: clone(c.deTijden$$module$synpdf), sync: c.opt$$module$synpdf.synbox };
+    } };
+    resume.listeners.click();
+    assert.equal(c.demix$$module$synpdf, 1);
+    assert.equal(c.detix$$module$synpdf, 1);
+    assert.equal(c.lastSynced$$module$synpdf, 1);
+    assert.equal(c.msc_wz$$module$synpdf.paused, true);
+    assert.equal(c.offset$$module$synpdf, 4.8);
+    assert.equal(c.deMetriek$$module$synpdf, edits);
+    assert.deepEqual(saved, { times: [{ t: 0, mix: 0 }, { t: 2, mix: 1 }], sync: 1 });
+    assert(calls.some(call => call[0] === 'seek' && Math.abs(call[2] - 6.81) < 1e-6));
+    assert.equal(element('synbox').checked, true);
+    assert.equal(element('yubsync-completion').hidden, true);
+    assert.equal(element('year').value, '2026');
+    assert.equal(c.YubSyncGuidance.canSubmit(), false);
+    resume.listeners.click();
+    assert.equal(c.lastSynced$$module$synpdf, 1, 'double click cannot remove another marker');
+    for (const name of ['keyDown', 'resetTiming']) vm.runInContext(definition(name + '$$module$synpdf'), c);
+    c.keyDown$$module$synpdf({ key: 'Backspace', preventDefault() {} });
+    assert.deepEqual(clone(c.deTijden$$module$synpdf), [{ t: 0, mix: 0 }]);
+});
+
+test('Resume syncing is unavailable during saving and after submission', () => {
+    const { c } = earlyEndingFixture();
+    const { element, events } = bindGuidance(c);
+    element('yubsync-end-here').listeners.click();
+    const resume = element('yubsync-resume-sync');
+    const before = clone(c.deTijden$$module$synpdf);
+    element('addnewrecordingform').getAttribute = () => 'true';
+    c.YubSyncGuidance.update();
+    assert.equal(resume.disabled, true);
+    resume.listeners.click();
+    element('addnewrecordingform').getAttribute = () => 'false';
+    c.YubSyncLiveEdit = { busy: true };
+    resume.listeners.click();
+    c.YubSyncLiveEdit.busy = false;
+    events['yubsync:submitted']();
+    assert.equal(resume.hidden, true);
+    resume.listeners.click();
+    assert.deepEqual(clone(c.deTijden$$module$synpdf), before);
+    assert.equal(c.opt$$module$synpdf.synbox, 0);
+});
+
+test('the End sync here button enables submission for a selected section', () => {
+    const { c } = earlyEndingFixture();
+    const { element } = bindGuidance(c);
     assert.equal(element('yubsync-end-here').hidden, false);
     assert.equal(element('yubsync-end-here').disabled, false);
     assert.equal(c.YubSyncGuidance.canSubmit(), false);
@@ -400,6 +467,11 @@ test('the End sync here button enables submission for a selected section', () =>
     assert.equal(element('yubsync-completion').hidden, false);
     assert.equal(element('yubsync-show-details').hidden, true);
     assert.equal(element('conductor_name').value, 'Practice performer');
+    element('yubsync-resume-sync').listeners.click();
+    assert.deepEqual(clone(c.deTijden$$module$synpdf), [{ t: 0, mix: 0 }, { t: 12, mix: 6 }]);
+    assert.equal(c.demix$$module$synpdf, 6);
+    assert.equal(c.opt$$module$synpdf.synbox, 1);
+    assert.equal(element('yubsync-completion').hidden, true);
 });
 
 test('sync information shows the current measure and duration, including before the first barline', () => {

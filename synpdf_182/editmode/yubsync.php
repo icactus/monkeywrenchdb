@@ -804,7 +804,7 @@ if ($yubsyncTutorial) {
             gap: 10px;
         }
     </style>
-    <link rel="stylesheet" href="yubsync-live-edit.css?v=16" />
+    <link rel="stylesheet" href="yubsync-live-edit.css?v=17" />
     <?php if ($yubsyncTutorial): ?>
     <link rel="stylesheet" href="yubsync-tutorial.css?v=15" />
     <?php endif; ?>
@@ -1053,7 +1053,7 @@ if ($yubsyncTutorial) {
             </div>
         </aside>
         <?php endif; ?>
-            <div id="notation"> </div>
+            <div id="notation" tabindex="-1"> </div>
             <aside id="yubsync-guide" role="status" aria-live="polite" hidden>
                 <button type="button" id="yubsync-guide-close" class="yubsync-overlay-close" aria-label="Close syncing tip" title="Close syncing tip">×</button>
                 <span id="yubsync-guide-eyebrow">GET STARTED</span>
@@ -1089,7 +1089,10 @@ if ($yubsyncTutorial) {
                         <input type="submit" value="Submit recording" disabled />
                         <div id="yubsync-submit-status" role="status" aria-live="polite"></div>
                     </form>
-                    <?php if ($yubsyncTutorial): ?>
+                    <?php if (!$yubsyncTutorial): ?>
+                    <button type="button" id="yubsync-resume-sync" hidden
+                        title="Remove the closing marker and return to the last timed measure">Resume syncing</button>
+                    <?php else: ?>
                     <div id="tutorial-results" hidden aria-live="polite"></div>
                     <button type="button" id="tutorial-try-again" hidden>Try again</button>
                     <?php endif; ?>
@@ -1241,7 +1244,7 @@ if ($yubsyncTutorial) {
     <?php if ($canSync): ?>
     <div id="yubsync-split-popup" role="status" aria-live="polite" hidden></div>
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
-    <script src="yubsync-tools.js?v=97"></script>
+    <script src="yubsync-tools.js?v=98"></script>
     <?php if (!$yubsyncTutorial): ?>
     <script src="yubsync-live-edit.js?v=17"></script>
     <script src="yubsync-progress.js?v=5"></script>

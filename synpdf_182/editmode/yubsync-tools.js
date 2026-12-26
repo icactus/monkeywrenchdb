@@ -735,6 +735,7 @@ document.getElementById('notation').addEventListener('wheel', scrollSyncScore, {
     const form = byId('addnewrecordingform');
     if (!offset || !guide || !completion || !form) return;
     const endHere = byId('yubsync-end-here');
+    const resume = byId('yubsync-resume-sync');
     const showDetails = byId('yubsync-show-details');
     const submit = form.querySelector('[type="submit"]');
     let loadingScore = false, loadingVideo = false, submitted = false;
@@ -760,6 +761,9 @@ document.getElementById('notation').addEventListener('wheel', scrollSyncScore, {
             finishing: recorded && !complete && !!get('opt')?.synbox && times[last]?.mix === boxes.length - 2 };
     }
     function canSubmit() { return state().complete && !submitted; }
+    function canResume(s) {
+        return s.complete && !submitted && !window.YubSyncLiveEdit?.busy && form.getAttribute('aria-busy') !== 'true';
+    }
     function text(id, value) {
         const element = byId(id);
         if (element.textContent !== value) element.textContent = value;
@@ -800,6 +804,10 @@ document.getElementById('notation').addEventListener('wheel', scrollSyncScore, {
         completion.hidden = !s.complete || completionDismissed;
         if (showDetails) showDetails.hidden = !s.complete || !completionDismissed || submitted;
         form.hidden = !s.complete || submitted;
+        if (resume) {
+            resume.hidden = form.hidden;
+            resume.disabled = !canResume(s);
+        }
         submit.disabled = !s.complete || submitted || form.getAttribute('aria-busy') === 'true';
         text('yubsync-completion-title', submitted ? 'Recording submitted' : 'Sync complete');
         text('yubsync-completion-eyebrow', s.endedHere ? 'SELECTED SECTION SYNCED' : 'ALL MEASURES SYNCED');
@@ -822,6 +830,22 @@ document.getElementById('notation').addEventListener('wheel', scrollSyncScore, {
         completionDismissed = false;
         update();
         byId('yubsync-completion-close')?.focus?.();
+    });
+    resume?.addEventListener('click', () => {
+        const s = state();
+        if (!canResume(s)) return;
+        // Completion rewinds the player. Backspace at the review cursor could
+        // erase the entire sync, so trim from the recorded stop marker instead.
+        window.lastSynced$$module$synpdf = s.last - 1;
+        get('opt').synbox = 1;
+        byId('synbox').checked = true;
+        get('syncChk')();
+        get('elmed').pauseVideo();
+        get('setPauseState')(true);
+        text('yubsync-submit-status', '');
+        window.YubSyncProgress?.save();
+        update();
+        byId('notation')?.focus?.({ preventScroll: true });
     });
     endHere?.addEventListener('click', () => {
         if (state().canEndHere) get('msc_wz').endSyncHere();
