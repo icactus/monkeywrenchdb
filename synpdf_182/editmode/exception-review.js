@@ -684,7 +684,7 @@
                                         ? `Auto-filled rest (${currentCount} bars)`
                                         : `Suggested multimeasure rest (${entry.c} bars)`),
                                 detail: isTacet
-                                    ? 'Detected a multimeasure rest bar with no readable numeral above it (likely TACET or smudged). Type the bar count and press Enter, or skip.'
+                                    ? 'Detected a multimeasure rest bar with no readable numeral above it (likely TACET or smudged). Type the bar count and press Enter, or press X to skip.'
                                     : (kind === 'mmr_verify'
                                         ? `Auto-split as ${currentCount} bars (${(prob * 100).toFixed(1)}% confidence). Press A to keep, X to revert to 1 bar, or type a different count.`
                                         : `Detected ${entry.c}-bar rest (${(prob * 100).toFixed(1)}% confidence, not auto-applied). Press A to apply ${entry.c}, X to ignore, or type a count.`)
@@ -1069,7 +1069,7 @@
                         let label, detail;
                         if (isTacet) {
                             label = 'Multimeasure rest (TACET / no number)';
-                            detail = 'Detected a multimeasure rest bar with no readable numeral above it (likely TACET or smudged). Type the bar count and press Enter, or skip.';
+                            detail = 'Detected a multimeasure rest bar with no readable numeral above it (likely TACET or smudged). Type the bar count and press Enter, or press X to skip.';
                         } else if (kind === 'mmr_verify') {
                             label = `Auto-filled rest (${currentCount} bars)`;
                             detail = `Auto-split as ${currentCount} bars (${(prob * 100).toFixed(1)}% confidence). Press A to keep, X to revert to 1 bar, or type a different count.`;
@@ -2851,9 +2851,10 @@
     function actSetRestCount(newCount) {
         const item = getActiveItem();
         if (!item || !MMR_KINDS.has(item.kind)) return;
-        clearTransientModes();
         const parsed = parseInt(String(newCount), 10);
         if (!Number.isInteger(parsed) || parsed < 1 || parsed > 299) return;
+        if (parsed === 1 && item.mmrCurrentCount === 1) return actConfirm();
+        clearTransientModes();
         const metrics = getMetrics();
         const beforeMetrics = snapshotMetricsForJumpRebase(metrics);
         const res = setRestSplitCountInMetrics(metrics, item.page, item.systemIndex, item.x0, item.x1, parsed);
@@ -4270,15 +4271,12 @@
             closeDialog();
             return;
         }
-        if (state.open && state.missedOnly && event.target?.classList?.contains('er-mmr-input') &&
-            event.key.toLowerCase() === 'x' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-            event.preventDefault();
-            event.stopImmediatePropagation();
-            actConfirm();
-            return;
-        }
-        if (typeof isEditorKeyboardInput === 'function' && isEditorKeyboardInput(event)) return;
-        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || event.keyCode === 229) return;
+        // Let X use the card's usual action while the rest count has focus.
+        // Manual rest marking on a barline card shares this input.
+        const restInputX = state.open && event.target?.classList?.contains('er-mmr-input') &&
+            event.key.toLowerCase() === 'x' && MMR_KINDS.has(getActiveItem()?.kind);
+        if (!restInputX && typeof isEditorKeyboardInput === 'function' && isEditorKeyboardInput(event)) return;
 
         if (!state.open) {
             if ((event.key === 'v' || event.key === 'V') && !window.opt$$module$synpdf?.synbox && isMetricsReady()) {
@@ -4313,6 +4311,7 @@
         } else if (lower === 'x' || key === 'Backspace') {
             event.preventDefault();
             event.stopImmediatePropagation();
+            if (lower === 'x' && event.repeat) return;
             if (state.pinnedItem && item.kind === 'borderline_reject' && !hasLiveBarNearItem(item)) actConfirm(true);
             else if (state.pinnedItem && item.kind === 'low_accept' && hasLiveBarNearItem(item)) actRemoveBarline();
             else if (item.kind === 'divisi_pair_check') actSplitNotDivisi();

@@ -434,6 +434,58 @@ test('multimeasure rest signals: auto-split suppression of narrow_measure, TACET
     assert.deepEqual(metrics[1].cxs[0].restSplitXs.filter(x => x > 420 && x < 900), [540, 660, 780]);
 });
 
+test('focused rest count accepts X or a single bar without saving a false detection', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/exception-review.js'), 'utf8');
+    const metrics = [1000, {
+        cxs: [{ cs: [10, 20, 30, 40, 50], xs: { x1: 10, x2: 810 }, restSplitXs: [510] }],
+        bxs: [[10, 210, 410, 510, 610, 810]],
+        reviewSignals: [{ mmr: [
+            { x0: 10, x1: 210, k: 'tacet' },
+            { x0: 210, x1: 410, k: 'tacet' },
+            { x0: 410, x1: 610, c: 2, auto: 1, p: 0.6 }
+        ] }]
+    }];
+    let saves = 0;
+    const ctx = {
+        window: { deMetriek$$module$synpdf: metrics },
+        document: { addEventListener() {}, getElementById() {}, dispatchEvent() {} },
+        CustomEvent: function () {},
+        MetricStore: { setMetricData() { saves++; } },
+        isEditorKeyboardInput: () => true
+    };
+    vm.runInNewContext(src.replace('window.SynpdfExceptionReview = {',
+        'window.SynpdfExceptionReview = { state, handleKeydown, actSetRestCount, recomputeQueue, getActiveItem,'), ctx);
+    const api = ctx.window.SynpdfExceptionReview;
+    api.state.open = true;
+    api.recomputeQueue();
+    function press(key, options = {}) {
+        let consumed = false;
+        api.handleKeydown({
+            key, target: { classList: { contains: name => name === 'er-mmr-input' } },
+            preventDefault() { consumed = true; }, stopImmediatePropagation() {}, ...options
+        });
+        return consumed;
+    }
+
+    assert.equal(api.getActiveItem().kind, 'mmr_tacet');
+    for (const key of ['1', 'Backspace', 'Enter']) assert.equal(press(key), false);
+    for (const mod of ['ctrlKey', 'metaKey', 'altKey', 'isComposing']) assert.equal(press('x', { [mod]: true }), false);
+    assert.equal(press('x', { target: {} }), false);
+    assert.equal(press('x'), true);
+    assert.equal(press('x', { repeat: true }), true);
+    assert.equal(api.getActiveItem().x0, 210);
+    api.actSetRestCount('1');
+    assert.equal(api.state.dismissed.size, 2);
+    assert.equal(saves, 0);
+
+    // On an already split rest, X must still undo the automatic splits.
+    assert.equal(api.getActiveItem().kind, 'mmr_verify');
+    assert.equal(press('X'), true);
+    assert.equal(saves, 1);
+    assert.deepEqual(Array.from(metrics[1].bxs[0]), [10, 210, 410, 610, 810]);
+    assert.equal(metrics[1].cxs[0].restSplitXs, undefined);
+});
+
 test('schaalMetriek scales reviewSignals.mmr x0/x1 coordinates when width changes', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'synpdf_182/editmode/synpdf-edit-mode.js'), 'utf8');
     const start = src.indexOf('function schaalMetriek$$module$synpdf()');
