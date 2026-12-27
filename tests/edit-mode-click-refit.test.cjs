@@ -342,6 +342,32 @@ test('a page structure edit keeps unrelated reading-order marks aligned', async 
     assert.deepEqual(h.metrics(), data);
 });
 
+test('leaving W after one click discards the corner before the next redraw', () => {
+    for (const mode of ['w', 'W']) {
+        const {c, writes, metrics} = setup({existing: []});
+        Object.assign(c, {
+            WisActive: false, startPoint: null, endPoint: null, indicatorElement: null,
+            hideSplitSelectionBox() {}, hideYSelectionBox() {}, cancelPendingSplitInput() {}
+        });
+        c.document.getElementById = id => id === 'pagenum' ? {value: '1'} : null;
+        for (const name of ['getActiveModeTooltipLabel', 'refreshModeTooltip', 'clearExclusiveModeState',
+            'activateExclusiveMode', 'toggleExclusiveMode', 'handleWCxs', 'editCxsGroups$$module$synpdf']) {
+            vm.runInContext(definition(name), c);
+        }
+
+        c.toggleExclusiveMode(mode);
+        c.handleWCxs({clientX: 15, clientY: 20});
+        c.toggleExclusiveMode('q');
+        c.toggleExclusiveMode(mode);
+        c.handleWCxs({clientX: 50, clientY: 100});
+        assert.equal(writes.length, 0, 'the first click back in W should only start a box');
+        c.handleWCxs({clientX: 750, clientY: 132});
+        assert.equal(writes.length, 1);
+        assert.deepEqual(metrics()[1].cxs[0].cs, [100, 132]);
+        assert.deepEqual(metrics()[1].cxs[0].xs, {x1: 50, x2: 750});
+    }
+});
+
 test('X toggles an exclusive staff removal mode and ignores typing in form fields', () => {
     let keyDown;
     const c = vm.createContext({

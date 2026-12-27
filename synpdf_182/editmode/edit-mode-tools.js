@@ -72,6 +72,8 @@ function clearExclusiveModeState() {
     const divisiStatus = document.getElementById('training-divisi-status');
     if (divisiStatus) divisiStatus.hidden = true;
     WisActive = false;
+    startPoint = null;
+    endPoint = null;
     exactBoundariesMode = false;
     hideSplitSelectionBox();
     hideYSelectionBox();
