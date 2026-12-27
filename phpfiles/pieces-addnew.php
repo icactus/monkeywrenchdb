@@ -15,16 +15,24 @@ if ($mysqli->connect_error) {
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {
     // Collect form data
-    $piece_name = $_POST['piece_name'] ?? '';
-    $composer_id = $_POST['composer_id'] ?? '';
-    $category_id = $_POST['category_id'] ?? '';
+    $piece_name = is_string($_POST['piece_name'] ?? null) ? trim($_POST['piece_name']) : '';
+    // Bach has composer ID 0, which PHP's empty() treats as missing.
+    $composer_id = filter_var($_POST['composer_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 0]]);
+    $category_id = filter_var($_POST['category_id'] ?? '', FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
     $solo_instrument_id = isset($_POST['solo_instrument_id']) && $_POST['solo_instrument_id'] !== '' 
         ? (int)$_POST['solo_instrument_id'] 
         : null;
 
-    // Validate inputs
-    if (empty($piece_name) || empty($composer_id) || empty($category_id)) {
-        echo json_encode(['success' => false, 'message' => 'Piece name, composer, and category are required']);
+    if ($piece_name === '') {
+        echo json_encode(['success' => false, 'message' => 'Enter a piece name.']);
+        exit;
+    }
+    if ($composer_id === false) {
+        echo json_encode(['success' => false, 'message' => 'Select a composer.']);
+        exit;
+    }
+    if ($category_id === false) {
+        echo json_encode(['success' => false, 'message' => 'Select a category.']);
         exit;
     }
 
