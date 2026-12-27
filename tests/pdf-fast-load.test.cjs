@@ -393,3 +393,76 @@ test('real PDF.js loads an /ObjStm-optimized multi-page PDF via FastPdfRangeTran
         if (fs.existsSync(tmpPdf)) fs.unlinkSync(tmpPdf);
     }
 });
+
+test('body range fetch streams a 2-chunk lookahead, delivers chunk 1 immediately, and serves chunk 2 with zero extra RTT', async () => {
+    const fileSize = 4 * 1024 * 1024;
+    const fileBytes = makeFakeBytes(fileSize, 41);
+    let releaseChunk2;
+    const chunk2Gate = new Promise(resolve => { releaseChunk2 = resolve; });
+    const h = setupHarness({ '/pdfs/lookahead.pdf': fileBytes }, {
+        onRequest(url, rangeHeader) {
+            // Stream chunk 4 + chunk 5 as two halves so we prove chunk 4 arrives before chunk 5 finishes!
+            if (rangeHeader === 'bytes=1048576-1572863') {
+                const firstHalf = fileBytes.subarray(1048576, 1310720).slice();
+                const secondHalf = fileBytes.subarray(1310720, 1572864).slice();
+                let step = 0;
+                return {
+                    status: 206,
+                    ok: true,
+                    headers: new Headers({
+                        'content-range': `bytes 1048576-1572863/${fileSize}`,
+                        'content-length': '524288'
+                    }),
+                    body: {
+                        getReader() {
+                            return {
+                                async read() {
+                                    if (step === 0) { step = 1; return { value: firstHalf, done: false }; }
+                                    if (step === 1) { await chunk2Gate; step = 2; return { value: secondHalf, done: false }; }
+                                    return { value: undefined, done: true };
+                                },
+                                cancel() { return Promise.resolve(); }
+                            };
+                        }
+                    }
+                };
+            }
+            return null;
+        }
+    });
+
+    h.context.prefetchPdfUrl$$module$synpdf('/pdfs/lookahead.pdf', fileSize);
+    await h.context.readPdf$$module$synpdf('/pdfs/lookahead.pdf', 'url');
+    await flush();
+    const initialReqs = h.requests.length;
+
+    const transport = h.getDocumentCalls[0].opts.range;
+    const received = [];
+    transport.addRangeListener((begin, chunk) => received.push({ begin, len: chunk.byteLength, firstByte: chunk[0] }));
+
+    // Request chunk 4 (1 MiB..1.25 MiB) — should fire ONE 512 KiB range request (chunks 4 + 5).
+    transport.requestDataRange(1048576, 1310720);
+    await flush();
+
+    // Chunk 4 MUST already be delivered while chunk 5 is still gated on the network!
+    assert.equal(h.requests.length, initialReqs + 1);
+    assert.equal(h.requests[initialReqs].range, 'bytes=1048576-1572863');
+    assert.equal(received.length, 1, 'chunk 1 delivers immediately without waiting for chunk 2');
+    assert.equal(received[0].begin, 1048576);
+    assert.equal(received[0].firstByte, fileBytes[1048576]);
+
+    // PDF.js now asks for chunk 5 while it is still streaming on the same connection.
+    transport.requestDataRange(1310720, 1572864);
+    await flush();
+    assert.equal(h.requests.length, initialReqs + 1, 'chunk 5 deduplicates onto the in-flight lookahead stream (no 2nd HTTP request)');
+    assert.equal(received.length, 1, 'chunk 5 awaits the remaining bytes');
+
+    // Finish streaming chunk 5 -> delivered immediately with ZERO extra HTTP request!
+    releaseChunk2();
+    await flush();
+    assert.equal(h.requests.length, initialReqs + 1);
+    assert.equal(received.length, 2);
+    assert.equal(received[1].begin, 1310720);
+    assert.equal(received[1].len, 262144);
+    assert.equal(received[1].firstByte, fileBytes[1310720]);
+});

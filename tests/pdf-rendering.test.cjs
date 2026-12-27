@@ -245,3 +245,116 @@ test('mobile viewport uses single-page concurrency, 4-page canvas cap, and 1-pag
     }
     assert.deepEqual(started, [10, 11, 9], 'mobile prefetches only 1 ahead and 1 behind (skipping +2)');
 });
+
+test('visible single page gets exclusive worker priority over off-screen prefetch on desktop', async () => {
+    const h = setup();
+    // Only page 10 is visible (priority 0); neighbors 11, 12, 9 are off-screen prefetch (priority >= 2).
+    h.intersect([10], [], 13000);
+    await flush();
+    assert.deepEqual(h.started, [10], 'does not launch off-screen neighbor 11 while visible page 10 is still rendering');
+    assert.equal(h.run('renderingQueue.running'), 1);
+
+    // Once visible page 10 finishes, background prefetch resumes concurrently.
+    await h.drain();
+    assert.deepEqual(h.started, [10, 11, 12, 9]);
+});
+
+test('fast scroll defers intermediate passing pages and renders destination cleanly after settling', async () => {
+    const canvases = new Map();
+    const started = [];
+    const pending = [];
+    const scrollListeners = [];
+    let fakeNow = 1000;
+    const timers = new Map();
+    let nextTimerId = 1;
+    const scroller = {
+        scrollTop: 0,
+        clientHeight: 850,
+        addEventListener: (ev, fn) => { if (ev === 'scroll') scrollListeners.push(fn); },
+        removeEventListener: (ev, fn) => {
+            const idx = scrollListeners.indexOf(fn);
+            if (idx >= 0) scrollListeners.splice(idx, 1);
+        }
+    };
+    for (let p = 1; p <= 100; p++) {
+        const classes = new Set();
+        canvases.set(`canvas${p}`, {
+            id: `canvas${p}`, width: 1, height: 1,
+            style: { width: '1000px', height: '1300px' },
+            classList: { contains: c => classes.has(c), add: c => classes.add(c), remove: c => classes.delete(c) },
+            getContext: () => ({})
+        });
+    }
+    const context = vm.createContext({
+        console, queueMicrotask,
+        performance: { now: () => fakeNow },
+        setTimeout: (fn, ms) => { const id = nextTimerId++; timers.set(id, { fn, at: fakeNow + ms }); return id; },
+        clearTimeout: id => { timers.delete(id); },
+        window: { twoUpMode: false, innerWidth: 1400, innerHeight: 950, devicePixelRatio: 2 },
+        document: { getElementById: id => id === 'notation-scroll' ? scroller : canvases.get(id) },
+        IntersectionObserver: class { observe() {} disconnect() {} },
+        $: () => ({ show() {} }),
+        deMetriek$$module$synpdf: [1000], canShowDemaat: false,
+        pdfDoc$$module$synpdf: {
+            numPages: 100,
+            getPage: async p => ({
+                _pageInfo: { view: [0, 0, 1000, 1300] }, rotate: 0,
+                cleanup() {},
+                getViewport: ({ scale }) => ({ width: 1000 * scale, height: 1300 * scale }),
+                render: () => {
+                    started.push(p);
+                    let resolve, reject;
+                    const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+                    pending.push({ page: p, resolve, reject });
+                    return { promise, cancel: () => reject({ name: 'RenderingCancelledException' }) };
+                }
+            })
+        }
+    });
+    vm.runInContext(renderer, context);
+    context.initIntersectionObserver();
+
+    const scrollTo = (y, visiblePage, prevPage, dtMs) => {
+        fakeNow += dtMs;
+        scroller.scrollTop = y;
+        scrollListeners.forEach(fn => fn());
+        const entries = [];
+        if (prevPage) entries.push({ target: canvases.get(`canvas${prevPage}`), isIntersecting: false });
+        entries.push({ target: canvases.get(`canvas${visiblePage}`), isIntersecting: true });
+        context.handleIntersect(entries);
+    };
+
+    // Simulate dragging scrollbar rapidly across pages 4, 8, 12, ..., 80 (every 40ms).
+    let prev = null;
+    for (let page = 4; page <= 80; page += 4) {
+        scrollTo(page * 1300, page, prev, 40);
+        prev = page;
+        await flush();
+    }
+    // ZERO intermediate pages were sent to PDF.js during the fast scroll!
+    assert.deepEqual(started, [], 'no passing pages start rendering mid-fling');
+
+    // Advance past settle timer (85ms) -> destination page 80 starts immediately.
+    fakeNow += 100;
+    for (const [id, t] of [...timers.entries()]) {
+        if (t.at <= fakeNow) { timers.delete(id); t.fn(); }
+    }
+    await flush();
+    assert.deepEqual(started, [80], 'renders destination page 80 first after settling');
+
+    // Drain page 80 and neighbors.
+    for (let i = 0; i < 10; i++) {
+        pending.splice(0).forEach(j => j.resolve());
+        await flush();
+    }
+    assert.deepEqual(started, [80, 81, 82, 79]);
+    assert.ok(canvases.get('canvas80').classList.contains('rendered'));
+
+    // Programmatic jump bypasses fast-scroll deferral and renders immediately.
+    started.length = 0;
+    fakeNow += 500;
+    context.markProgrammaticScroll(20 * 1300);
+    scrollTo(20 * 1300, 20, 80, 10);
+    await flush();
+    assert.deepEqual(started, [20], 'programmatic jump renders immediately with zero settle delay');
+});

@@ -1263,6 +1263,9 @@ function scrollNotationTo$$module$synpdf(targetY, targetX, instant) {
     targetY = Math.round(targetY);
     targetX = Math.round(targetX);
     if (notation.scrollTop !== targetY || notation.scrollLeft !== targetX) {
+        if (instant && typeof markProgrammaticScroll === 'function') {
+            markProgrammaticScroll(targetY);
+        }
         notation.style["scroll-behavior"] = instant ? "auto" : "smooth";
         notation.scrollTo({ top: targetY, left: targetX, behavior: instant ? "instant" : "smooth" });
     }
@@ -2061,7 +2064,11 @@ async function buildAllPageShells$$module$synpdf(pdfDocument = pdfDoc$$module$sy
                     const cssScale = (typeof window !== 'undefined' && window.__cssScale) ? window.__cssScale : 1;
                     const prevBehavior = scroller.style ? scroller.style['scroll-behavior'] : undefined;
                     if (scroller.style) scroller.style['scroll-behavior'] = 'auto';
-                    scroller.scrollTop = Math.max(0, Math.round(spreadTopY * cssScale));
+                    const targetTop = Math.max(0, Math.round(spreadTopY * cssScale));
+                    if (typeof markProgrammaticScroll === 'function') {
+                        markProgrammaticScroll(targetTop);
+                    }
+                    scroller.scrollTop = targetTop;
                     if (scroller.style && prevBehavior !== undefined) scroller.style['scroll-behavior'] = prevBehavior;
                 }
                 for (let side = 0; side < spreadSize && pageNumber + side <= pdfDocument.numPages; side++) {
@@ -2615,56 +2622,242 @@ function createFastPdfRangeTransport$$module$synpdf(pdfjsLib, state, onRangeErro
             this._url = state.url;
             this._cacheEntry = state.cacheEntry;
             this._pendingRanges = state.pendingRanges || new Map();
+            // Ephemeral rolling buffer for 1-chunk streamed lookahead (never stored in cross-doc LRU).
+            this._lookaheadChunks = new Map();
+            this._inFlightChunks = new Map();
             this._loadedBytes = state.initialData ? state.initialData.byteLength : 0;
             this._aborted = false;
             this._controllers = new Set();
             this._onRangeError = onRangeError;
         }
 
+        _storeLookaheadChunk(chunkBegin, bytes) {
+            if (!bytes || !bytes.byteLength) return;
+            const maxChunks = isCompactPdfMemoryDevice$$module$synpdf() ? 1 : 3;
+            this._lookaheadChunks.delete(chunkBegin);
+            this._lookaheadChunks.set(chunkBegin, bytes);
+            while (this._lookaheadChunks.size > maxChunks) {
+                const oldestKey = this._lookaheadChunks.keys().next().value;
+                this._lookaheadChunks.delete(oldestKey);
+            }
+        }
+
+        _readChunkFromMemory(chunkBegin) {
+            if (this._cacheEntry && this._cacheEntry.chunks && this._cacheEntry.chunks.has(chunkBegin)) {
+                return this._cacheEntry.chunks.get(chunkBegin);
+            }
+            if (this._lookaheadChunks.has(chunkBegin)) {
+                return this._lookaheadChunks.get(chunkBegin);
+            }
+            return null;
+        }
+
+        _readRangeFromMemory(begin, end) {
+            const cached = readPdfCacheRange$$module$synpdf(this._cacheEntry, begin, end);
+            if (cached) return cached;
+            if (!this._lookaheadChunks.size) return null;
+            const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+            const firstChunk = Math.floor(begin / chunk) * chunk;
+            const lastChunk = Math.floor((end - 1) / chunk) * chunk;
+            for (let pos = firstChunk; pos <= lastChunk; pos += chunk) {
+                if (!this._readChunkFromMemory(pos)) return null;
+            }
+            if (firstChunk === lastChunk) {
+                const stored = this._readChunkFromMemory(firstChunk);
+                const startOffset = begin - firstChunk;
+                return stored.subarray(startOffset, startOffset + (end - begin)).slice();
+            }
+            const out = new Uint8Array(end - begin);
+            let writePos = 0;
+            for (let pos = firstChunk; pos <= lastChunk; pos += chunk) {
+                const stored = this._readChunkFromMemory(pos);
+                const sliceStart = Math.max(begin, pos) - pos;
+                const sliceEnd = Math.min(end, pos + stored.byteLength) - pos;
+                out.set(stored.subarray(sliceStart, sliceEnd), writePos);
+                writePos += (sliceEnd - sliceStart);
+            }
+            return out;
+        }
+
+        _shouldLookaheadNextChunk(begin, end) {
+            const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+            if (!(begin > 0) || (begin % chunk !== 0) || (end - begin !== chunk) || end >= this.length) {
+                return false;
+            }
+            const nextBegin = end;
+            if (this._readChunkFromMemory(nextBegin)) return false;
+            if (this._pendingRanges.has(nextBegin) || this._inFlightChunks.has(nextBegin)) return false;
+            return true;
+        }
+
         async _fetchRangeWithRetry(begin, end) {
             const expectedLen = end - begin;
-            let lastError = null;
-            for (let attempt = 0; attempt < 3; attempt++) {
-                if (this._aborted) return null;
-                const controller = new AbortController();
-                this._controllers.add(controller);
-                try {
-                    const response = await fetch(this._url, {
-                        headers: { Range: `bytes=${begin}-${end - 1}` },
-                        signal: controller.signal
-                    });
-                    if (response.status === 206) {
-                        const bytes = new Uint8Array(await response.arrayBuffer());
-                        if (bytes.byteLength === expectedLen) {
-                            storePdfCacheChunks$$module$synpdf(this._cacheEntry, begin, bytes);
-                            return bytes;
-                        }
-                        lastError = createPdfHttpError$$module$synpdf(502, `Incomplete range response (${bytes.byteLength}/${expectedLen})`);
-                    } else if (response.status === 200) {
-                        const fullBytes = new Uint8Array(await response.arrayBuffer());
-                        storePdfCacheFull$$module$synpdf(this._url, fullBytes);
-                        return fullBytes.subarray(begin, end).slice();
-                    } else {
-                        lastError = createPdfHttpError$$module$synpdf(response.status, `Range fetch failed (${response.status})`);
-                        if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                            throw lastError;
-                        }
-                    }
-                } catch (error) {
-                    if (this._aborted || (error && error.name === 'AbortError')) return null;
-                    lastError = error;
-                    const status = Number(error && error.status);
-                    if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
-                        throw error;
-                    }
-                } finally {
-                    this._controllers.delete(controller);
+            const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
+            const wantLookahead = this._shouldLookaheadNextChunk(begin, end);
+            const nextBegin = end;
+            const nextEnd = wantLookahead ? Math.min(this.length, nextBegin + chunk) : end;
+            const nextLen = nextEnd - nextBegin;
+
+            let resolveLookahead = null;
+            let lookaheadSettled = false;
+            const finishLookahead = (value) => {
+                if (!wantLookahead || lookaheadSettled) return;
+                lookaheadSettled = true;
+                if (this._inFlightChunks.get(nextBegin) === lookaheadPromise) {
+                    this._inFlightChunks.delete(nextBegin);
                 }
-                if (attempt < 2 && !this._aborted) {
-                    await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 250 : 800));
+                if (resolveLookahead) resolveLookahead(value);
+            };
+            const lookaheadPromise = wantLookahead
+                ? new Promise(resolve => { resolveLookahead = resolve; })
+                : null;
+            if (wantLookahead) {
+                this._inFlightChunks.set(nextBegin, lookaheadPromise);
+            }
+
+            let lastError = null;
+            let streamingLookaheadActive = false;
+            try {
+                for (let attempt = 0; attempt < 3; attempt++) {
+                    if (this._aborted) return null;
+                    const fetchEnd = (wantLookahead && attempt === 0) ? nextEnd : end;
+                    const usingLookahead = fetchEnd > end;
+                    if (!usingLookahead) finishLookahead(null);
+                    const controller = new AbortController();
+                    this._controllers.add(controller);
+                    let keepControllerForDrain = false;
+                    try {
+                        const response = await fetch(this._url, {
+                            headers: { Range: `bytes=${begin}-${fetchEnd - 1}` },
+                            signal: controller.signal
+                        });
+                        if (response.status === 206) {
+                            if (usingLookahead && response.body && typeof response.body.getReader === 'function') {
+                                const reader = response.body.getReader();
+                                const firstBuf = new Uint8Array(expectedLen);
+                                const secondBuf = new Uint8Array(nextLen);
+                                let received = 0;
+                                let streamDone = false;
+                                while (received < expectedLen) {
+                                    const { value, done } = await reader.read();
+                                    if (done) {
+                                        streamDone = true;
+                                        break;
+                                    }
+                                    if (!value || !value.byteLength) continue;
+                                    const firstSpace = expectedLen - received;
+                                    if (value.byteLength <= firstSpace) {
+                                        firstBuf.set(value, received);
+                                        received += value.byteLength;
+                                    } else {
+                                        firstBuf.set(value.subarray(0, firstSpace), received);
+                                        const overflow = value.subarray(firstSpace);
+                                        const secondCopyLen = Math.min(overflow.byteLength, nextLen);
+                                        if (secondCopyLen > 0) {
+                                            secondBuf.set(overflow.subarray(0, secondCopyLen), 0);
+                                        }
+                                        received += value.byteLength;
+                                    }
+                                }
+                                if (received < expectedLen) {
+                                    try { reader.cancel(); } catch (e) {}
+                                    lastError = createPdfHttpError$$module$synpdf(502, `Incomplete range response (${received}/${expectedLen})`);
+                                } else {
+                                    storePdfCacheChunks$$module$synpdf(this._cacheEntry, begin, firstBuf);
+                                    if (received >= expectedLen + nextLen) {
+                                        this._storeLookaheadChunk(nextBegin, secondBuf);
+                                        storePdfCacheChunks$$module$synpdf(this._cacheEntry, nextBegin, secondBuf);
+                                        finishLookahead(secondBuf);
+                                        if (!streamDone) {
+                                            reader.cancel().catch(() => {});
+                                        }
+                                    } else if (streamDone) {
+                                        finishLookahead(null);
+                                    } else {
+                                        // First chunk is complete: deliver it immediately while
+                                        // draining the adjacent lookahead chunk on the same stream.
+                                        keepControllerForDrain = true;
+                                        streamingLookaheadActive = true;
+                                        (async () => {
+                                            try {
+                                                let secondPos = Math.max(0, received - expectedLen);
+                                                while (secondPos < nextLen) {
+                                                    const { value, done } = await reader.read();
+                                                    if (done) break;
+                                                    if (!value || !value.byteLength) continue;
+                                                    const take = Math.min(value.byteLength, nextLen - secondPos);
+                                                    secondBuf.set(value.subarray(0, take), secondPos);
+                                                    secondPos += take;
+                                                }
+                                                if (!this._aborted && secondPos === nextLen) {
+                                                    this._storeLookaheadChunk(nextBegin, secondBuf);
+                                                    storePdfCacheChunks$$module$synpdf(this._cacheEntry, nextBegin, secondBuf);
+                                                    finishLookahead(secondBuf);
+                                                } else {
+                                                    finishLookahead(null);
+                                                }
+                                            } catch (e) {
+                                                finishLookahead(null);
+                                            } finally {
+                                                this._controllers.delete(controller);
+                                            }
+                                        })();
+                                    }
+                                    return firstBuf;
+                                }
+                            } else {
+                                const bytes = new Uint8Array(await response.arrayBuffer());
+                                if (usingLookahead && bytes.byteLength === expectedLen + nextLen) {
+                                    const firstBuf = bytes.subarray(0, expectedLen).slice();
+                                    const secondBuf = bytes.subarray(expectedLen).slice();
+                                    storePdfCacheChunks$$module$synpdf(this._cacheEntry, begin, firstBuf);
+                                    this._storeLookaheadChunk(nextBegin, secondBuf);
+                                    storePdfCacheChunks$$module$synpdf(this._cacheEntry, nextBegin, secondBuf);
+                                    finishLookahead(secondBuf);
+                                    return firstBuf;
+                                }
+                                if (bytes.byteLength === expectedLen) {
+                                    storePdfCacheChunks$$module$synpdf(this._cacheEntry, begin, bytes);
+                                    finishLookahead(null);
+                                    return bytes;
+                                }
+                                lastError = createPdfHttpError$$module$synpdf(502, `Incomplete range response (${bytes.byteLength}/${expectedLen})`);
+                            }
+                        } else if (response.status === 200) {
+                            const fullBytes = new Uint8Array(await response.arrayBuffer());
+                            storePdfCacheFull$$module$synpdf(this._url, fullBytes);
+                            if (usingLookahead) {
+                                finishLookahead(fullBytes.subarray(nextBegin, nextEnd).slice());
+                            }
+                            return fullBytes.subarray(begin, end).slice();
+                        } else {
+                            lastError = createPdfHttpError$$module$synpdf(response.status, `Range fetch failed (${response.status})`);
+                            if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
+                                throw lastError;
+                            }
+                        }
+                    } catch (error) {
+                        if (this._aborted || (error && error.name === 'AbortError')) return null;
+                        lastError = error;
+                        const status = Number(error && error.status);
+                        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+                            throw error;
+                        }
+                    } finally {
+                        if (!keepControllerForDrain) {
+                            this._controllers.delete(controller);
+                        }
+                    }
+                    if (attempt < 2 && !this._aborted) {
+                        await new Promise(resolve => setTimeout(resolve, attempt === 0 ? 250 : 800));
+                    }
+                }
+                throw lastError || new Error('Range fetch failed');
+            } finally {
+                if (!streamingLookaheadActive) {
+                    finishLookahead(null);
                 }
             }
-            throw lastError || new Error('Range fetch failed');
         }
 
         requestDataRange(begin, end) {
@@ -2673,20 +2866,22 @@ function createFastPdfRangeTransport$$module$synpdf(pdfjsLib, state, onRangeErro
             // range reader right after requestDataRange() returns.
             Promise.resolve().then(async () => {
                 if (this._aborted) return;
-                let bytes = readPdfCacheRange$$module$synpdf(this._cacheEntry, begin, end);
+                let bytes = this._readRangeFromMemory(begin, end);
                 if (!bytes) {
                     const chunk = PDF_RANGE_CHUNK_SIZE$$module$synpdf;
                     const firstChunk = Math.floor(begin / chunk) * chunk;
                     const lastChunk = Math.floor((end - 1) / chunk) * chunk;
                     const waits = new Set();
                     for (let pos = firstChunk; pos <= lastChunk; pos += chunk) {
-                        const inflight = this._pendingRanges.get(pos);
+                        const pending = this._pendingRanges.get(pos);
+                        if (pending) waits.add(pending);
+                        const inflight = this._inFlightChunks.get(pos);
                         if (inflight) waits.add(inflight);
                     }
                     if (waits.size > 0) {
                         await Promise.all([...waits]);
                         if (this._aborted) return;
-                        bytes = readPdfCacheRange$$module$synpdf(this._cacheEntry, begin, end);
+                        bytes = this._readRangeFromMemory(begin, end);
                     }
                 }
                 if (!bytes) {
@@ -2710,6 +2905,8 @@ function createFastPdfRangeTransport$$module$synpdf(pdfjsLib, state, onRangeErro
                 try { controller.abort(); } catch (e) {}
             }
             this._controllers.clear();
+            this._lookaheadChunks.clear();
+            this._inFlightChunks.clear();
         }
     }
     return new FastPdfRangeTransport();
@@ -3157,6 +3354,118 @@ let renderScrollDirection = 1;
 var renderingStatus = {}; // Tracks the rendering status of each page
 let activeRenderTasks = {}; // Tracks active PDF RenderTasks for cancellation
 
+// Fast-scroll settling gate: during a rapid scrollbar drag or fling across dozens
+// of pages, defer starting new PDF.js worker decodes until scrolling slows or
+// settles (~85 ms). PDF.js worker GetOperatorList tasks cannot be preempted mid-decode,
+// so queuing intermediate passing pages floods the single-threaded worker and adds
+// multi-second latency when landing on the destination page.
+const FAST_SCROLL_JUMP_MIN_PX = 900;
+const FAST_SCROLL_SPEED_PX_PER_MS = 2.0;
+const FAST_SCROLL_SETTLE_SPEED_PX_PER_MS = 0.35;
+const FAST_SCROLL_SETTLE_MS = 85;
+let scrollActivityEl = null;
+let scrollActivityListener = null;
+let fastScrollActive = false;
+let fastScrollSettleTimer = null;
+let lastScrollEventTop = 0;
+let lastScrollEventTime = 0;
+let slowScrollFrames = 0;
+let programmaticScrollTargetY = null;
+let programmaticScrollUntil = 0;
+
+function nowMsForScroll() {
+    return (typeof performance !== 'undefined' && typeof performance.now === 'function')
+        ? performance.now()
+        : Date.now();
+}
+
+function clearFastScrollState() {
+    fastScrollActive = false;
+    slowScrollFrames = 0;
+    if (fastScrollSettleTimer !== null && typeof clearTimeout === 'function') {
+        clearTimeout(fastScrollSettleTimer);
+    }
+    fastScrollSettleTimer = null;
+}
+
+function markProgrammaticScroll(targetY) {
+    programmaticScrollTargetY = Math.round(targetY);
+    programmaticScrollUntil = nowMsForScroll() + 120;
+    clearFastScrollState();
+}
+
+function schedulePrioritizedPageRenders() {
+    if (fastScrollActive) {
+        renderingQueue.discardObsolete();
+        return;
+    }
+    [...pageRenderPriorities.keys()].forEach(renderPageIfNotRendered);
+    renderingQueue.runNext();
+}
+
+function flushFastScrollRenders() {
+    const wasFast = fastScrollActive;
+    clearFastScrollState();
+    if (!wasFast) return;
+    schedulePrioritizedPageRenders();
+}
+
+function onNotationScroll() {
+    const scroller = document.getElementById('notation-scroll');
+    if (!scroller) return;
+    const now = nowMsForScroll();
+    const scrollTop = scroller.scrollTop || 0;
+    const dy = Math.abs(scrollTop - lastScrollEventTop);
+    const dt = lastScrollEventTime > 0 ? (now - lastScrollEventTime) : Infinity;
+    lastScrollEventTop = scrollTop;
+    lastScrollEventTime = now;
+
+    if (programmaticScrollTargetY !== null &&
+        now <= programmaticScrollUntil &&
+        Math.abs(scrollTop - programmaticScrollTargetY) <= 4) {
+        programmaticScrollTargetY = null;
+        programmaticScrollUntil = 0;
+        clearFastScrollState();
+        return;
+    }
+
+    const viewportHeight = scroller.clientHeight || 0;
+    const jumpThreshold = Math.max(viewportHeight * 1.25, FAST_SCROLL_JUMP_MIN_PX);
+    const speed = (dt > 0 && dt < 250) ? (dy / dt) : 0;
+    const isFastStep = dy >= jumpThreshold || speed >= FAST_SCROLL_SPEED_PX_PER_MS;
+
+    if (isFastStep) {
+        fastScrollActive = true;
+        slowScrollFrames = 0;
+        if (fastScrollSettleTimer !== null && typeof clearTimeout === 'function') {
+            clearTimeout(fastScrollSettleTimer);
+        }
+        if (typeof setTimeout === 'function') {
+            fastScrollSettleTimer = setTimeout(flushFastScrollRenders, FAST_SCROLL_SETTLE_MS);
+        }
+        return;
+    }
+
+    if (fastScrollActive) {
+        // Exit early once trackpad/touch momentum slows onto the destination page.
+        if (dt > 0 && dt < 120 && speed < FAST_SCROLL_SETTLE_SPEED_PX_PER_MS) {
+            slowScrollFrames++;
+            if (slowScrollFrames >= 2) {
+                flushFastScrollRenders();
+                return;
+            }
+        } else {
+            slowScrollFrames = 0;
+        }
+        if (fastScrollSettleTimer !== null && typeof clearTimeout === 'function') {
+            clearTimeout(fastScrollSettleTimer);
+        }
+        if (typeof setTimeout === 'function') {
+            fastScrollSettleTimer = setTimeout(flushFastScrollRenders, FAST_SCROLL_SETTLE_MS);
+        }
+    }
+}
+
 let Demaat = false;
 
 // RenderingQueue Class for Controlled Concurrency
@@ -3164,6 +3473,7 @@ class RenderingQueue {
     constructor(concurrency = 2) { // Adjust concurrency as needed
         this.queue = [];
         this.running = 0;
+        this.runningJobs = new Set();
         this.concurrency = concurrency;
     }
 
@@ -3173,20 +3483,40 @@ class RenderingQueue {
         queueMicrotask(() => this.runNext());
     }
 
-    runNext() {
+    discardObsolete() {
         this.queue = this.queue.filter(job => {
             if (Number.isFinite(job.priority())) return true;
             job.onDiscard();
             return false;
         });
+    }
+
+    hasActiveVisibleJob() {
+        for (const job of this.runningJobs) {
+            if (job.priority() <= 1) return true;
+        }
+        return false;
+    }
+
+    runNext() {
+        this.discardObsolete();
+        if (fastScrollActive) return;
         this.queue.sort((leftJob, rightJob) => leftJob.priority() - rightJob.priority());
         while (this.running < this.concurrency && this.queue.length) {
+            const nextPriority = this.queue[0].priority();
+            // Never let off-screen prefetch (priority >= 2) steal single-threaded
+            // worker CPU or network bandwidth while a visible page (priority <= 1) renders.
+            if (nextPriority >= 2 && this.hasActiveVisibleJob()) {
+                break;
+            }
             const job = this.queue.shift();
             this.running++;
+            this.runningJobs.add(job);
             Promise.resolve().then(job.task).catch(error => {
                 console.error('Rendering task failed:', error);
             }).finally(() => {
                 this.running--;
+                this.runningJobs.delete(job);
                 this.runNext();
             });
         }
@@ -3205,12 +3535,29 @@ updateMaxRenderedPages();
 // Initialize IntersectionObserver
 function initIntersectionObserver() {
     if (observer) observer.disconnect();
+    if (scrollActivityEl && scrollActivityListener && typeof scrollActivityEl.removeEventListener === 'function') {
+        scrollActivityEl.removeEventListener('scroll', scrollActivityListener);
+    }
+    scrollActivityEl = null;
+    scrollActivityListener = null;
+    clearFastScrollState();
+    programmaticScrollTargetY = null;
+    programmaticScrollUntil = 0;
+
     visiblePages.clear();
     pageRenderPriorities.clear();
-    previousRenderScrollTop = document.getElementById('notation-scroll')?.scrollTop || 0;
+    const scroller = document.getElementById('notation-scroll');
+    previousRenderScrollTop = scroller?.scrollTop || 0;
+    lastScrollEventTop = previousRenderScrollTop;
+    lastScrollEventTime = 0;
     renderScrollDirection = 1;
+    if (scroller && typeof scroller.addEventListener === 'function') {
+        scrollActivityEl = scroller;
+        scrollActivityListener = onNotationScroll;
+        scroller.addEventListener('scroll', scrollActivityListener, { passive: true });
+    }
     const options = {
-        root: document.getElementById('notation-scroll'),
+        root: scroller,
         // Track actual visibility; neighboring pages are scheduled separately.
         rootMargin: '0px',
         threshold: 0
@@ -3268,8 +3615,7 @@ function handleIntersect(entries) {
         }
     });
     // Reprioritize existing jobs and remove pages left behind by a jump.
-    [...pageRenderPriorities.keys()].forEach(renderPageIfNotRendered);
-    renderingQueue.runNext();
+    schedulePrioritizedPageRenders();
 }
 
 // Function to render a page if it hasn't been rendered yet
