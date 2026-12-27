@@ -5806,7 +5806,9 @@ async function splitAutoFullScoreSystem(pageNumber, systemIndex, splitY, image) 
         for (var gp = 0, go = 0; gp < totalPx; gp++, go += 4) {
             gray[gp] = (image.pixelData[go] * 77 + image.pixelData[go + 1] * 150 + image.pixelData[go + 2] * 29) >> 8;
         }
-        var res = await SynpdfFullScoreCnn.detectFullScoreGroupsAsync(gray, image.width, fsHeight, halves);
+        var res = await SynpdfFullScoreCnn.detectFullScoreGroupsAsync(gray, image.width, fsHeight, halves, {
+            piano: typeof window !== 'undefined' && window.SynpdfAutoBarlines?.isPiano?.()
+        });
         if (!res || !Array.isArray(res.cxs) || res.cxs.length !== 2) {
             throw new Error('Could not re-detect barlines for the split systems.');
         }
@@ -7373,6 +7375,7 @@ $(document).ready(function () {
                         '          grayBuf[gp] = (pixelData[go] * 77 + pixelData[go + 1] * 150 + pixelData[go + 2] * 29) >> 8;',
                         '        }',
                         '        var fsOpts = {',
+                        '          piano: msg.piano,',
                         '          breakPredictFn: async function (flatArr, count) {',
                         '            var bs = self._fsBreakSession, bf = {};',
                         '            bf[bs.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 96, 64, 1]);',
@@ -7793,7 +7796,7 @@ $(document).ready(function () {
             for (var gi = 0, go = 0; gi < totalPx; gi++, go += 4) {
                 gray[gi] = (fsPixelData[go] * 77 + fsPixelData[go + 1] * 150 + fsPixelData[go + 2] * 29) >> 8;
             }
-            const fsRes = await SynpdfFullScoreCnn.detectFullScorePageAsync(gray, fsWidth, fsHeight);
+            const fsRes = await SynpdfFullScoreCnn.detectFullScorePageAsync(gray, fsWidth, fsHeight, { piano: options.piano });
             if (options.isCurrent && !options.isCurrent()) return false;
             const savedJumps = pageData && pageData.partJumps ? JSON.parse(JSON.stringify(pageData.partJumps)) : null;
             const fsPage = { cxs: fsRes.cxs || [], bxs: fsRes.bxs || [] };
@@ -8104,9 +8107,9 @@ $(document).ready(function () {
         if (batchDetectionInProgress || divisiSplitInProgress) return;
         const currentName = (typeof scoreFnm$$module$synpdf === 'string' && scoreFnm$$module$synpdf) ||
             (typeof pdfFnm$$module$synpdf === 'string' && pdfFnm$$module$synpdf) || '';
-        const useFullScore = !!(typeof window !== 'undefined' && window.SynpdfAutoBarlines &&
-            typeof window.SynpdfAutoBarlines.isFullScore === 'function' &&
-            window.SynpdfAutoBarlines.isFullScore(currentName) &&
+        const auto = typeof window !== 'undefined' && window.SynpdfAutoBarlines;
+        const piano = !!auto?.isPiano?.(currentName);
+        const useFullScore = !!((piano || auto?.isFullScore?.(currentName)) &&
             typeof SynpdfFullScoreCnn !== 'undefined' && SynpdfFullScoreCnn.isAvailable());
         const pageMode = useFullScore ? 'full_score' : 'cnn_only';
         batchDetectionInProgress = true;
@@ -8115,7 +8118,7 @@ $(document).ready(function () {
         var error = null;
         try {
             await prepareBarlineDetectionModel();
-            if (!await runPageBarlineDetection(pageMode)) error = 'Could not process the current page.';
+            if (!await runPageBarlineDetection(pageMode, { piano })) error = 'Could not process the current page.';
         } catch (err) {
             error = err.message;
             console.error('Current-page barline detection aborted:', err);
@@ -8132,6 +8135,7 @@ $(document).ready(function () {
         if (batchDetectionInProgress || divisiSplitInProgress) return;
         if (runMode !== 'cnn_only' && runMode !== 'full_score') return;
         var isFullScoreMode = runMode === 'full_score';
+        var piano = isFullScoreMode && (options.piano ?? (typeof window !== 'undefined' && window.SynpdfAutoBarlines?.isPiano?.()));
 
         var sourceDoc = (typeof pdfDoc$$module$synpdf !== 'undefined' && pdfDoc$$module$synpdf && typeof pdfDoc$$module$synpdf.getPage === 'function')
             ? pdfDoc$$module$synpdf
@@ -8195,6 +8199,7 @@ $(document).ready(function () {
                     // inference, exactly as the current-page CNN button does.
                     if (!isFullScoreMode) setSingleStaffMode(true);
                     var pageOptions = { suppressRefresh: true };
+                    if (piano) pageOptions.piano = true;
                     if (pendingPages) Object.assign(pageOptions, { pendingPages, skipPersist: true });
                     if (options.automatic) Object.assign(pageOptions, { allowEmptyPages: true, isCurrent: isCurrent });
                     var ok = await runPageBarlineDetection(runMode, pageOptions);
@@ -8401,6 +8406,7 @@ $(document).ready(function () {
                         var workerRes = await pageWorkerPool.processPage({
                             pNum: pNum,
                             mode: runMode,
+                            piano: piano,
                             width: pageImageData.width,
                             height: pageImageData.height || Math.floor(pageImageData.pixelData.length / pageImageData.stride),
                             stride: pageImageData.stride,
@@ -8429,6 +8435,7 @@ $(document).ready(function () {
                         var pageOptions = {
                             suppressRefresh: true,
                             pageNum: pNum,
+                            piano: piano,
                             pageImageData: pageImageData,
                             skipPersist: true,
                             pendingPages,

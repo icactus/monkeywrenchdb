@@ -659,3 +659,49 @@ test('Exception Review merge and delete helpers handle falsely split systems and
     assert.equal(metrics[1].bxs.length, 1);
     assert.equal(metrics[1].reviewSignals.length, 1);
 });
+
+test('piano reductions keep disconnected solo bars and reject stems confined to one hand', async () => {
+    const mod = loadFullScoreModule();
+    const gray = makeSyntheticScorePage({
+        systems: [[100, 210, 330]], segmentedBreakIndex: 0, barXs: [350, 830]
+    });
+    drawLine(gray, 1200, 1600, 590, 200, 590, 268, 2);
+    const staves = mod.discoverFullScoreStaves(gray, 1200, 1600);
+    assert.equal(staves.length, 3);
+    const barlinePredictFn = async (_, count) => new Float32Array(count).fill(0.99);
+    const detect = piano => mod.detectFullScoreGroupsAsync(gray, 1200, 1600, [staves], {barlinePredictFn, piano});
+    const baseline = await detect(false);
+    assert.ok(baseline.bxs[0].some(x => Math.abs(x - 590) < 4));
+    const result = await detect(true);
+    const bars = result.bxs[0];
+    assert.equal(bars.length, 4);
+    assert.ok(Math.abs(bars[1] - 350) < 4 && Math.abs(bars[2] - 830) < 4);
+    assert.equal(result.cxs[0].autoFullScore.staves.length, 3);
+});
+
+test('piano editions with separate strokes on both staves still detect measures', async () => {
+    const mod = loadFullScoreModule();
+    const gray = makeSyntheticScorePage({
+        systems: [[100, 210]], segmentedBreakIndex: 0, barXs: [350, 830]
+    });
+    const staves = mod.discoverFullScoreStaves(gray, 1200, 1600);
+    const result = await mod.detectFullScoreGroupsAsync(gray, 1200, 1600, [staves], {
+        barlinePredictFn: async (_, count) => new Float32Array(count).fill(0.99), piano: true
+    });
+    assert.equal(result.bxs[0].length, 4);
+});
+
+test('a new small solo staff above the next piano pair separates tightly spaced systems', async () => {
+    const mod = loadFullScoreModule();
+    const staves = [6, 10, 10, 6, 10, 10].map((sp, i) => ({
+        sp, x1: 50, x2: 950, ltop: 100 + 100*i, rtop: 100 + 100*i,
+        lbot: 100 + 100*i + 4*sp, rbot: 100 + 100*i + 4*sp
+    }));
+    const gray = new Uint8Array(1000 * 800).fill(255);
+    const group = piano => mod.groupFullScoreSystemsAsync(gray, 1000, 800, staves, {
+        breakPredictFn: async (_, count) => new Float32Array(count).fill(0.98),
+        skipSpineGate: true, piano
+    });
+    assert.equal((await group(false)).length, 1);
+    assert.deepEqual(Array.from(await group(true), g => g.staves.length), [3, 3]);
+});

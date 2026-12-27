@@ -31,7 +31,7 @@ function harness() {
     return { c, status, calls, listeners, rerun, elements, async tick() { const current = timers.splice(0); await Promise.all(current.map(fn => fn())); } };
 }
 
-test('piano IDs skip automatic detection; full/chamber scores route to full_score and instrument parts prepare', () => {
+test('piano IDs skip single-staff detection; full/chamber scores route to full_score and instrument parts prepare', () => {
     const { c } = harness();
     for (const id of [50, 83, 202]) {
         assert.equal(c.SynpdfAutoBarlines.exclusion(`71-${id}-edition.pdf`), true, String(id));
@@ -50,6 +50,31 @@ test('piano IDs skip automatic detection; full/chamber scores route to full_scor
     assert.equal(c.SynpdfAutoBarlines.exclusion('opera-score.pdf'), false);
 });
 
+test('fresh piano reductions use the score model with piano checks, including reruns of old drafts', async () => {
+    for (const saved of [null, 'excluded', 'unverified']) {
+        const h = harness();
+        h.c.scoreFnm$$module$synpdf = '316-50';
+        h.c.SynpdfFullScoreCnn = { isBreakAvailable: () => true };
+        h.c.pdfDoc$$module$synpdf = { numPages: 45 };
+        if (saved) {
+            h.c.metric_arr$$module$synpdf = [4000, {cxs: [{}], bxs: [[624, 3737]]}];
+            h.c.SynpdfAutoBarlines.setQueueDraft({barline_preparation: saved, metrics: h.c.metric_arr$$module$synpdf});
+        }
+        h.c.SynpdfAutoBarlines.opened();
+        await h.tick();
+        assert.equal(h.rerun.hidden, false);
+        if (saved) {
+            assert.equal(h.calls.length, 0);
+            h.rerun.click();
+            await h.tick();
+        }
+        assert.equal(h.calls.length, 1);
+        assert.equal(h.calls[0][0], 'full_score');
+        assert.equal(h.calls[0][1].piano, true);
+        assert.equal(h.c.SynpdfAutoBarlines.preparation, 'complete');
+    }
+});
+
 test('opening a fresh full or chamber score runs full_score mode across all pages and keeps rerun visible', async () => {
     const h = harness();
     h.c.scoreFnm$$module$synpdf = '72-39';
@@ -59,6 +84,7 @@ test('opening a fresh full or chamber score runs full_score mode across all page
     await h.tick();
     assert.equal(h.calls.length, 1);
     assert.equal(h.calls[0][0], 'full_score');
+    assert.equal(h.calls[0][1].piano, false);
     assert.equal(h.calls[0][1].automatic, true);
     assert.equal(h.c.SynpdfAutoBarlines.prepared, true);
 });
@@ -104,7 +130,7 @@ test('successful submission clears the restored notice without opening or detect
     assert.equal(h.c.SynpdfAutoBarlines.prepared, true);
 });
 
-test('switching to an excluded piano part cancels a waiting part without running the detector', async () => {
+test('switching to a piano part without the score model cancels a waiting part without running the detector', async () => {
     const h = harness();
     h.c.SynpdfAutoBarlines.opened();
     h.c.scoreFnm$$module$synpdf = '72-50'; h.c.pdfDoc$$module$synpdf = { numPages: 3 };
@@ -210,7 +236,7 @@ test('false and rejected detection results cannot be autosaved as prepared work 
     }
 });
 
-test('piano PDFs keep manual preparation and do not expose single-staff reruns', () => {
+test('piano PDFs without a score model keep manual preparation and hide single-staff reruns', () => {
     const h = harness();
     h.c.scoreFnm$$module$synpdf = '71-50';
     h.c.SynpdfAutoBarlines.opened();

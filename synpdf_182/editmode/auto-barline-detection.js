@@ -56,7 +56,7 @@
         }
         return /score|opera/i.test(name);
     }
-    function exclusion(filename) {
+    function isPiano(filename = window.scoreFnm$$module$synpdf || window.pdfFnm$$module$synpdf) {
         if (isFullScore(filename)) return false;
         const { name, id, label } = parseInstrumentInfo(filename);
         if (id !== null) {
@@ -83,10 +83,11 @@
             window.SynpdfExceptionReview?.refresh?.();
         }
     }
-    function needsPreparation(draft) {
+    function needsPreparation(draft, piano = false) {
         if (!draft) return false;
         if (['pending', 'failed'].includes(draft.barline_preparation)) return true;
-        if (['complete', 'excluded'].includes(draft.barline_preparation)) return false;
+        // Old piano drafts can contain manual edits without any fitted staff geometry.
+        if (piano || ['complete', 'excluded'].includes(draft.barline_preparation)) return false;
         // Older autosaves contain the initial grouped scan without any fitted
         // geometry. A saved scan alone is not evidence that CNN preparation ran.
         return !draft.metrics?.slice(1).some(page => page?.cxs?.some(system =>
@@ -115,12 +116,13 @@
         }
         setTimeout(documentReady, 0);
         const currentName = window.scoreFnm$$module$synpdf || window.pdfFnm$$module$synpdf;
-        const fullScore = isFullScore(currentName);
-        const excluded = exclusion(currentName);
+        const piano = isPiano(currentName);
+        const fullScore = isFullScore(currentName) || (piano && window.SynpdfFullScoreCnn?.isBreakAvailable?.());
+        const excluded = piano && !fullScore;
         if (rerun) rerun.hidden = excluded;
         const progress = document.getElementById('barline-detection-progress');
         if (progress) progress.hidden = true;
-        if (!options.rerun && !needsPreparation(draft) &&
+        if (!options.rerun && !needsPreparation(draft, piano) &&
             Array.isArray(window.metric_arr$$module$synpdf) && window.metric_arr$$module$synpdf.length > 1) {
             setPreparation(excluded ? 'excluded' : 'complete');
             report('Saved barlines restored.');
@@ -156,7 +158,7 @@
             const isCurrent = () => ticket === generation && window.pdfDoc$$module$synpdf === doc;
             try {
                 const runMode = fullScore ? 'full_score' : 'cnn_only';
-                const completed = await detector.runAllPages(runMode, { automatic: true, isCurrent });
+                const completed = await detector.runAllPages(runMode, { automatic: true, piano, isCurrent });
                 if (isCurrent()) {
                     setPreparation(completed === true ? 'complete' : 'failed');
                     if (completed !== true) {
@@ -181,7 +183,8 @@
         setTimeout(ready, 0);
     }
     window.SynpdfAutoBarlines = {
-        opened, exclusion, isFullScore, needsPreparation,
+        // Piano stays excluded from the single-staff gap recovery pass.
+        opened, exclusion: isPiano, isPiano, isFullScore, needsPreparation,
         setQueueDraft(draft) { nextQueueDraft = draft; },
         get running() { return running; },
         get preparation() { return preparation; },

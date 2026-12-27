@@ -33,7 +33,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=6">
     <script src="part-pdf-queue.js?v=24" defer></script>
-    <script src="auto-barline-detection.js?v=11" defer></script>
+    <script src="auto-barline-detection.js?v=13" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
@@ -1159,8 +1159,9 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
             <button id="editor-help-close" type="button" aria-label="Close help">&times;</button>
         </div>
         <div class="editor-help-content">
-            <p>Instrument parts prepare their barlines automatically. Piano parts and scores open without automatic detection.
-                Saved parts and queue drafts keep their existing barlines.</p>
+            <p>New parts and scores prepare their barlines automatically. Piano parts use the full-score detector
+                to keep the piano staves together with any solo staff. Saved parts and queue drafts keep their existing
+                barlines until you choose Rerun detection, which replaces edits on all pages.</p>
             <table class="helptbl">
                 <tr><th scope="row">Q</th><td>Click to add or remove barlines on the score.</td></tr>
                 <tr><th scope="row">V</th><td>Open Exception Review. If the count still looks wrong, choose Find missed measures to check additional barlines, rests and line endings.</td></tr>

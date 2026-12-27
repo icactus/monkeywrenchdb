@@ -294,6 +294,24 @@ test('all-pages CNN uses fresh current-page preparation once per page, despite r
     assert.equal(h.elements.get('barline-detection-progress')['aria-busy'], 'false');
 });
 
+test('piano reruns keep grouped staves and piano checks on the current page and across pages', async () => {
+    const h = batchHarness();
+    const c = h.context;
+    c.window = c;
+    c.SynpdfAutoBarlines = { isPiano: () => true };
+    c.SynpdfFullScoreCnn = { isAvailable: () => true };
+    vm.runInContext(toolsSource.slice(toolsSource.indexOf('    async function runCurrentPageBarlineDetection('),
+        toolsSource.indexOf('    async function runAllPagesBarlineDetection(')), c);
+    await c.runCurrentPageBarlineDetection();
+    await c.runAllPagesBarlineDetection('full_score', { piano: true });
+    assert.equal(h.detections.length, 4);
+    for (const detection of h.detections) {
+        assert.equal(detection.mode, 'full_score');
+        assert.equal(detection.options.piano, true);
+        assert.equal(detection.single, 0);
+    }
+});
+
 test('failed CNN page stops subsequent processing and restores buttons', async () => {
     const h = batchHarness(2);
     await h.context.runAllPagesBarlineDetection('cnn_only');

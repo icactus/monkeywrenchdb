@@ -843,6 +843,15 @@
             }
         }
 
+        // In a reduction, another small solo staff followed by a full-size
+        // piano pair starts a new system, even when the page is tightly set.
+        if (options.piano) {
+            for (var k = 2; k + 2 < n; k++) {
+                var pairSp = Math.min(staves[k - 2].sp, staves[k - 1].sp, staves[k + 1].sp, staves[k + 2].sp);
+                if (staves[k].sp < 0.78 * pairSp) probs[k - 1] = 0;
+            }
+        }
+
         var groups = [];
         var cur = [staves[0]];
         var curProbs = [];
@@ -1876,9 +1885,30 @@
 
             var minGap = Math.max(4, Math.round(1.8 * sp));
             var borderMargin = Math.max(4, Math.round(1.4 * sp));
+            // The solo staff can have a separate, shorter stroke. Check the
+            // piano pair before suppression so a stem cannot beat a nearby bar.
+            var members = plan.group.staves;
+            var pair = options.piano && (members.length === 2 || members.length === 3) ? members.slice(-2) : null;
             var passing = scored.filter(function (s) {
                 return s.cnnScore >= th && s.x > xLeft + borderMargin && s.x < xRight - borderMargin;
             });
+            if (pair) {
+                var radius = Math.max(1, Math.round(0.2 * sp));
+                var separate = [];
+                passing = passing.filter(function (s) {
+                    var both = false;
+                    for (var offset = -radius; offset <= radius; offset++) {
+                        var ink = colVerticalSpine(gray, gw, gh, pair, s.x + offset, bounds.slope, bounds.yMid);
+                        if (ink.staffCov !== 1) continue;
+                        if (ink.gapCov === 1) return true;
+                        both = true;
+                    }
+                    if (both) separate.push(s);
+                    return false;
+                });
+                // Some editions draw separate strokes on the two staves.
+                if (!passing.length) passing = separate;
+            }
             passing.sort(function (a, b) { return b.cnnScore - a.cnnScore; });
 
             var accepted = [];
