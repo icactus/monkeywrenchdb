@@ -612,7 +612,7 @@ if ($hasInitialRecordingTarget) {
     <script src="js/library-data.js?v=2"></script>
     <script src="stripped-synpdf-extras.js?v=296"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
-    <script src="js/homepage.js?v=27"></script>
+    <script src="js/homepage.js?v=28"></script>
     <script src="js/player-pane.js?v=2"></script>
     <script>
         // Dark Mode: mobile menu toggle + desktop floating button, persisted in localStorage

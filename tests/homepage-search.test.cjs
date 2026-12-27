@@ -537,3 +537,70 @@ test('choosing a second part preserves focus and Play launches that part in the 
     await h.fire(recording, 'click');
     assert.equal(h.launched()[0].metric_arr_id, 32);
 });
+
+test('basso continuo parts appear when filtering by Cello or Double Bass', async () => {
+    const part = (id, instId, name, partNumber = null) => ({
+        metric_arr_id: id, instrument_id: instId, instrument_name: name,
+        part_number: partNumber, instrument_key: '', edition_label: null, is_score: false,
+    });
+    const score = id => ({
+        metric_arr_id: id, instrument_id: 39, instrument_name: 'Orchestra Full Score',
+        part_number: null, instrument_key: '', edition_label: null, is_score: true,
+    });
+    const work = (id, title, category, parts) => ({
+        piece_id: id, piece_name: title, composer_first: 'Johann Sebastian', composer_last: 'Bach',
+        category_name: category, solo_instrument_id: 0, recording_count: 1, parts,
+    });
+    const catalog = [
+        work(315, 'Orchestral Suite No. 2', 'Orchestra', [
+            part(901, 6, 'Flute', '1'),
+            part(902, 97, 'Basso Continuo'),
+            score(903),
+        ]),
+        work(316, 'Brandenburg Concerto', 'Solo + Orchestra', [
+            part(904, 4, 'Cello'),
+            part(905, 97, 'Basso Continuo'),
+        ]),
+        work(317, 'Symphony No. 1', 'Orchestra', [
+            part(906, 4, 'Cello'),
+            part(907, 5, 'Double Bass'),
+        ]),
+    ];
+    h.buildContext(undefined, { pieces: catalog });
+    await h.settled();
+
+    // Double Bass sees Basso Continuo (not full-score fallback) plus Double Bass works
+    h.chooseInstrument('Double Bass');
+    assert.deepEqual(h.titles(), ['Brandenburg Concerto', 'Orchestral Suite No. 2', 'Symphony No. 1']);
+    assert.deepEqual(h.findByClass(h.els()['study-results'], 'study-material-note'), []);
+    await h.fire(h.titleButton('Orchestral Suite No. 2'), 'click');
+    assert.equal(h.findByClass(h.ctx().document.getElementById('study-chooser-315'), 'study-selected-part')[0].textContent, 'Basso Continuo');
+
+    // Cello sees all three works, preferring the dedicated Cello part when both exist
+    h.chooseInstrument('Cello');
+    assert.deepEqual(h.titles(), ['Brandenburg Concerto', 'Orchestral Suite No. 2', 'Symphony No. 1']);
+    await h.fire(h.titleButton('Brandenburg Concerto'), 'click');
+    const chooser316 = h.ctx().document.getElementById('study-chooser-316');
+    const pressed = h.findByClass(chooser316, 'study-open').find(b => b.getAttribute('aria-pressed') === 'true');
+    assert.equal(pressed.textContent, 'Cello');
+
+    // One-way only: Basso Continuo never matches plain Cello or Double Bass parts
+    h.chooseInstrument('Basso Continuo');
+    assert.deepEqual(h.titles(), ['Brandenburg Concerto', 'Orchestral Suite No. 2']);
+    await h.fire(h.titleButton('Brandenburg Concerto'), 'click');
+    assert.equal(h.findByClass(h.ctx().document.getElementById('study-chooser-316'), 'study-selected-part')[0].textContent, 'Basso Continuo');
+
+    // Non-bass/cello instruments do not match Basso Continuo
+    h.chooseInstrument('Flute');
+    assert.deepEqual(h.titles(), ['Orchestral Suite No. 2']);
+
+    // Search text also finds Basso Continuo pieces via "cello" and "bass"
+    h.resetFilters();
+    h.searchFor('suite bass');
+    assert.deepEqual(h.titles(), ['Orchestral Suite No. 2']);
+    h.searchFor('suite cello');
+    assert.deepEqual(h.titles(), ['Orchestral Suite No. 2']);
+
+    h.buildContext();
+    await h.settled();
+});

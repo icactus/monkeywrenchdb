@@ -77,21 +77,33 @@
     // with a real part for their instrument.
     const SCORE_FALLBACK_INSTRUMENTS = ['Violin', 'Viola', 'Cello', 'Double Bass'];
     const SCORE_FALLBACK_CATEGORIES = ['Orchestra', 'Opera'];
+    const SHARED_PART_INSTRUMENTS = {
+        'Cello': ['Basso Continuo'],
+        'Double Bass': ['Basso Continuo'],
+    };
+    function partMatchesInstrument(part, selectedInstrument) {
+        if (!selectedInstrument) return true;
+        if (part.is_score) return false;
+        if (part.instrument_name === selectedInstrument) return true;
+        return (SHARED_PART_INSTRUMENTS[selectedInstrument] || []).includes(part.instrument_name);
+    }
     function scoreFallbackAllowed(piece) {
         return SCORE_FALLBACK_INSTRUMENTS.includes(state.instrument)
             && SCORE_FALLBACK_CATEGORIES.includes(piece.category_name);
     }
+    function availableParts(piece) {
+        return state.instrument ? piece.parts.filter(p => partMatchesInstrument(p, state.instrument)) : piece.parts;
+    }
     function preferredPart(piece) {
-        const eligible = state.instrument ? piece.parts.filter(p => p.instrument_name === state.instrument && !p.is_score) : piece.parts;
+        const eligible = availableParts(piece);
+        const exact = state.instrument ? eligible.filter(p => p.instrument_name === state.instrument) : eligible;
+        const primary = exact.length ? exact : eligible;
         const remembered = read('part-' + piece.piece_id);
         return eligible.find(p => p.metric_arr_id === remembered)
             || (!state.instrument && eligible.find(p => p.is_score))
-            || eligible.find(p => p.instrument_id === piece.solo_instrument_id)
-            || eligible.find(p => !p.edition_label && (!p.part_number || p.part_number === '1'))
-            || eligible[0] || (scoreFallbackAllowed(piece) ? piece.parts.find(p => p.is_score) : null);
-    }
-    function availableParts(piece) {
-        return state.instrument ? piece.parts.filter(p => p.instrument_name === state.instrument && !p.is_score) : piece.parts;
+            || primary.find(p => p.instrument_id === piece.solo_instrument_id)
+            || primary.find(p => !p.edition_label && (!p.part_number || p.part_number === '1'))
+            || primary[0] || (scoreFallbackAllowed(piece) ? piece.parts.find(p => p.is_score) : null);
     }
     function recordingsFor(piece) {
         if (!recordingRequests.has(piece.piece_id)) {
@@ -436,7 +448,7 @@
                 pieces = data.pieces.map(p => {
                     const piece = { ...p, piece_name: decode(p.piece_name), composer_last: decode(p.composer_last), composer_first: decode(p.composer_first), category_name: decode(p.category_name), parts: p.parts.map(part => ({ ...part, instrument_name: decode(part.instrument_name), part_number: decode(part.part_number), instrument_key: decode(part.instrument_key), edition_label: decode(part.edition_label) })) };
                     piece.composer = [piece.composer_first, piece.composer_last].filter(Boolean).join(' ');
-                    piece.search = normalize([piece.piece_name, piece.composer, piece.category_name, ...piece.parts.map(part => part.instrument_name), ...piece.parts.filter(part => part.is_score).map(() => 'full score')].join(' ')); return piece;
+                    piece.search = normalize([piece.piece_name, piece.composer, piece.category_name, ...piece.parts.map(part => part.instrument_name), ...piece.parts.filter(part => part.instrument_name === 'Basso Continuo').map(() => 'cello double bass'), ...piece.parts.filter(part => part.is_score).map(() => 'full score')].join(' ')); return piece;
                 });
                 // Disambiguate across the whole catalog, so labels stay stable as filters change.
                 const composersBySurname = new Map();
