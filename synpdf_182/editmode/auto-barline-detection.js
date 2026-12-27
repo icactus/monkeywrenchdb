@@ -135,12 +135,15 @@
         }
         setPreparation('running');
         report('Loading PDF…');
-        // Warm up the parallel page worker pool (or ONNX runtime) while PDF.js loads and renders page 1.
+        // Warm up the mode-specific parallel page worker pool (or ONNX runtime) while PDF.js loads and renders page 1.
+        const preloadMode = fullScore ? 'full_score' : 'cnn_only';
         if (window.SynpdfBarlineDetection?.preloadPageWorkerPool) {
-            Promise.resolve().then(() => window.SynpdfBarlineDetection.preloadPageWorkerPool()).catch(() => {});
-        } else if (window.BarlineFcnCNN?.loadAsync && window.BarlineFcnCNN?.isOnnxConfigured?.()) {
+            Promise.resolve().then(() => window.SynpdfBarlineDetection.preloadPageWorkerPool(preloadMode)).catch(() => {});
+        } else if (fullScore && window.SynpdfFullScoreCnn?.loadAsync && window.SynpdfFullScoreCnn?.isAvailable?.()) {
+            Promise.resolve().then(() => window.SynpdfFullScoreCnn.loadAsync()).catch(() => {});
+        } else if (!fullScore && window.BarlineFcnCNN?.loadAsync && window.BarlineFcnCNN?.isOnnxConfigured?.()) {
             Promise.resolve().then(() => window.BarlineFcnCNN.loadAsync()).catch(() => {});
-        } else if (window.BarlinePatchCNN?.loadAsync && window.BarlinePatchCNN?.isOnnxConfigured?.()) {
+        } else if (!fullScore && window.BarlinePatchCNN?.loadAsync && window.BarlinePatchCNN?.isOnnxConfigured?.()) {
             Promise.resolve().then(() => window.BarlinePatchCNN.loadAsync()).catch(() => {});
         }
         async function ready() {

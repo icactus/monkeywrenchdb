@@ -245,8 +245,44 @@
             workerPool: null,
             backend: null,
             failed: false,
-            threadFallbackAttempted: false
+            threadFallbackAttempted: false,
+            generation: 0,
+            activeCalls: 0,
+            idleTimer: null
         };
+
+        function clearIdleTimer() {
+            if (onnxState.idleTimer) {
+                if (typeof clearTimeout === 'function') clearTimeout(onnxState.idleTimer);
+                onnxState.idleTimer = null;
+            }
+        }
+
+        function release() {
+            clearIdleTimer();
+            onnxState.generation++;
+            var pool = onnxState.workerPool;
+            var session = onnxState.session;
+            onnxState.workerPool = null;
+            onnxState.session = null;
+            onnxState.sessionPromise = null;
+            onnxState.backend = null;
+            if (pool && typeof pool.destroy === 'function') {
+                try { pool.destroy(); } catch (_err) { /* ignore */ }
+            }
+            if (session && typeof session.release === 'function') {
+                try { Promise.resolve(session.release()).catch(function () {}); } catch (_err) { /* ignore */ }
+            }
+        }
+
+        function scheduleIdleRelease(delayMs) {
+            clearIdleTimer();
+            if (typeof setTimeout !== 'function') return;
+            onnxState.idleTimer = setTimeout(function () {
+                onnxState.idleTimer = null;
+                if (onnxState.activeCalls === 0) release();
+            }, delayMs != null ? delayMs : 30000);
+        }
 
         var webGpuScriptLoadPromise = null;
 
@@ -359,9 +395,19 @@
             var destroyed = false;
 
             function destroyAll() {
+                if (destroyed) return;
                 destroyed = true;
                 for (var i = 0; i < workers.length; i++) {
+                    var activeJob = workers[i].currentJob;
+                    workers[i].currentJob = null;
+                    if (activeJob) {
+                        try { activeJob.reject(new Error('Worker pool destroyed')); } catch (_err) { /* ignore */ }
+                    }
                     try { workers[i].worker.terminate(); } catch (_err) { /* ignore */ }
+                }
+                while (queue.length > 0) {
+                    var pendingJob = queue.shift();
+                    try { pendingJob.reject(new Error('Worker pool destroyed')); } catch (_err) { /* ignore */ }
                 }
                 workers = [];
                 idleWorkers = [];
@@ -624,6 +670,7 @@
         }
 
         async function getOnnxSession() {
+            clearIdleTimer();
             if (onnxState.workerPool || onnxState.session) return onnxState.workerPool || onnxState.session;
             if (onnxState.failed) return null;
             var config = getRuntimeConfig();
@@ -631,8 +678,10 @@
                 return null;
             }
             if (!onnxState.sessionPromise) {
+                var initGen = onnxState.generation;
                 onnxState.sessionPromise = (async function () {
                     var metadata = await getOnnxMetadata();
+                    if (initGen !== onnxState.generation) return null;
                     var modelBytes = null;
                     if (typeof fetch === 'function') {
                         try {
@@ -640,29 +689,44 @@
                             if (resp.ok) modelBytes = await resp.arrayBuffer();
                         } catch (_err) { /* Fall back to URL loading in ORT. */ }
                     }
+                    if (initGen !== onnxState.generation) return null;
 
                     // 1. Prefer WebGPU when a real GPU adapter and full ORT bundle are available.
                     if (modelBytes) {
                         var gpuSession = await tryCreateWebGpuSession(config, modelBytes, metadata);
                         if (gpuSession) {
+                            if (initGen !== onnxState.generation) {
+                                if (typeof gpuSession.release === 'function') {
+                                    try { Promise.resolve(gpuSession.release()).catch(function () {}); } catch (_e) { /* ignore */ }
+                                }
+                                return null;
+                            }
                             onnxState.session = gpuSession;
                             onnxState.backend = 'webgpu';
                             console.log(logPrefix + ' initialized backend: webgpu');
+                            if (onnxState.activeCalls === 0) scheduleIdleRelease();
                             return gpuSession;
                         }
                     }
+                    if (initGen !== onnxState.generation) return null;
 
                     // 2. Otherwise use a parallel WASM Web Worker pool to utilize all CPU cores
                     // without blocking the main UI thread (works with or without crossOriginIsolated).
                     if (modelBytes) {
                         var pool = await createWasmWorkerPool(config, modelBytes);
                         if (pool) {
+                            if (initGen !== onnxState.generation) {
+                                try { pool.destroy(); } catch (_e) { /* ignore */ }
+                                return null;
+                            }
                             onnxState.workerPool = pool;
                             onnxState.backend = 'wasm-pool(' + pool.workerCount + 'w x ' + pool.threadsPerWorker + 't)';
                             console.log(logPrefix + ' initialized backend: ' + onnxState.backend);
+                            if (onnxState.activeCalls === 0) scheduleIdleRelease();
                             return pool;
                         }
                     }
+                    if (initGen !== onnxState.generation) return null;
 
                     // 3. Fallback: single main-thread ONNX Runtime WASM session.
                     var threadCounts = [];
@@ -674,6 +738,7 @@
                     threadCounts.push(1);
 
                     for (var i = 0; i < threadCounts.length; i++) {
+                        if (initGen !== onnxState.generation) return null;
                         var threadCount = threadCounts[i];
                         try {
                             if (global.ort.env && global.ort.env.wasm) {
@@ -687,6 +752,12 @@
                                 executionProviders: ['wasm'],
                                 graphOptimizationLevel: 'all'
                             });
+                            if (initGen !== onnxState.generation) {
+                                if (typeof session.release === 'function') {
+                                    try { Promise.resolve(session.release()).catch(function () {}); } catch (_e) { /* ignore */ }
+                                }
+                                return null;
+                            }
                             if (threadCount !== requestedThreads) {
                                 console.warn(logPrefix + " ONNX fell back to single-threaded wasm.", {
                                     requestedThreads: requestedThreads
@@ -696,6 +767,7 @@
                             onnxState.session = session;
                             onnxState.backend = 'wasm(' + threadCount + 't)';
                             console.log(logPrefix + ' initialized backend: ' + onnxState.backend);
+                            if (onnxState.activeCalls === 0) scheduleIdleRelease();
                             return session;
                         } catch (err) {
                             console.warn(logPrefix + " ONNX session init failed:", err && err.message ? err.message : err, {
@@ -707,7 +779,9 @@
                         }
                     }
 
-                    onnxState.failed = true;
+                    if (initGen === onnxState.generation) {
+                        onnxState.failed = true;
+                    }
                     return null;
                 })();
             }
@@ -725,69 +799,78 @@
         }
 
         async function inferPatchesOnnxAsync(patches, metadata) {
-            var resources = await getOnnxResources();
-            if (!resources) return null;
+            onnxState.activeCalls++;
+            clearIdleTimer();
+            try {
+                var resources = await getOnnxResources();
+                if (!resources) return null;
 
-            var inputShape = metadata.input_shape || [64, 32, 1];
-            var patchHeight = inputShape[0];
-            var patchWidth = inputShape[1];
-            var patchArea = patchHeight * patchWidth;
-            var batchSize = patches.length;
+                var inputShape = metadata.input_shape || [64, 32, 1];
+                var patchHeight = inputShape[0];
+                var patchWidth = inputShape[1];
+                var patchArea = patchHeight * patchWidth;
+                var batchSize = patches.length;
 
-            if (resources.workerPool) {
-                var pool = resources.workerPool;
-                var chunkCount = (pool.workerCount > 1 && batchSize >= 16)
-                    ? Math.min(pool.workerCount, Math.ceil(batchSize / 16))
-                    : 1;
-                if (chunkCount === 1) {
-                    var singleData = new Float32Array(batchSize * patchArea);
-                    for (var s = 0; s < batchSize; s++) {
-                        singleData.set(patches[s], s * patchArea);
+                if (resources.workerPool) {
+                    var pool = resources.workerPool;
+                    var chunkCount = (pool.workerCount > 1 && batchSize >= 16)
+                        ? Math.min(pool.workerCount, Math.ceil(batchSize / 16))
+                        : 1;
+                    if (chunkCount === 1) {
+                        var singleData = new Float32Array(batchSize * patchArea);
+                        for (var s = 0; s < batchSize; s++) {
+                            singleData.set(patches[s], s * patchArea);
+                        }
+                        var singleOut = await pool.runChunk(singleData, batchSize, patchHeight, patchWidth);
+                        return Array.prototype.slice.call(singleOut);
                     }
-                    var singleOut = await pool.runChunk(singleData, batchSize, patchHeight, patchWidth);
-                    return Array.prototype.slice.call(singleOut);
-                }
-                var chunkPromises = [];
-                var baseSize = Math.floor(batchSize / chunkCount);
-                var remainder = batchSize % chunkCount;
-                var offset = 0;
-                for (var c = 0; c < chunkCount; c++) {
-                    var len = baseSize + (c < remainder ? 1 : 0);
-                    var chunkData = new Float32Array(len * patchArea);
-                    for (var p = 0; p < len; p++) {
-                        chunkData.set(patches[offset + p], p * patchArea);
+                    var chunkPromises = [];
+                    var baseSize = Math.floor(batchSize / chunkCount);
+                    var remainder = batchSize % chunkCount;
+                    var offset = 0;
+                    for (var c = 0; c < chunkCount; c++) {
+                        var len = baseSize + (c < remainder ? 1 : 0);
+                        var chunkData = new Float32Array(len * patchArea);
+                        for (var p = 0; p < len; p++) {
+                            chunkData.set(patches[offset + p], p * patchArea);
+                        }
+                        offset += len;
+                        chunkPromises.push(pool.runChunk(chunkData, len, patchHeight, patchWidth));
                     }
-                    offset += len;
-                    chunkPromises.push(pool.runChunk(chunkData, len, patchHeight, patchWidth));
-                }
-                var chunkOutputs = await Promise.all(chunkPromises);
-                var merged = new Array(batchSize);
-                var writeIdx = 0;
-                for (var co = 0; co < chunkOutputs.length; co++) {
-                    var arr = chunkOutputs[co];
-                    for (var k = 0; k < arr.length; k++) {
-                        merged[writeIdx++] = arr[k];
+                    var chunkOutputs = await Promise.all(chunkPromises);
+                    var merged = new Array(batchSize);
+                    var writeIdx = 0;
+                    for (var co = 0; co < chunkOutputs.length; co++) {
+                        var arr = chunkOutputs[co];
+                        for (var k = 0; k < arr.length; k++) {
+                            merged[writeIdx++] = arr[k];
+                        }
                     }
+                    return merged;
                 }
-                return merged;
+
+                var session = resources.session;
+                var inputData = new Float32Array(batchSize * patchArea);
+
+                for (var i = 0; i < batchSize; i++) {
+                    inputData.set(patches[i], i * patchArea);
+                }
+
+                var inputName = session.inputNames[0];
+                var outputName = session.outputNames[0];
+                var tensor = new global.ort.Tensor('float32', inputData, [batchSize, patchHeight, patchWidth, 1]);
+                var outputs = await session.run((function () {
+                    var feeds = {};
+                    feeds[inputName] = tensor;
+                    return feeds;
+                })(), [outputName]);
+                return flattenOutputScores(outputs[outputName]);
+            } finally {
+                onnxState.activeCalls = Math.max(0, onnxState.activeCalls - 1);
+                if (onnxState.activeCalls === 0 && (onnxState.workerPool || onnxState.session)) {
+                    scheduleIdleRelease();
+                }
             }
-
-            var session = resources.session;
-            var inputData = new Float32Array(batchSize * patchArea);
-
-            for (var i = 0; i < batchSize; i++) {
-                inputData.set(patches[i], i * patchArea);
-            }
-
-            var inputName = session.inputNames[0];
-            var outputName = session.outputNames[0];
-            var tensor = new global.ort.Tensor('float32', inputData, [batchSize, patchHeight, patchWidth, 1]);
-            var outputs = await session.run((function () {
-                var feeds = {};
-                feeds[inputName] = tensor;
-                return feeds;
-            })(), [outputName]);
-            return flattenOutputScores(outputs[outputName]);
         }
 
         async function predictBatchCandidatesAsync(pixelData, stride, width, candidates) {
@@ -834,7 +917,9 @@
                 }
             } catch (err) {
                 console.warn(logPrefix + " ONNX inference failed, falling back to JS runtime:", err);
-                onnxState.failed = true;
+                if (!err || !/destroyed/i.test(String(err.message || ''))) {
+                    onnxState.failed = true;
+                }
             }
 
             for (var fp = 0; fp < patchIndices.length; fp++) {
@@ -880,6 +965,7 @@
             loadAsync: async function () {
                 return getOnnxResources();
             },
+            release: release,
             isOnnxConfigured: function () {
                 var config = getRuntimeConfig();
                 return !!(config && config.enabled);
@@ -1109,8 +1195,44 @@
             sessionPromise: null,
             workerPool: null,
             backend: null,
-            failed: false
+            failed: false,
+            generation: 0,
+            activeCalls: 0,
+            idleTimer: null
         };
+
+        function clearIdleTimer() {
+            if (state.idleTimer) {
+                if (typeof clearTimeout === 'function') clearTimeout(state.idleTimer);
+                state.idleTimer = null;
+            }
+        }
+
+        function release() {
+            clearIdleTimer();
+            state.generation++;
+            var pool = state.workerPool;
+            var session = state.session;
+            state.workerPool = null;
+            state.session = null;
+            state.sessionPromise = null;
+            state.backend = null;
+            if (pool && typeof pool.destroy === 'function') {
+                try { pool.destroy(); } catch (_e) { /* ignore */ }
+            }
+            if (session && typeof session.release === 'function') {
+                try { Promise.resolve(session.release()).catch(function () {}); } catch (_e) { /* ignore */ }
+            }
+        }
+
+        function scheduleIdleRelease(delayMs) {
+            clearIdleTimer();
+            if (typeof setTimeout !== 'function') return;
+            state.idleTimer = setTimeout(function () {
+                state.idleTimer = null;
+                if (state.activeCalls === 0) release();
+            }, delayMs != null ? delayMs : 30000);
+        }
 
         function getConfig() {
             return global[configName] || null;
@@ -1231,9 +1353,19 @@
             var destroyed = false;
 
             function destroyAll() {
+                if (destroyed) return;
                 destroyed = true;
                 for (var i = 0; i < workers.length; i++) {
+                    var activeJob = workers[i].currentJob;
+                    workers[i].currentJob = null;
+                    if (activeJob) {
+                        try { activeJob.reject(new Error('FCN worker pool destroyed')); } catch (_e) { /* ignore */ }
+                    }
                     try { workers[i].worker.terminate(); } catch (_e) { /* ignore */ }
+                }
+                while (queue.length > 0) {
+                    var pendingJob = queue.shift();
+                    try { pendingJob.reject(new Error('FCN worker pool destroyed')); } catch (_e) { /* ignore */ }
                 }
                 workers = [];
                 idleWorkers = [];
@@ -1339,6 +1471,7 @@
         }
 
         async function getSession() {
+            clearIdleTimer();
             if (state.workerPool || state.session) return state.workerPool || state.session;
             if (state.failed) return null;
             var config = getConfig();
@@ -1346,8 +1479,10 @@
                 return null;
             }
             if (!state.sessionPromise) {
+                var initGen = state.generation;
                 state.sessionPromise = (async function () {
                     await getMetadata();
+                    if (initGen !== state.generation) return null;
                     var modelBytes = null;
                     if (typeof fetch === 'function') {
                         try {
@@ -1355,14 +1490,21 @@
                             if (resp.ok) modelBytes = await resp.arrayBuffer();
                         } catch (_e) { /* fallback */ }
                     }
+                    if (initGen !== state.generation) return null;
                     if (modelBytes) {
                         var pool = await createFcnWasmWorkerPool(config, modelBytes);
                         if (pool) {
+                            if (initGen !== state.generation) {
+                                try { pool.destroy(); } catch (_e) { /* ignore */ }
+                                return null;
+                            }
                             state.workerPool = pool;
                             state.backend = 'wasm-pool(' + pool.workerCount + 'w x 1t)';
+                            if (state.activeCalls === 0) scheduleIdleRelease();
                             return pool;
                         }
                     }
+                    if (initGen !== state.generation) return null;
                     var hc = (global.navigator && Number(global.navigator.hardwareConcurrency)) || 4;
                     var requestedThreads = config.wasmThreads || Math.max(1, Math.min(hc, 8));
                     var threadCounts = [];
@@ -1371,6 +1513,7 @@
                     }
                     threadCounts.push(1);
                     for (var i = 0; i < threadCounts.length; i++) {
+                        if (initGen !== state.generation) return null;
                         try {
                             if (global.ort.env && global.ort.env.wasm) {
                                 if (config.wasmRoot) global.ort.env.wasm.wasmPaths = resolveAbsoluteUrl(config.wasmRoot);
@@ -1381,14 +1524,23 @@
                                 executionProviders: ['wasm'],
                                 graphOptimizationLevel: 'all'
                             });
+                            if (initGen !== state.generation) {
+                                if (typeof sess.release === 'function') {
+                                    try { Promise.resolve(sess.release()).catch(function () {}); } catch (_e) { /* ignore */ }
+                                }
+                                return null;
+                            }
                             state.session = sess;
                             state.backend = 'wasm(' + threadCounts[i] + 't)';
+                            if (state.activeCalls === 0) scheduleIdleRelease();
                             return sess;
                         } catch (err) {
                             console.warn(logPrefix + ' ONNX init failed:', err && err.message ? err.message : err);
                         }
                     }
-                    state.failed = true;
+                    if (initGen === state.generation) {
+                        state.failed = true;
+                    }
                     return null;
                 })();
             }
@@ -1402,47 +1554,65 @@
         }
 
         async function inferStripAsync(stripData, stripHeight, stripWidth) {
-            var resources = await getResources();
-            if (!resources) return null;
-            var bins = stripWidth >> 2;
-            var rawOut;
-            if (resources.workerPool) {
-                rawOut = await resources.workerPool.runStrip(stripData, stripHeight, stripWidth);
-            } else {
-                var sess = resources.session;
-                var feeds = {};
-                feeds[sess.inputNames[0]] = new global.ort.Tensor('float32', stripData, [1, stripHeight, stripWidth, 1]);
-                var outputs = await sess.run(feeds, [sess.outputNames[0]]);
-                rawOut = outputs[sess.outputNames[0]].data;
+            state.activeCalls++;
+            clearIdleTimer();
+            try {
+                var resources = await getResources();
+                if (!resources) return null;
+                var bins = stripWidth >> 2;
+                var rawOut;
+                if (resources.workerPool) {
+                    rawOut = await resources.workerPool.runStrip(stripData, stripHeight, stripWidth);
+                } else {
+                    var sess = resources.session;
+                    var feeds = {};
+                    feeds[sess.inputNames[0]] = new global.ort.Tensor('float32', stripData, [1, stripHeight, stripWidth, 1]);
+                    var outputs = await sess.run(feeds, [sess.outputNames[0]]);
+                    rawOut = outputs[sess.outputNames[0]].data;
+                }
+                return decodeFcnLogitsToProbsDx(rawOut, bins);
+            } finally {
+                state.activeCalls = Math.max(0, state.activeCalls - 1);
+                if (state.activeCalls === 0 && (state.workerPool || state.session)) {
+                    scheduleIdleRelease();
+                }
             }
-            return decodeFcnLogitsToProbsDx(rawOut, bins);
         }
 
         async function inferStripsBatchAsync(strips) {
-            var resources = await getResources();
-            if (!resources) return null;
-            if (!strips || !strips.length) return [];
-            if (resources.workerPool) {
-                return Promise.all(strips.map(function (st) {
-                    if (!st) return Promise.resolve(null);
-                    return resources.workerPool.runStrip(st.data, st.height, st.width).then(function (rawOut) {
-                        return decodeFcnLogitsToProbsDx(rawOut, st.width >> 2);
-                    });
-                }));
+            state.activeCalls++;
+            clearIdleTimer();
+            try {
+                var resources = await getResources();
+                if (!resources) return null;
+                if (!strips || !strips.length) return [];
+                if (resources.workerPool) {
+                    return await Promise.all(strips.map(function (st) {
+                        if (!st) return Promise.resolve(null);
+                        return resources.workerPool.runStrip(st.data, st.height, st.width).then(function (rawOut) {
+                            return decodeFcnLogitsToProbsDx(rawOut, st.width >> 2);
+                        });
+                    }));
+                }
+                var results = new Array(strips.length);
+                var sess = resources.session;
+                var inName = sess.inputNames[0];
+                var outName = sess.outputNames[0];
+                for (var i = 0; i < strips.length; i++) {
+                    var st = strips[i];
+                    if (!st) { results[i] = null; continue; }
+                    var feeds = {};
+                    feeds[inName] = new global.ort.Tensor('float32', st.data, [1, st.height, st.width, 1]);
+                    var outputs = await sess.run(feeds, [outName]);
+                    results[i] = decodeFcnLogitsToProbsDx(outputs[outName].data, st.width >> 2);
+                }
+                return results;
+            } finally {
+                state.activeCalls = Math.max(0, state.activeCalls - 1);
+                if (state.activeCalls === 0 && (state.workerPool || state.session)) {
+                    scheduleIdleRelease();
+                }
             }
-            var results = new Array(strips.length);
-            var sess = resources.session;
-            var inName = sess.inputNames[0];
-            var outName = sess.outputNames[0];
-            for (var i = 0; i < strips.length; i++) {
-                var st = strips[i];
-                if (!st) { results[i] = null; continue; }
-                var feeds = {};
-                feeds[inName] = new global.ort.Tensor('float32', st.data, [1, st.height, st.width, 1]);
-                var outputs = await sess.run(feeds, [outName]);
-                results[i] = decodeFcnLogitsToProbsDx(outputs[outName].data, st.width >> 2);
-            }
-            return results;
         }
 
         return {
@@ -1453,6 +1623,7 @@
             loadAsync: async function () {
                 return getResources();
             },
+            release: release,
             getMetadataSync: function () {
                 return state.metadata;
             },

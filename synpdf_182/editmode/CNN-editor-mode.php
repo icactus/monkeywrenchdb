@@ -47,7 +47,7 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
     <script src="metric-store.js?v=2"></script>
-    <script src="correction-log-tools.js?v=26"></script>
+    <script src="correction-log-tools.js?v=28"></script>
     <script>
         window.BarlinePatchCnnOnnxConfig = {
             enabled: <?php echo $barlineCnnOnnxEnabled ? 'true' : 'false'; ?>,
@@ -70,7 +70,7 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=10"></script>
-    <script src="synpdf-edit-mode.js?v=124"></script>
+    <script src="synpdf-edit-mode.js?v=125"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=7" defer></script>

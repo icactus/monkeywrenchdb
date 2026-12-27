@@ -22,6 +22,40 @@
     var pairSessionState = { promise: null, session: null, meta: null, failed: false };
     var barlineSessionState = { promise: null, session: null, meta: null, failed: false };
     var mmrSessionState = { promise: null, session: null, meta: null, failed: false };
+    var runtimeLifecycle = { generation: 0, activeCalls: 0, idleTimer: null };
+
+    function clearIdleTimer() {
+        if (runtimeLifecycle.idleTimer) {
+            if (typeof clearTimeout === 'function') clearTimeout(runtimeLifecycle.idleTimer);
+            runtimeLifecycle.idleTimer = null;
+        }
+    }
+
+    function releaseSessionState(state) {
+        var sess = state.session;
+        state.session = null;
+        state.promise = null;
+        if (sess && typeof sess.release === 'function') {
+            try { Promise.resolve(sess.release()).catch(function () {}); } catch (_e) { /* ignore */ }
+        }
+    }
+
+    function release() {
+        clearIdleTimer();
+        runtimeLifecycle.generation++;
+        releaseSessionState(pairSessionState);
+        releaseSessionState(barlineSessionState);
+        releaseSessionState(mmrSessionState);
+    }
+
+    function scheduleIdleRelease(delayMs) {
+        clearIdleTimer();
+        if (typeof setTimeout !== 'function') return;
+        runtimeLifecycle.idleTimer = setTimeout(function () {
+            runtimeLifecycle.idleTimer = null;
+            if (runtimeLifecycle.activeCalls === 0) release();
+        }, delayMs != null ? delayMs : 30000);
+    }
 
     function resolveAbsoluteUrl(url) {
         if (!url || typeof url !== 'string') return url;
@@ -53,10 +87,12 @@
     }
 
     async function loadOnnxSession(state, modelUrl, metaUrl, label) {
+        clearIdleTimer();
         if (state.session) return state;
         if (state.failed) return null;
         if (!modelUrl || !global.ort || !global.ort.InferenceSession) return null;
         if (!state.promise) {
+            var initGen = runtimeLifecycle.generation;
             state.promise = (async function () {
                 var cfg = getConfig() || {};
                 try {
@@ -70,24 +106,36 @@
                     }
                     var absModel = resolveAbsoluteUrl(modelUrl);
                     var modelSource = absModel;
-                    var metaPromise = metaUrl
-                        ? fetch(resolveAbsoluteUrl(metaUrl)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
-                        : Promise.resolve(null);
+                    var metaPromise = state.meta
+                        ? Promise.resolve(state.meta)
+                        : (metaUrl
+                            ? fetch(resolveAbsoluteUrl(metaUrl)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
+                            : Promise.resolve(null));
                     if (typeof fetch === 'function') {
                         try {
                             var resp = await fetch(absModel);
                             if (resp && resp.ok) modelSource = new Uint8Array(await resp.arrayBuffer());
                         } catch (_fe) { /* let ORT fetch */ }
                     }
+                    if (initGen !== runtimeLifecycle.generation) return null;
                     var results = await Promise.all([
                         global.ort.InferenceSession.create(modelSource, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }),
                         metaPromise
                     ]);
+                    if (initGen !== runtimeLifecycle.generation) {
+                        if (results[0] && typeof results[0].release === 'function') {
+                            try { Promise.resolve(results[0].release()).catch(function () {}); } catch (_e) { /* ignore */ }
+                        }
+                        return null;
+                    }
                     state.session = results[0];
                     state.meta = results[1];
+                    if (runtimeLifecycle.activeCalls === 0) scheduleIdleRelease();
                     return state;
                 } catch (err) {
-                    state.failed = true;
+                    if (initGen === runtimeLifecycle.generation) {
+                        state.failed = true;
+                    }
                     console.warn('[DivisiCnn] ' + label + ' init failed:', err && err.message ? err.message : err);
                     return null;
                 }
@@ -97,13 +145,22 @@
     }
 
     async function runSessionBatch(state, modelUrl, metaUrl, label, flatArr, dims) {
-        var loaded = await loadOnnxSession(state, modelUrl, metaUrl, label);
-        if (!loaded || !loaded.session) return null;
-        var sess = loaded.session;
-        var feeds = {};
-        feeds[sess.inputNames[0]] = new global.ort.Tensor('float32', flatArr, dims);
-        var outMap = await sess.run(feeds, [sess.outputNames[0]]);
-        return outMap[sess.outputNames[0]].data;
+        runtimeLifecycle.activeCalls++;
+        clearIdleTimer();
+        try {
+            var loaded = await loadOnnxSession(state, modelUrl, metaUrl, label);
+            if (!loaded || !loaded.session) return null;
+            var sess = loaded.session;
+            var feeds = {};
+            feeds[sess.inputNames[0]] = new global.ort.Tensor('float32', flatArr, dims);
+            var outMap = await sess.run(feeds, [sess.outputNames[0]]);
+            return outMap[sess.outputNames[0]].data;
+        } finally {
+            runtimeLifecycle.activeCalls = Math.max(0, runtimeLifecycle.activeCalls - 1);
+            if (runtimeLifecycle.activeCalls === 0 && (pairSessionState.session || barlineSessionState.session || mmrSessionState.session)) {
+                scheduleIdleRelease();
+            }
+        }
     }
 
     function staffGeomFromSystem(sys) {
@@ -854,6 +911,7 @@
             if (cfg.mmrModelUrl) tasks.push(loadOnnxSession(mmrSessionState, cfg.mmrModelUrl, cfg.mmrMetaUrl, 'mmr'));
             return Promise.all(tasks);
         },
+        release: release,
         predictMmrPresenceAsync: async function (crops) {
             if (!crops || !crops.length) return new Float32Array(0);
             var cfg = getConfig() || {};

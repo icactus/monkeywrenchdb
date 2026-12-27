@@ -28,6 +28,55 @@
     var digitSessionState = { promise: null, session: null, inputName: null, outputName: null, failed: false };
     var presenceSessionState = { promise: null, session: null, inputName: null, outputName: null, failed: false };
     var mmrWorkerPoolState = { promise: null, pool: null, failed: false };
+    var mmrLifecycle = { generation: 0, activeCalls: 0, idleTimer: null };
+
+    function clearIdleTimer() {
+        if (mmrLifecycle.idleTimer) {
+            if (typeof clearTimeout === 'function') clearTimeout(mmrLifecycle.idleTimer);
+            mmrLifecycle.idleTimer = null;
+        }
+    }
+
+    function releaseSessionState(state) {
+        var sess = state.session;
+        state.session = null;
+        state.promise = null;
+        state.inputName = null;
+        state.outputName = null;
+        if (sess && typeof sess.release === 'function') {
+            try { Promise.resolve(sess.release()).catch(function () {}); } catch (_e) { /* ignore */ }
+        }
+    }
+
+    function release() {
+        clearIdleTimer();
+        mmrLifecycle.generation++;
+        var pool = mmrWorkerPoolState.pool;
+        mmrWorkerPoolState.pool = null;
+        mmrWorkerPoolState.promise = null;
+        if (pool && typeof pool.destroy === 'function') {
+            try { pool.destroy(); } catch (_e) { /* ignore */ }
+        }
+        releaseSessionState(digitSessionState);
+        releaseSessionState(presenceSessionState);
+        _rsHtmp = new Float32Array(0);
+        _rsIx0 = new Int32Array(0);
+        _rsIx1 = new Int32Array(0);
+        _rsSx0 = new Float64Array(0);
+        _rsSx1 = new Float64Array(0);
+        _rsInvWx = new Float64Array(0);
+        _cropPatchBuf = new Uint8Array(0);
+        _refineProfBuf = new Float32Array(0);
+    }
+
+    function scheduleIdleRelease(delayMs) {
+        clearIdleTimer();
+        if (typeof setTimeout !== 'function') return;
+        mmrLifecycle.idleTimer = setTimeout(function () {
+            mmrLifecycle.idleTimer = null;
+            if (mmrLifecycle.activeCalls === 0) release();
+        }, delayMs != null ? delayMs : 30000);
+    }
 
     function resolveAbsoluteUrl(url) {
         if (!url || typeof url !== 'string') return url;
@@ -54,10 +103,12 @@
     }
 
     async function createCachedSession(state, modelUrl, label) {
+        clearIdleTimer();
         if (state.session) return state.session;
         if (state.failed) return null;
         if (!modelUrl || !global.ort || !global.ort.InferenceSession) return null;
         if (!state.promise) {
+            var initGen = mmrLifecycle.generation;
             state.promise = (async function () {
                 var cfg = getConfig() || {};
                 try {
@@ -78,16 +129,26 @@
                             }
                         } catch (_fetchErr) { /* let ORT load URL directly */ }
                     }
+                    if (initGen !== mmrLifecycle.generation) return null;
                     var session = await global.ort.InferenceSession.create(modelSource, {
                         executionProviders: ['wasm'],
                         graphOptimizationLevel: 'all'
                     });
+                    if (initGen !== mmrLifecycle.generation) {
+                        if (typeof session.release === 'function') {
+                            try { Promise.resolve(session.release()).catch(function () {}); } catch (_e) { /* ignore */ }
+                        }
+                        return null;
+                    }
                     state.session = session;
                     state.inputName = (session.inputNames && session.inputNames[0]) || 'input';
                     state.outputName = (session.outputNames && session.outputNames[0]) || null;
+                    if (mmrLifecycle.activeCalls === 0) scheduleIdleRelease();
                     return session;
                 } catch (err) {
-                    state.failed = true;
+                    if (initGen === mmrLifecycle.generation) {
+                        state.failed = true;
+                    }
                     console.warn('[MultimeasureRestDetect] ' + label + ' ONNX init failed:', err && err.message ? err.message : err);
                     return null;
                 }
@@ -107,6 +168,7 @@
     }
 
     async function getMmrWorkerPool() {
+        clearIdleTimer();
         if (mmrWorkerPoolState.pool) return mmrWorkerPoolState.pool;
         if (mmrWorkerPoolState.failed) return null;
         if (typeof Worker !== 'function' || typeof Blob !== 'function' || typeof URL !== 'function' || typeof URL.createObjectURL !== 'function') {
@@ -117,10 +179,15 @@
             return null;
         }
         if (!mmrWorkerPoolState.promise) {
+            var initGen = mmrLifecycle.generation;
             mmrWorkerPoolState.promise = (async function () {
+                var destroyAll = null;
                 try {
                     var hc = (global.navigator && Number(global.navigator.hardwareConcurrency)) || 4;
-                    var workerCount = Math.max(1, Math.min(4, Math.ceil(hc / 2)));
+                    var requestedWorkers = Number(cfg.wasmWorkers);
+                    var workerCount = (isFinite(requestedWorkers) && requestedWorkers > 0)
+                        ? Math.floor(requestedWorkers)
+                        : Math.max(1, Math.min(4, Math.ceil(hc / 2)));
                     var wasmRootUrl = resolveAbsoluteUrl(cfg.wasmRoot);
                     var ortUrl = resolveAbsoluteUrl(cfg.ortWasmScriptUrl || (wasmRootUrl + 'ort.wasm.min.js'));
                     var presUrl = resolveAbsoluteUrl(cfg.presenceModelUrl);
@@ -130,10 +197,12 @@
                     fetches.push(digUrl ? fetch(digUrl) : Promise.resolve(null));
                     fetches.push(fetch(wasmRootUrl + 'ort-wasm-simd-threaded.wasm').catch(function () { return null; }));
                     var resps = await Promise.all(fetches);
+                    if (initGen !== mmrLifecycle.generation) return null;
                     if (!resps[0] || !resps[0].ok) throw new Error('Failed to fetch presence model');
                     var presBytes = await resps[0].arrayBuffer();
                     var digBytes = (resps[1] && resps[1].ok) ? await resps[1].arrayBuffer() : null;
                     var wasmBytes = (resps[2] && resps[2].ok) ? await resps[2].arrayBuffer() : null;
+                    if (initGen !== mmrLifecycle.generation) return null;
 
                     var workerSrc = [
                         'self.onmessage = async function (event) {',
@@ -175,12 +244,24 @@
 
                     var blobUrl = URL.createObjectURL(new Blob([workerSrc], { type: 'text/javascript' }));
                     var workers = [], idle = [], queue = [], nextJobId = 1, destroyed = false;
-                    function destroyAll() {
+                    destroyAll = function () {
+                        if (destroyed) return;
                         destroyed = true;
-                        for (var i = 0; i < workers.length; i++) { try { workers[i].worker.terminate(); } catch (_e) {} }
+                        for (var i = 0; i < workers.length; i++) {
+                            var activeJob = workers[i].currentJob;
+                            workers[i].currentJob = null;
+                            if (activeJob) {
+                                try { activeJob.reject(new Error('MMR pool destroyed')); } catch (_e) {}
+                            }
+                            try { workers[i].worker.terminate(); } catch (_e) {}
+                        }
+                        while (queue.length) {
+                            var pendingJob = queue.shift();
+                            try { pendingJob.reject(new Error('MMR pool destroyed')); } catch (_e) {}
+                        }
                         workers = []; idle = [];
                         try { URL.revokeObjectURL(blobUrl); } catch (_e) {}
-                    }
+                    };
                     function pump() {
                         while (!destroyed && idle.length && queue.length) {
                             var pickedIdx = -1;
@@ -242,10 +323,15 @@
                         }));
                     }
                     await Promise.all(initPromises);
+                    if (initGen !== mmrLifecycle.generation) {
+                        destroyAll();
+                        return null;
+                    }
                     mmrWorkerPoolState.pool = {
                         workerCount: workerCount,
                         hasDigit: !!digBytes,
                         runChunk: function (kind, floatArr, dims) {
+                            clearIdleTimer();
                             return new Promise(function (resolve, reject) {
                                 if (destroyed) { reject(new Error('MMR pool destroyed')); return; }
                                 queue.push({ id: nextJobId++, kind: kind, dims: dims, buffer: floatArr.buffer, resolve: resolve, reject: reject });
@@ -254,9 +340,16 @@
                         },
                         destroy: destroyAll
                     };
+                    if (mmrLifecycle.activeCalls === 0) scheduleIdleRelease();
                     return mmrWorkerPoolState.pool;
                 } catch (err) {
-                    mmrWorkerPoolState.failed = true;
+                    if (destroyAll) {
+                        try { destroyAll(); } catch (_e) {}
+                    }
+                    if (initGen === mmrLifecycle.generation) {
+                        mmrWorkerPoolState.promise = null;
+                        mmrWorkerPoolState.failed = true;
+                    }
                     console.warn('[MultimeasureRestDetect] Worker pool unavailable, using main-thread session:', err && err.message ? err.message : err);
                     return null;
                 }
@@ -268,79 +361,97 @@
     async function predictPresenceOnnx(crops) {
         var n = crops.length;
         if (!n) return new Float32Array(0);
-        var cropSize = PRESENCE_H * PRESENCE_W;
-        var pool = await getMmrWorkerPool();
-        if (pool) {
-            var chunkCount = (pool.workerCount > 1 && n >= 16) ? Math.min(pool.workerCount, Math.ceil(n / 16)) : 1;
-            if (chunkCount === 1) {
-                var single = new Float32Array(n * cropSize);
-                for (var s = 0; s < n; s++) single.set(crops[s], s * cropSize);
-                return pool.runChunk('presence', single, [n, PRESENCE_H, PRESENCE_W, 1]);
+        mmrLifecycle.activeCalls++;
+        clearIdleTimer();
+        try {
+            var cropSize = PRESENCE_H * PRESENCE_W;
+            var pool = await getMmrWorkerPool();
+            if (pool) {
+                var chunkCount = (pool.workerCount > 1 && n >= 16) ? Math.min(pool.workerCount, Math.ceil(n / 16)) : 1;
+                if (chunkCount === 1) {
+                    var single = new Float32Array(n * cropSize);
+                    for (var s = 0; s < n; s++) single.set(crops[s], s * cropSize);
+                    return await pool.runChunk('presence', single, [n, PRESENCE_H, PRESENCE_W, 1]);
+                }
+                var promises = [], base = Math.floor(n / chunkCount), rem = n % chunkCount, off = 0;
+                for (var c = 0; c < chunkCount; c++) {
+                    var len = base + (c < rem ? 1 : 0);
+                    var chunk = new Float32Array(len * cropSize);
+                    for (var p = 0; p < len; p++) chunk.set(crops[off + p], p * cropSize);
+                    off += len;
+                    promises.push(pool.runChunk('presence', chunk, [len, PRESENCE_H, PRESENCE_W, 1]));
+                }
+                var outs = await Promise.all(promises);
+                var merged = new Float32Array(n);
+                var wIdx = 0;
+                for (var o = 0; o < outs.length; o++) {
+                    merged.set(outs[o], wIdx);
+                    wIdx += outs[o].length;
+                }
+                return merged;
             }
-            var promises = [], base = Math.floor(n / chunkCount), rem = n % chunkCount, off = 0;
-            for (var c = 0; c < chunkCount; c++) {
-                var len = base + (c < rem ? 1 : 0);
-                var chunk = new Float32Array(len * cropSize);
-                for (var p = 0; p < len; p++) chunk.set(crops[off + p], p * cropSize);
-                off += len;
-                promises.push(pool.runChunk('presence', chunk, [len, PRESENCE_H, PRESENCE_W, 1]));
+            var session = await getPresenceSession();
+            if (!session) return null;
+            var batch = new Float32Array(n * cropSize);
+            for (var i = 0; i < n; i++) {
+                batch.set(crops[i], i * cropSize);
             }
-            var outs = await Promise.all(promises);
-            var merged = new Float32Array(n);
-            var wIdx = 0;
-            for (var o = 0; o < outs.length; o++) {
-                merged.set(outs[o], wIdx);
-                wIdx += outs[o].length;
+            var tensor = new global.ort.Tensor('float32', batch, [n, PRESENCE_H, PRESENCE_W, 1]);
+            var feeds = {};
+            feeds[presenceSessionState.inputName] = tensor;
+            var outMap = await session.run(feeds);
+            var outTensor = presenceSessionState.outputName && outMap[presenceSessionState.outputName]
+                ? outMap[presenceSessionState.outputName]
+                : outMap[Object.keys(outMap)[0]];
+            return outTensor.data;
+        } finally {
+            mmrLifecycle.activeCalls = Math.max(0, mmrLifecycle.activeCalls - 1);
+            if (mmrLifecycle.activeCalls === 0 && (mmrWorkerPoolState.pool || presenceSessionState.session || digitSessionState.session)) {
+                scheduleIdleRelease();
             }
-            return merged;
         }
-        var session = await getPresenceSession();
-        if (!session) return null;
-        var batch = new Float32Array(n * cropSize);
-        for (var i = 0; i < n; i++) {
-            batch.set(crops[i], i * cropSize);
-        }
-        var tensor = new global.ort.Tensor('float32', batch, [n, PRESENCE_H, PRESENCE_W, 1]);
-        var feeds = {};
-        feeds[presenceSessionState.inputName] = tensor;
-        var outMap = await session.run(feeds);
-        var outTensor = presenceSessionState.outputName && outMap[presenceSessionState.outputName]
-            ? outMap[presenceSessionState.outputName]
-            : outMap[Object.keys(outMap)[0]];
-        return outTensor.data;
     }
 
     async function predictBlobsOnnx(blobs) {
         var n = blobs.length;
         if (!n) return [];
-        var pool = await getMmrWorkerPool();
-        if (pool && pool.hasDigit) {
-            var batchW = new Float32Array(n * 28 * 28);
-            for (var iw = 0; iw < n; iw++) batchW.set(blobs[iw], iw * 784);
-            var dataW = await pool.runChunk('digit', batchW, [n, 28, 28, 1]);
-            var rowsW = new Array(n);
-            for (var rw = 0; rw < n; rw++) rowsW[rw] = dataW.subarray(rw * 11, (rw + 1) * 11);
-            return rowsW;
+        mmrLifecycle.activeCalls++;
+        clearIdleTimer();
+        try {
+            var pool = await getMmrWorkerPool();
+            if (pool && pool.hasDigit) {
+                var batchW = new Float32Array(n * 28 * 28);
+                for (var iw = 0; iw < n; iw++) batchW.set(blobs[iw], iw * 784);
+                var dataW = await pool.runChunk('digit', batchW, [n, 28, 28, 1]);
+                var rowsW = new Array(n);
+                for (var rw = 0; rw < n; rw++) rowsW[rw] = dataW.subarray(rw * 11, (rw + 1) * 11);
+                return rowsW;
+            }
+            var session = await getSession();
+            if (!session) return null;
+            var batch = new Float32Array(n * 28 * 28);
+            for (var i = 0; i < n; i++) {
+                batch.set(blobs[i], i * 784);
+            }
+            var tensor = new global.ort.Tensor('float32', batch, [n, 28, 28, 1]);
+            var feeds = {};
+            feeds[digitSessionState.inputName] = tensor;
+            var outMap = await session.run(feeds);
+            var outTensor = digitSessionState.outputName && outMap[digitSessionState.outputName]
+                ? outMap[digitSessionState.outputName]
+                : outMap[Object.keys(outMap)[0]];
+            var data = outTensor.data;
+            var rows = new Array(n);
+            for (var r = 0; r < n; r++) {
+                rows[r] = data.subarray(r * 11, (r + 1) * 11);
+            }
+            return rows;
+        } finally {
+            mmrLifecycle.activeCalls = Math.max(0, mmrLifecycle.activeCalls - 1);
+            if (mmrLifecycle.activeCalls === 0 && (mmrWorkerPoolState.pool || presenceSessionState.session || digitSessionState.session)) {
+                scheduleIdleRelease();
+            }
         }
-        var session = await getSession();
-        if (!session) return null;
-        var batch = new Float32Array(n * 28 * 28);
-        for (var i = 0; i < n; i++) {
-            batch.set(blobs[i], i * 784);
-        }
-        var tensor = new global.ort.Tensor('float32', batch, [n, 28, 28, 1]);
-        var feeds = {};
-        feeds[digitSessionState.inputName] = tensor;
-        var outMap = await session.run(feeds);
-        var outTensor = digitSessionState.outputName && outMap[digitSessionState.outputName]
-            ? outMap[digitSessionState.outputName]
-            : outMap[Object.keys(outMap)[0]];
-        var data = outTensor.data;
-        var rows = new Array(n);
-        for (var r = 0; r < n; r++) {
-            rows[r] = data.subarray(r * 11, (r + 1) * 11);
-        }
-        return rows;
     }
 
     function rgbaToGray(rgba, width, height) {
@@ -2031,6 +2142,7 @@
             if (isPresenceAvailable()) await getPresenceSession();
             return getSession();
         },
+        release: release,
         getSession: getSession,
         getPresenceSession: getPresenceSession,
         extractPresenceCrop: extractPresenceCrop,

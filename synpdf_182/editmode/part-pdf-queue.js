@@ -571,6 +571,7 @@
             publishing = true;
             const result = await api('publish', { ...data, revision: active.draft_revision || 0, measures_version: form.querySelector('[name=measures_version]').value }, active.id);
             active = result.item;
+            lastDraft = '';
             draftStatus.textContent = active.private_tutorial ? 'Saved privately. Open bachsuite1-tutorial in YubSync to sync its recording.' : 'Submitted to the library.';
             if (active.cnn_training_available) draftStatus.textContent += ' Available for CNN training.';
             notify(`Submitted ${active.published_parts?.map(part => part.pdf_file).join(' and ') || active.pdf_file}.`);

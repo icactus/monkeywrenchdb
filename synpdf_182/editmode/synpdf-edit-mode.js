@@ -147,7 +147,16 @@ function initGlobals$$module$synpdf() {
     }
     pdfDoc$$module$synpdf = {};
     if (typeof pdfLoadingTask$$module$synpdf !== "undefined") pdfLoadingTask$$module$synpdf = null;
-    if (typeof window !== "undefined") window.synpdfLastPageData = null;
+    if (typeof window !== "undefined") {
+        window.synpdfLastPageData = null;
+        window.__lastFullScoreDebug = null;
+        if (window.SynpdfCorrectionTools && typeof window.SynpdfCorrectionTools.clearDocumentBaselineState === "function") {
+            try { window.SynpdfCorrectionTools.clearDocumentBaselineState(); } catch (_err) { /* ignore */ }
+        }
+        if (window.SynpdfBarlineDetection && typeof window.SynpdfBarlineDetection.releaseStandaloneRuntimes === "function") {
+            try { window.SynpdfBarlineDetection.releaseStandaloneRuntimes(); } catch (_err) { /* ignore */ }
+        }
+    }
     jpgData$$module$synpdf = pdfData$$module$synpdf = null;
     (deTijden$$module$synpdf = times_arr$$module$synpdf ? times_arr$$module$synpdf : []) && deTijden$$module$synpdf.length && deTijden$$module$synpdf[0].length && (deTijden$$module$synpdf = deTijden$$module$synpdf.reduce(function (a, b) {
         return a.concat(b.slice(1))
@@ -938,19 +947,24 @@ async function precomputeAdvancedMetrics$$module$synpdf() {
                     var pageNum = pendingPages[nextIndex++];
                     if (!hasPage(pageNum)) {
                         var page = await renderDoc.getPage(pageNum);
-                        if (!isCurrent() || failed) break;
-                        var width = deMetriek$$module$synpdf[0];
-                        await renderMetricPage$$module$synpdf(page, canvas, width);
-                        if (!isCurrent() || failed) break;
-                        // A resize invalidates this render's coordinates. Leave the
-                        // page pending for the current document's next pass.
-                        if (width !== deMetriek$$module$synpdf[0]) continue;
-                        // Navigation may have computed this page while rendering.
-                        if (!hasPage(pageNum)) {
-                            var metricPage = scanPageMetrics$$module$synpdf(canvas, parseInt(opt$$module$synpdf.seln));
-                            deMetriek$$module$synpdf[pageNum] = metricPage.cxs.length ? metricPage : { cxs: [], bxs: [] };
+                        try {
+                            if (!isCurrent() || failed) break;
+                            var width = deMetriek$$module$synpdf[0];
+                            await renderMetricPage$$module$synpdf(page, canvas, width);
+                            if (!isCurrent() || failed) break;
+                            // A resize invalidates this render's coordinates. Leave the
+                            // page pending for the current document's next pass.
+                            if (width !== deMetriek$$module$synpdf[0]) continue;
+                            // Navigation may have computed this page while rendering.
+                            if (!hasPage(pageNum)) {
+                                var metricPage = scanPageMetrics$$module$synpdf(canvas, parseInt(opt$$module$synpdf.seln));
+                                deMetriek$$module$synpdf[pageNum] = metricPage.cxs.length ? metricPage : { cxs: [], bxs: [] };
+                            }
+                        } finally {
+                            if (page && typeof page.cleanup === "function") {
+                                try { page.cleanup(); } catch (_cleanupErr) { /* ignore */ }
+                            }
                         }
-                        page.cleanup();
                     }
                     completedPages++;
                     updateProgress();
@@ -1024,30 +1038,36 @@ async function resolvePdfAutoWidth$$module$synpdf(doc, maxWidth) {
         for (var p = 1; p <= pageCount; p++) {
             var page = await doc.getPage(p);
             if (!page || typeof page.getOperatorList !== "function") continue;
-            var opList = await page.getOperatorList();
-            if (!opList || !Array.isArray(opList.fnArray) || !Array.isArray(opList.argsArray)) continue;
-            var rotate = (((Number(page.rotate) || 0) % 360) + 360) % 360;
-            var swapped = rotate === 90 || rotate === 270;
-            for (var i = 0; i < opList.fnArray.length; i++) {
-                var fn = opList.fnArray[i];
-                var args = opList.argsArray[i];
-                if (!args) continue;
-                var w = 0, h = 0;
-                if (fn === ops.paintImageXObject || fn === ops.paintJpegXObject) {
-                    w = Number(args[1]);
-                    h = Number(args[2]);
-                } else if (fn === ops.paintInlineImageXObject || fn === ops.paintImageMaskXObject) {
-                    if (args[0] && typeof args[0] === "object") {
-                        w = Number(args[0].width);
-                        h = Number(args[0].height);
+            try {
+                var opList = await page.getOperatorList();
+                if (!opList || !Array.isArray(opList.fnArray) || !Array.isArray(opList.argsArray)) continue;
+                var rotate = (((Number(page.rotate) || 0) % 360) + 360) % 360;
+                var swapped = rotate === 90 || rotate === 270;
+                for (var i = 0; i < opList.fnArray.length; i++) {
+                    var fn = opList.fnArray[i];
+                    var args = opList.argsArray[i];
+                    if (!args) continue;
+                    var w = 0, h = 0;
+                    if (fn === ops.paintImageXObject || fn === ops.paintJpegXObject) {
+                        w = Number(args[1]);
+                        h = Number(args[2]);
+                    } else if (fn === ops.paintInlineImageXObject || fn === ops.paintImageMaskXObject) {
+                        if (args[0] && typeof args[0] === "object") {
+                            w = Number(args[0].width);
+                            h = Number(args[0].height);
+                        }
+                    }
+                    var nativeW = swapped ? h : w;
+                    if (Number.isFinite(nativeW) && nativeW > maxRaster) {
+                        maxRaster = nativeW;
                     }
                 }
-                var nativeW = swapped ? h : w;
-                if (Number.isFinite(nativeW) && nativeW > maxRaster) {
-                    maxRaster = nativeW;
+                if (maxRaster >= cap) break;
+            } finally {
+                if (typeof page.cleanup === "function") {
+                    try { page.cleanup(); } catch (_cleanupErr) { /* ignore */ }
                 }
             }
-            if (maxRaster >= cap) break;
         }
         if (maxRaster >= 500) return Math.min(cap, Math.round(maxRaster));
         return cap;

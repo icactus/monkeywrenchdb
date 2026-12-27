@@ -4,6 +4,7 @@ var SynpdfCorrectionTools = (function () {
     var correctionLog = [];
     var overlayRenderToken = null;
     var notationEl = null;
+    var submittedListenerBound = false;
     var CANDIDATE_MATCH_TOLERANCE = 6;
 
     function cloneSimpleArray(values) {
@@ -741,11 +742,23 @@ var SynpdfCorrectionTools = (function () {
         }
         if (pdfInput) {
             pdfInput.addEventListener('change', function () {
-                baselinesByPage = {};
-                updateCorrectionLogUI();
-                scheduleV2CandidateOverlayRender();
+                clearDocumentBaselineState();
             });
         }
+        if (!submittedListenerBound && typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+            submittedListenerBound = true;
+            document.addEventListener('synpdf:part-submitted', clearDocumentBaselineState);
+        }
+    }
+
+    function clearDocumentBaselineState() {
+        baselinesByPage = {};
+        fullScoreDebugByPage = {};
+        if (typeof window !== 'undefined' && '__lastFullScoreDebug' in window) {
+            window.__lastFullScoreDebug = null;
+        }
+        updateCorrectionLogUI();
+        scheduleV2CandidateOverlayRender();
     }
 
     function snapshotV2BaselineForPage(pagenum, pageData, systemDiagnostics, systemRenderGeometry) {
@@ -1237,6 +1250,7 @@ var SynpdfCorrectionTools = (function () {
         replaceSystemBaselinesForPage: replaceSystemBaselinesForPage,
         snapshotFullScoreDebugForPage: snapshotFullScoreDebugForPage,
         clearFullScoreDebugState: clearFullScoreDebugState,
+        clearDocumentBaselineState: clearDocumentBaselineState,
         updateAcceptedBarlinesForPage: updateAcceptedBarlinesForPage,
         recordBarlineCorrection: recordBarlineCorrection,
         autoDiffPageAgainstGroundTruth: autoDiffPageAgainstGroundTruth,
