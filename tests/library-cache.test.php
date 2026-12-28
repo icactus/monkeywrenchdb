@@ -265,6 +265,81 @@ try {
     $operaLanding = mwResolvePieceLandingBySlug($db, 'dvorak-la-boheme');
     checkLibrary($operaLanding !== null && $operaLanding['instrument_id'] === 82,
         'Piece landing pages default to Opera Full Score when present.');
+
+    $combinedOrchestral = file_get_contents($root . '/docs/migrations/2026-12-combined-orchestral-parts.sql');
+    $db->query($combinedOrchestral);
+    checkLibrary($db->affected_rows === 15, 'Combined orchestral parts migration inserts all fifteen parts.');
+    $db->query($combinedOrchestral);
+    checkLibrary($db->affected_rows === 0, 'Combined orchestral parts migration can be rerun.');
+    $db->query("INSERT INTO pieces VALUES (6, 'The Planets', 1, 1, NULL)");
+    $planetsIds = [31, 120, 30, 119, 27, 118, 117, 23, 116, 115, 114, 20, 19, 18, 113, 112, 16, 15, 111, 110, 12, 14, 11, 109, 108, 9, 107, 49, 7, 106, 6, 8];
+    $mid = 400;
+    foreach ($planetsIds as $iid) {
+        $db->query("INSERT INTO metric_arr (metric_arr_id, piece_id, instrument_id) VALUES ($mid, 6, $iid)");
+        $mid++;
+    }
+    $expectedPlanetsOrder = [
+        8, 6, 106, 7, 49, 107,
+        9, 108, 109, 11,
+        14, 12, 110, 111, 15,
+        16, 112, 113, 18,
+        19, 114, 20, 115, 116,
+        23, 117, 118,
+        27, 119, 30,
+        120, 31,
+    ];
+    $expectedLabels = [
+        106 => 'Flute 1/2',
+        107 => 'Flute 3/4',
+        108 => 'Oboe 1/2',
+        109 => 'Oboe 3/bass',
+        110 => 'Clarinet 1/2',
+        111 => 'Clarinet 3',
+        112 => 'Bassoon 1/2',
+        113 => 'Bassoon 3',
+        114 => 'French Horn 1/2',
+        115 => 'French Horn 3/4',
+        116 => 'French Horn 5/6',
+        117 => 'Trumpet 1/2',
+        118 => 'Trumpet 3/4',
+        119 => 'Trombone 1/2',
+        120 => 'Tenor Tuba',
+    ];
+    $planetsPiece = mwLibraryBuildPiece($db, 6, $fixture);
+    $planetsDisplayById = array_column($planetsPiece['parts'], 'displayText', 'instrument_id');
+    $displayOk = true;
+    foreach ($expectedLabels as $id => $label) {
+        if (($planetsDisplayById[$id] ?? null) !== $label) {
+            $displayOk = false;
+            break;
+        }
+    }
+    checkLibrary(array_column($planetsPiece['parts'], 'instrument_id') === $expectedPlanetsOrder && $displayOk,
+        'Combined orchestral parts keep score order and display labels.');
+    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=6');
+    $planetsEditor = json_decode($body, true);
+    $planetsEditorLabels = array_column($planetsEditor, 'label', 'part_id');
+    $planetsEditorPdfs = array_column($planetsEditor, 'suggested_pdf', 'part_id');
+    $editorOk = $status === 200 && array_column($planetsEditor, 'part_id') === $expectedPlanetsOrder;
+    foreach ($expectedLabels as $id => $label) {
+        if (($planetsEditorLabels[$id] ?? null) !== $label || ($planetsEditorPdfs[$id] ?? null) !== "6-$id.pdf") {
+            $editorOk = false;
+            break;
+        }
+    }
+    checkLibrary($editorOk, 'Edit Mode renders combined orchestral labels and PDF filenames with production IDs.');
+    $planetsCatalog = mwLibraryBuildCatalog($db);
+    checkLibrary(in_array('Flute', $planetsCatalog['instruments'], true)
+        && in_array('Oboe', $planetsCatalog['instruments'], true)
+        && in_array('Clarinet', $planetsCatalog['instruments'], true)
+        && in_array('Bassoon', $planetsCatalog['instruments'], true)
+        && in_array('French Horn', $planetsCatalog['instruments'], true)
+        && in_array('Trumpet', $planetsCatalog['instruments'], true)
+        && in_array('Trombone', $planetsCatalog['instruments'], true)
+        && in_array('Tenor Tuba', $planetsCatalog['instruments'], true)
+        && !in_array('Flute 1/2', $planetsCatalog['instruments'], true)
+        && !in_array('French Horn 5/6', $planetsCatalog['instruments'], true),
+        'Combined orchestral parts group under their base instrument names in the catalog.');
     echo "Passed $checks library cache checks.\n";
 } finally {
     if (is_resource($server)) { proc_terminate($server); proc_close($server); }
