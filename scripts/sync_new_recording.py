@@ -767,7 +767,76 @@ def _chroma_boundary_window(bundle, t_start, t_end, n_bins=30):
     return out / norms
 
 
-def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges, tgt_bundle=None, ref_bundles=None):
+def score_movement_starts(part):
+    """Return marked playback indices for the selected score, excluding the implicit opening."""
+    marks = part.get("marks")
+    if not marks and part.get("metric_url"):
+        path = ROOT / part["metric_url"].lstrip("/")
+        if path.is_file():
+            score = json.loads(path.read_text())
+            if isinstance(score, list) and len(score) > 1 and isinstance(score[1], dict):
+                marks = score[1].get("partJumps")
+    if not isinstance(marks, dict):
+        return []
+    key = "movementMixes" if marks.get("jumps") else "movementStarts"
+    starts = marks.get(key)
+    if not isinstance(starts, list):
+        return []
+    return sorted({n for n in starts if type(n) is int and n > 0})
+
+
+def _coarse_chroma(bundle):
+    # A low-rate pass locates marked sections even when repeats change the overall tempo map.
+    factor = 8
+    chroma = bundle["chroma"]
+    features = chroma[:len(chroma) // factor * factor].reshape(-1, factor, 12).mean(axis=1)
+    features -= features.mean(axis=1, keepdims=True)
+    features /= np.maximum(.07, np.linalg.norm(features, axis=1, keepdims=True))
+    return features, factor * bundle["hop"] / bundle["sr"]
+
+
+def project_movement_starts(starts, refs, bundles, target):
+    """Use the first visit to each marked measure and check agreement across recordings."""
+    if not starts:
+        return {}
+    dest, dest_step = _coarse_chroma(target)
+    votes = {mix: [] for mix in starts}
+    for rec in refs:
+        times = {}
+        for row in rec["rows"][:-1]:
+            times.setdefault(int(row["mix"]), rec["offset"] + float(row["t"]))
+        if not times or not votes.keys() & times.keys():
+            continue
+        src, step = _coarse_chroma(bundles[rec["youtube_id"]])
+        first = max(0, int((min(times.values()) - 1) / step))
+        src = src[first:round((max(times.values()) + 4) / step)]
+        if not len(src) or not len(dest):
+            continue
+        try:
+            path, _ = rust_warping_path_f32(src, dest, window=0, max_workspace_bytes=256 * 1024**2)
+        except MemoryError:
+            continue
+        x, y = (path[:, 0] + first + .5) * step, (path[:, 1] + .5) * dest_step
+        for mix in votes.keys() & times.keys():
+            votes[mix].append(float(np.interp(times[mix], x, y)))
+    anchors = {}
+    for mix, estimates in votes.items():
+        if not estimates:
+            continue
+        estimates.sort()
+        # Require a majority in a three-second span. A single reference can
+        # suggest a position, but still needs a nearby pause on the target.
+        count = len(refs) // 2 + 1
+        groups = [estimates[i:i + count] for i in range(len(estimates) - count + 1)]
+        candidates = [g for g in groups if g[-1] - g[0] <= 3.]
+        if candidates:
+            best = min(candidates, key=lambda g: g[-1] - g[0])
+            anchors[mix] = float(np.mean(best))
+    return anchors
+
+
+def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges, tgt_bundle=None, ref_bundles=None,
+                                  *, marked_times=None):
     """Map reference movement ranges onto target audio crops using non-music valleys
     (silence OR applause!) guided by reference expected cumulative fractions and
     (when bundles are provided) chroma similarity of the movement end/start flanking each valley.
@@ -861,6 +930,18 @@ def detect_target_movement_blocks(analysis, ref_recs, mvt_ranges, tgt_bundle=Non
     picked_breaks = []  # None if attacca / no valley found
     prev_end = sym_start
     for b_idx, exp_t in enumerate(target_expected):
+        # A printed boundary is not itself an audio cut. Only split near the
+        # projected time, leaving adjacent sections together for attacca.
+        marked_t = (marked_times or {}).get(mvt_ranges[b_idx + 1][1])
+        if marked_t is not None:
+            nearby = [v for v in valleys if v[0] > prev_end + 5.0 and abs(v[1] - marked_t) <= 4.0]
+            if not nearby:
+                picked_breaks.append(None)
+            else:
+                chosen = min(nearby, key=lambda v: (abs(v[1] - marked_t), -v[2]))
+                picked_breaks.append(chosen[:2])
+                prev_end = chosen[1]
+            continue
         cands = [
             v for v in valleys
             if abs(0.5 * (v[0] + v[1]) - exp_t) <= search_tol and v[0] > prev_end + 30.0
@@ -1533,7 +1614,8 @@ def load_piece_from_db(piece_id, rec_ids=None):
         "$hasSync=$m->query(\"SHOW COLUMNS FROM recordings LIKE 'sync_source'\")->num_rows>0;"
         "$syncCol=$hasSync?',sync_source':'';"
         f"$p=$m->query('SELECT p.piece_id,p.piece_name,c.composer_last FROM pieces p JOIN composers c ON p.composer_id=c.composer_id WHERE p.piece_id={int(piece_id)}')->fetch_assoc();"
-        f"$ma=$m->query('SELECT metric_arr_id,instrument_id FROM metric_arr WHERE piece_id={int(piece_id)} ORDER BY (instrument_id=39) DESC, metric_arr_id ASC LIMIT 1')->fetch_assoc();"
+        f"$ma=$m->query('SELECT metric_arr_id,instrument_id,metric_arr_data FROM metric_arr WHERE piece_id={int(piece_id)} ORDER BY (instrument_id=39) DESC, metric_arr_id ASC LIMIT 1')->fetch_assoc();"
+        "if($ma){$ma['marks']=json_decode($ma['metric_arr_data'],true)[1]['partJumps']??null;unset($ma['metric_arr_data']);}"
         f"$rs=$m->query(\"SELECT recording_id,youtube_id,offset_js,conductor_name,ensemble_name,year{{$syncCol}},times_arr_data FROM recordings WHERE piece_id={int(piece_id)} AND times_arr_data IS NOT NULL AND LENGTH(times_arr_data)>50 ORDER BY recording_id\");"
         "$recs=[];while($r=$rs->fetch_assoc()){$recs[]=$r;}"
         "echo json_encode(['piece'=>$p,'part'=>$ma,'recordings'=>$recs]);"
@@ -1544,7 +1626,8 @@ def load_piece_from_db(piece_id, rec_ids=None):
     )
     data = json.loads(out.stdout)
     piece = data["piece"]
-    piece["parts"] = [{"metric_arr_id": int(data["part"]["metric_arr_id"])}]
+    piece["parts"] = [data["part"]]
+    data["part"]["metric_arr_id"] = int(data["part"]["metric_arr_id"])
     recs = {}
     for r in data["recordings"]:
         rid = int(r["recording_id"])
@@ -1570,7 +1653,8 @@ def load_piece_from_prod(piece_id, rec_ids=None):
         "$hasSync=$m->query(\"SHOW COLUMNS FROM recordings LIKE 'sync_source'\")->num_rows>0;"
         "$syncCol=$hasSync?',sync_source':'';"
         f"$p=$m->query('SELECT p.piece_id,p.piece_name,c.composer_last FROM pieces p JOIN composers c ON p.composer_id=c.composer_id WHERE p.piece_id={int(piece_id)}')->fetch_assoc();"
-        f"$ma=$m->query('SELECT metric_arr_id,instrument_id FROM metric_arr WHERE piece_id={int(piece_id)} ORDER BY (instrument_id=39) DESC, metric_arr_id ASC LIMIT 1')->fetch_assoc();"
+        f"$ma=$m->query('SELECT metric_arr_id,instrument_id,metric_arr_data FROM metric_arr WHERE piece_id={int(piece_id)} ORDER BY (instrument_id=39) DESC, metric_arr_id ASC LIMIT 1')->fetch_assoc();"
+        "if($ma){$ma['marks']=json_decode($ma['metric_arr_data'],true)[1]['partJumps']??null;unset($ma['metric_arr_data']);}"
         f"$rs=$m->query(\"SELECT recording_id,youtube_id,offset_js,conductor_name,ensemble_name,year{{$syncCol}},times_arr_data FROM recordings WHERE piece_id={int(piece_id)} AND times_arr_data IS NOT NULL AND LENGTH(times_arr_data)>50 ORDER BY recording_id\");"
         "$recs=[];while($r=$rs->fetch_assoc()){$recs[]=$r;}"
         "echo json_encode(['piece'=>$p,'part'=>$ma,'recordings'=>$recs]);"
@@ -1584,7 +1668,8 @@ def load_piece_from_prod(piece_id, rec_ids=None):
     piece = data["piece"]
     if not piece:
         raise ValueError(f"Piece {piece_id} not found on production")
-    piece["parts"] = [{"metric_arr_id": int(data["part"]["metric_arr_id"])}]
+    piece["parts"] = [data["part"]]
+    data["part"]["metric_arr_id"] = int(data["part"]["metric_arr_id"])
     recs = {}
     for r in data["recordings"]:
         rid = int(r["recording_id"])
@@ -1799,9 +1884,19 @@ def sync_piece(
     # 2. Blind non-music/applause analysis on target (from cached bundle) + auto movement detection
     analysis = bundle_to_nonmusic_analysis(tgt_bundle)
     breaks = detect_reference_movement_breaks(ref_list, ref_bundles=bundles)
+    marked_starts = score_movement_starts(piece["parts"][0])
+    marked_times = project_movement_starts(marked_starts, ref_list, bundles, tgt_bundle)
+    if marked_starts:
+        print(f"  Score markers: {len(marked_starts)} internal starts, {len(marked_times)} projected", flush=True)
+    if marked_times:
+        # Do not let a rejected manual start fall back to a distant pause.
+        existing = {start: end for end, start in breaks if start not in marked_starts}
+        for mix in marked_times:
+            existing.setdefault(mix, mix - 1)
+        breaks = sorted((end, start) for start, end in existing.items())
     mvt_ranges = build_movement_mix_ranges(ref_list, breaks)
     blocks = detect_target_movement_blocks(
-        analysis, ref_list, mvt_ranges, tgt_bundle=tgt_bundle, ref_bundles=bundles
+        analysis, ref_list, mvt_ranges, tgt_bundle=tgt_bundle, ref_bundles=bundles, marked_times=marked_times
     )
     print(
         f"  Target audio analysis: ref_breaks={len(breaks)} -> {len(blocks)} alignment block(s):",

@@ -69,11 +69,11 @@ $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $or
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
-    <script src="/js/part-jumps.js?v=10"></script>
+    <script src="/js/part-jumps.js?v=11"></script>
     <script src="synpdf-edit-mode.js?v=125"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
-    <script src="part-jump-editor.js?v=7" defer></script>
+    <script src="part-jump-editor.js?v=9" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>

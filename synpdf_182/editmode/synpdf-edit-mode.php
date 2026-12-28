@@ -118,13 +118,13 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
-    <script src="/js/part-jumps.js?v=10"></script>
+    <script src="/js/part-jumps.js?v=11"></script>
     <script src="synpdf-edit-mode.js?v=125"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
     <script src="multimeasure-rest-detect.js?v=13"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
-    <script src="part-jump-editor.js?v=8" defer></script>
+    <script src="part-jump-editor.js?v=9" defer></script>
     <script src="part-count-check.js?v=10" defer></script>
     <script src="exception-review.js?v=37" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
@@ -613,6 +613,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
         }
 
         /* === Database Controls - Fixed Right Sidebar === */
+        #toggle-movement-starts[aria-pressed="true"] { background: #087f72; color: white; }
         #database-menus-wrapper {
             position: fixed;
             right: 0;
@@ -994,6 +995,8 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <p id="pdf-queue-status" role="status" aria-live="polite"></p>
                 <ul id="pdf-queue-items"></ul>
             </section>
+            <button type="button" id="toggle-movement-starts" aria-pressed="false" title="Click the first measure of a movement or variation to mark it. Click again to remove.">Movement starts (Shift+M)</button>
+            <button type="button" id="toggle-database-menus" aria-controls="database-menus">Database menus (Shift+B)</button>
             <div id="database-menus">
                 <details id="catalog-tools">
                     <summary>Create a composer or piece (admin)</summary>
@@ -1166,6 +1169,8 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 to keep the piano staves together with any solo staff. Saved parts and queue drafts keep their existing
                 barlines until you choose Rerun detection, which replaces edits on all pages.</p>
             <table class="helptbl">
+                <tr><th scope="row">Shift+M</th><td>Click the first measure of each movement or variation. Click a marked measure again to remove its marker. Save the part to keep the marks.</td></tr>
+                <tr><th scope="row">Shift+B</th><td>Show or hide the database menus.</td></tr>
                 <tr><th scope="row">Q</th><td>Click to add or remove barlines on the score.</td></tr>
                 <tr><th scope="row">V</th><td>Open Exception Review. If the count still looks wrong, choose Find missed measures to check additional barlines, rests and line endings.</td></tr>
                 <tr><th scope="row">Alt-click in Q mode</th><td>Link a measure across two lines. Alt-click the barline at the end of the first line. Alt-click it again to undo.</td></tr>

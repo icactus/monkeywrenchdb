@@ -20,7 +20,10 @@ Load a saved part in YubSync and wait for the PDF to finish rendering. Correctio
 | W | Click two opposite corners to draw a staff. Staff geometry and barlines are fitted from the existing page pixels. |
 | S | Click a multimeasure rest to show the count box beside it. One digit applies immediately; hold Shift to enter multiple digits, then release Shift or press Enter to apply. Backspace edits the count, and Escape cancels it. |
 | Y | Click to refit one staff; drag across systems to merge using the starting system's exact barlines. Ctrl-click merges the page using the clicked source. |
+| Shift+M | Click inside the first measure of each movement or variation. Click it again to remove the marker. |
 | Ctrl/Cmd + Z | Undo the last unsaved score correction outside text fields. |
+
+Movement markers are numbered in printed order and saved with the score. You can add them to an existing score in Live Edit, regular Edit Mode, or YubSync. They leave the existing recording times intact. In regular Edit Mode, Shift+B opens the database menus. During DTW, the first occurrence of each marked measure in the manual references helps locate a nearby pause in the new recording. Sections can stay together when the performance continues without a pause.
 
 Q uses the live editor's mouse/touch capture behavior and staff hit area. Each click updates the loaded barline array and rebuilds the usable measure boxes immediately, without extra blue markers. Correction status appears above the piece selector without showing the toolbar. Playback, its current position, and the normal current-measure highlight stay intact. B, Backspace, and Space remain available while correcting the score. Pressing a tool's key again or Escape returns to normal score clicks. Form typing and browser modifier shortcuts do not activate geometry tools.
 

@@ -100,12 +100,44 @@
             }
             if (sameKey && jmpAnchor.page === pageNumber) stackCounts.set(sameKey, sameBase + 2);
         });
+        for (const mark of api.movementLabels(info)) {
+            if (mark.page !== pageNumber) continue;
+            const x = Math.abs(page.bxs[mark.system][mark.bar]);
+            const bounds = getSystemHitBounds(pageNumber, mark.system, page.cxs[mark.system].cs, x);
+            const level = stackCounts.get(mark.page + ':' + mark.system + ':' + mark.bar) || 0;
+            const token = document.createElement('div');
+            token.className = 'part-repeat-token';
+            token.textContent = mark.text;
+            Object.assign(token.style, {
+                position: 'absolute', pointerEvents: 'none', zIndex: '5', color: 'white',
+                fontWeight: 'bold', fontSize: Math.round(15 * unit) + 'px', background: '#087f72',
+                padding: '1px 4px', borderRadius: '3px', left: x + 'px',
+                top: Math.max(0, bounds.top - (26 + level * 22) * unit) + 'px'
+            });
+            notation.appendChild(token);
+            renderedTokens.push(token);
+        }
         const deltaText = info.added < 0 ? `- ${Math.abs(info.added)} skipped` : `+ ${info.added} repeated`;
         const joinedText = info.joined ? ` (${info.joined} joined)` : '';
         status.textContent = pending ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
             : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'}${joinedText} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
                 : !undo ? '' : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes the last pair.';
+        if (info.movementStarts.length) status.textContent += ' Movement starts marked: ' + info.movementStarts.length;
         if (undo) undo.disabled = !pending && !info.jumps.length;
+    }
+    function markMovement(event) {
+        if (!window.MovementModeActive || window.opt$$module$synpdf?.synbox || (event.button != null && event.button !== 0)) return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        suppressClick = true;
+        try {
+            if (window.rendering$$module$synpdf || window.metricPrecomputeInProgress$$module$synpdf || window.SynpdfAutoBarlines?.running ||
+                metrics()?.length !== window.pdfDoc$$module$synpdf?.numPages + 1) throw Error('Wait for the score to finish loading.');
+            const point = getNotationPoint(event.touches?.[0] || event);
+            const page = Number(window.opt$$module$synpdf.pagenum);
+            if (api.toggleMovementAt(metrics(), page, point.x, point.y,
+                (system, x, i) => getSystemHitBounds(page, i, system.cs, x))) changed();
+        } catch (error) { status.textContent = error.message; }
     }
     function handleLongClick(point) {
         if (window.opt$$module$synpdf?.synbox || window.WisActive || window.SisActive || window.YisActive || window.GeometryModeActive || window.NisActive) return false;
@@ -198,6 +230,8 @@
             const toolbar = document.getElementById('pdf-edit-toolbar');
             if (toolbar) toolbar.after(panel); else notation.before(panel);
         }
+        notation.addEventListener('mousedown', markMovement, true);
+        notation.addEventListener('touchstart', markMovement, {capture:true, passive:false});
         notation.addEventListener('mousedown', () => { suppressClick = false; }, true);
         notation.addEventListener('touchstart', () => { suppressClick = false; }, true);
         notation.addEventListener('click', event => {

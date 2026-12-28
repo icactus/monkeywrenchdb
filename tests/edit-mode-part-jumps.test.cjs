@@ -542,3 +542,18 @@ test('Alt-click on a jump measure in Edit Mode toggles joining the two partial m
     h.c.SynpdfPartJumpEditor.refresh();
     assert.deepEqual(h.tokens().map(t => t.text), ['Jump_1', 'Repeat_1']);
 });
+
+test('regular edit mode can mark, renumber, and remove movements without modifying bars', () => {
+    const h=createHarness([1,2].map(()=>({cxs:[makeStaff()],bxs:[[50,300,600,950]]})));
+    h.c.MovementModeActive=true;
+    const click=x=>h.notation.dispatch('mousedown',{button:0,clientX:x,clientY:112,preventDefault(){},stopImmediatePropagation(){}});
+    h.setPage(2); click(300);
+    assert.deepEqual(h.tokens().map(t=>t.text),['M1']);
+    h.setPage(1);click(120);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].partJumps.movementStarts),[0,4]);
+    h.setPage(2);
+    assert.deepEqual(h.tokens().map(t=>t.text),['M2']);
+    click(420);
+    assert.deepEqual(h.tokens(),[]);
+    assert.deepEqual(h.c.deMetriek$$module$synpdf[2].bxs,[[50,300,600,950]]);
+});

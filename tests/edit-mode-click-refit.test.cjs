@@ -372,7 +372,7 @@ test('X toggles an exclusive staff removal mode and ignores typing in form field
     let keyDown;
     const c = vm.createContext({
         QisActive: true, NisActive: false, WisActive: false, SisActive: false, YisActive: false,
-        GeometryModeActive: false, DeleteStaffModeActive: false, splitInputState: null, indicatorElement: null,
+        MovementModeActive: false, GeometryModeActive: false, DeleteStaffModeActive: false, splitInputState: null, indicatorElement: null,
         document: {
             body: { style: {} },
             querySelector: () => null,

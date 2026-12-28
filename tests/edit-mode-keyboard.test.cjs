@@ -43,6 +43,7 @@ function setup() {
         updateSplitInputPopup: () => actions.push('popup'),
         persistMetricData: () => actions.push('persist'),
         changeBarlineThreshold: direction => actions.push(['barline-threshold', direction]),
+        toggleExclusiveMode: mode => actions.push(['mode', mode]),
         toggleQActivity: () => actions.push('mode'),
         toggleNActivity: () => actions.push('mode'),
         toggleSActivity: () => actions.push('mode'),
@@ -69,9 +70,13 @@ function setup() {
     return { context, actions, body, key, widthOutput, zoomOutput, widthButton };
 }
 
-test('Shift+M opens the panel and its fields keep typing, navigation and deletion', () => {
+test('Shift+M selects movement starts once and Shift+B opens the database panel', () => {
     const h = setup();
     h.key('M', { shiftKey: true });
+    h.key('M', { shiftKey: true, repeat: true });
+    assert.deepEqual(h.actions, [['mode', 'M']]);
+    h.actions.length = 0;
+    h.key('B', { shiftKey: true });
     assert.deepEqual(h.actions, [['toggle', '#database-menus']]);
     h.actions.length = 0;
     for (const tagName of ['INPUT', 'TEXTAREA', 'SELECT']) {

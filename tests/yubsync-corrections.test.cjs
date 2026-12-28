@@ -33,7 +33,7 @@ function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
     const c = vm.createContext({
         yubsyncCanEditScore: allowed,
         document: { activeElement: { blur() {} },
-            createElementNS: () => node(), querySelectorAll: () => canvases,
+            createElement: () => node(), createElementNS: () => node(), querySelectorAll: () => canvases,
             getElementById: id => id === 'yubsync-edit-toolbar' ? toolbar : id === 'notation' ? notation : buttons[id],
             addEventListener(type, handler) { keys[type] = handler; } },
         addEventListener() {}, cancelAnimationFrame() {}, scrollTo() {}, scrollX: 0, scrollY: 0, innerWidth: 1000, innerHeight: 600,
@@ -504,4 +504,22 @@ test('YubSync save requests enforce the configured superuser before database acc
         assert.equal(result === 'allowed', allowed, `${role} ${id}, source ${source}, configured ${configured}`);
         if (!allowed) assert.equal(JSON.parse(result).success, false);
     }
+});
+
+test('Shift+M marks across pages, supports Undo and saves without changing sync', async () => {
+    const h = setup({ pageCount: 2 }), before = h.snapshot();
+    assert.equal(h.key('m').prevented, false);
+    assert.equal(h.key('M', { shiftKey: true }).prevented, true);
+    h.click(600, 720);
+    h.click(250, 120, true);
+    assert.deepEqual(h.overlays.map(token => token.textContent), ['M1','M2']);
+    assert.equal(h.overlays[1].style.left, '500px');
+    h.key('z',{ ctrlKey:true });
+    assert.deepEqual(h.overlays.map(token => token.textContent), ['M1']);
+    assert.deepEqual(h.snapshot(), before);
+    h.key('Escape');
+    assert.equal(h.overlays.length, 0);
+    assert.equal(await h.c.YubSyncLiveEdit.prepareSubmission(), true);
+    assert.deepEqual(JSON.parse(h.requests[0].values.metric_arr_data)[1].partJumps.movementStarts,[3]);
+    assert.deepEqual(h.snapshot(), before);
 });

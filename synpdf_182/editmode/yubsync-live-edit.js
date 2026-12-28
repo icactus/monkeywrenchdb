@@ -162,6 +162,7 @@
     const groupedPartIds = new Set([39, 48, 50, 81, 82, 83, 84, 85, 88, 89, 90, 91]);
     const drawing = () => mode === 'w' || mode === 'exact';
     const hints = {
+        movement: 'Shift+M · Click the first measure of a movement or variation. Click again to remove its marker.',
         q: 'Q: click to add or remove a barline. Alt-click the last barline on a line to link or unlink a wrapped measure.',
         w: 'W: click opposite corners or drag around a system. Shift+W keeps your exact boundaries.',
         exact: 'Shift+W: click opposite corners or drag to set exact system boundaries.',
@@ -366,6 +367,16 @@
     function act(ctx, event) {
         const page = draft[ctx.page], owners = lineage[ctx.page];
         const index = hit(page, ctx.x, ctx.y, mode === 'q');
+        if (mode === 'movement') {
+            try {
+                const jumps = copy(draft[1].partJumps || null);
+                if (!SynpdfPartJumps.toggleMovementAt(draft, ctx.page, ctx.x, ctx.y, bounds)) return;
+                history.push({ movement: true, jumps });
+                paint(); update();
+                message(hints.movement + ' Marked starts: ' + (draft[1].partJumps?.movementStarts?.length || 0));
+            } catch (error) { message(error.message); }
+            return;
+        }
         if (drawing()) {
             if (!first || first.page !== ctx.page) { first = ctx; paint(); message('W: now click the opposite corner on this page.'); return; }
             const start = first; first = null;
@@ -448,6 +459,25 @@
     }
     function paint(result) {
         notation.querySelectorAll('.yubsync-edit-overlay').forEach(el => el.remove());
+        if (mode === 'movement' && draft[1].partJumps?.movementStarts?.length) {
+            const info = SynpdfPartJumps.inspect(draft);
+            const canvases = new Map(Array.from(notation.querySelectorAll('canvas[data-pdf-page]'),
+                c => [Number(c.dataset.pdfPage), c]));
+            for (const mark of SynpdfPartJumps.movementLabels(info)) {
+                const page = draft[mark.page], canvas = canvases.get(mark.page);
+                if (!canvas) continue;
+                const x = Math.abs(page.bxs[mark.system][mark.bar]);
+                const y = bounds(page.cxs[mark.system], x).top;
+                const token = document.createElement('span');
+                token.className = 'yubsync-edit-overlay';
+                token.textContent = mark.text;
+                Object.assign(token.style, { position: 'absolute', pointerEvents: 'none', zIndex: 4,
+                    left: x + 'px', top: ((Number(canvas.dataset.pageOffset) || 0) + Math.max(0, y - 24)) + 'px',
+                    fontSize: '15px', fontWeight: 'bold', color: 'white', background: '#087f72',
+                    padding: '1px 4px', borderRadius: '3px' });
+                notation.appendChild(token);
+            }
+        }
         if (!drawing() || (!first && !result)) return;
         // Sync highlights just the playing measure. Show the actual redraw
         // separately, even when editing a different system during playback.
@@ -509,6 +539,9 @@
             if (event.key === 'Enter') {
                 block(event); if (splitInput.value && !event.repeat) applySplit(splitInput.value); return;
             }
+        }
+        if (event.key === 'M' || (key === 'm' && event.shiftKey)) {
+            block(event); if (!event.repeat) begin('movement'); return;
         }
         if ('qwsy'.includes(key) && key.length === 1) { block(event); if (!event.repeat) begin(key === 'w' && event.shiftKey ? 'exact' : key); return; }
         if (busy) { block(event); return; }
@@ -572,6 +605,12 @@
         if (!canEdit() || busy || session?.saved || !history.length || history.at(-1).restored) return;
         cancelSplit();
         const prior = history.at(-1), target = draft.slice(), owners = lineage.slice();
+        if (prior.movement) {
+            if (prior.jumps) draft[1].partJumps = prior.jumps;
+            else delete draft[1].partJumps;
+            history.pop(); paint(); update(); message('Movement change undone.');
+            return;
+        }
         for (const page of prior.pages) {
             target[page.number] = copy(page.data);
             owners[page.number] = copy(page.lineage);
@@ -586,8 +625,11 @@
         if (!canEdit() || !session || busy || session.saved) return;
         try {
             const metrics = copy(session.metrics);
+            const originalMarks = copy(metrics[1].partJumps || null);
             const mapped = remapSession(draft, metrics, session.lineage, captureState(), lineage,
                 history.some(edit => edit.wrappedEdit || edit.restored));
+            if (originalMarks) metrics[1].partJumps = originalMarks;
+            else delete metrics[1].partJumps;
             restore(mapped, metrics); finish(); message('Corrections cancelled. Continue syncing.');
         } catch (error) { message(error.message); }
     });

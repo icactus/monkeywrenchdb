@@ -386,3 +386,33 @@ test('scans validate boundaries even when the measure count stays the same', () 
     jumps.applyDetectedPages(metrics, [[1, page([[0, 50, 100, 200]])]]);
     assert.deepEqual(jumps.inspect(metrics).jumps, [{ jmp: 3, dst: 2 }]);
 });
+
+test('movement starts use printed anchors, rebase with barlines, and map to the first playback pass', () => {
+    const m = fixture(), bounds = () => ({ top: 100, bottom: 140 });
+    const toggle = x => jumps.toggleMovementAt(m, 1, x, 120, bounds);
+    assert.ok(toggle(800));
+    assert.ok(toggle(430));
+    assert.deepEqual(jumps.inspect(m).movementStarts, [4, 8]);
+    assert.equal(countDetixValues(m), 13);
+    assert.equal(jumps.hasValidJumps(m), false);
+    jumps.save(m, [{ jmp: 7, dst: 4 }]);
+    assert.deepEqual(m[1].partJumps.movementMixes, [4, 12]);
+    const shifted = structuredClone(m);
+    shifted[1].bxs[0].splice(1, 0, 50);
+    jumps.rebase(m, shifted);
+    assert.deepEqual(shifted[1].partJumps.movementStarts, [5, 9]);
+    assert.deepEqual(shifted[1].partJumps.movementMixes, [5, 13]);
+    jumps.save(m, []);
+    const missing = structuredClone(m);
+    missing[1].bxs[0].splice(4, 1);
+    assert.throws(() => jumps.rebase(m, missing), /movement start/);
+    toggle(850); toggle(450);
+    assert.equal(m[1].partJumps, undefined);
+});
+
+test('movement on the continuation belongs to the start of the wrapped measure', () => {
+    const m = [1000,page([[100,300,-700]]),page([[-50,500,800]])];
+    jumps.toggleMovementAt(m,2,100,120,()=>({top:100,bottom:140}));
+    const [label] = jumps.movementLabels(jumps.inspect(m));
+    assert.deepEqual([label.page,label.bar,label.text],[1,1,'M1']);
+});

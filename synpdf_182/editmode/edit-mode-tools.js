@@ -3,6 +3,7 @@
 var SplitclickCoordinates = [];
 var SplitclickY = 0;
 var QisActive = false;
+var MovementModeActive = false;
 var NisActive = false;
 var SisActive = false;
 var tacetModeActive = false;
@@ -26,6 +27,7 @@ let indicatorElement;
 let notation;
 
 function getActiveModeTooltipLabel() {
+    if (MovementModeActive) return 'M';
     if (QisActive) return 'Q';
     if (NisActive) return 'E';
     if (WisActive) return 'W';
@@ -42,6 +44,7 @@ function refreshModeTooltip() {
     var tooltip = document.getElementById('tooltip');
     if (!tooltip) return;
     tooltip.innerHTML = getActiveModeTooltipLabel();
+    document.getElementById('toggle-movement-starts')?.setAttribute('aria-pressed', String(MovementModeActive));
     document.querySelectorAll('#pdf-edit-toolbar [data-edit-mode]').forEach(function (button) {
         button.setAttribute('aria-pressed', String(button.dataset.editMode.toUpperCase() === getActiveModeTooltipLabel()));
     });
@@ -61,6 +64,7 @@ function getSystemHitBounds(pageNumber, systemIndex, csGroup, xJson) {
 }
 
 function clearExclusiveModeState() {
+    MovementModeActive = false;
     QisActive = false;
     NisActive = false;
     SisActive = false;
@@ -217,6 +221,9 @@ function activateExclusiveMode(mode) {
     clearExclusiveModeState();
 
     switch (mode) {
+        case 'M':
+            MovementModeActive = true;
+            break;
         case 'q':
             QisActive = true;
             break;
@@ -268,6 +275,9 @@ function activateExclusiveMode(mode) {
 function toggleExclusiveMode(mode) {
     var isActive = false;
     switch (mode) {
+        case 'M':
+            isActive = MovementModeActive;
+            break;
         case 'q':
             isActive = QisActive;
             break;
@@ -364,6 +374,8 @@ document.addEventListener("DOMContentLoaded", function () {
     ensureSplitSelectionBox();
     ensureYSelectionBox();
     bindPdfEditToolbar();
+    document.getElementById('toggle-database-menus')?.addEventListener('click', () => $('#database-menus').toggle());
+    document.getElementById('toggle-movement-starts')?.addEventListener('click', () => toggleExclusiveMode('M'));
 
     if (notation) {
         notation.addEventListener('mousedown', function handleSplitMouseDown(event) {
@@ -2401,7 +2413,11 @@ document.addEventListener('keydown', function (event) {
             resizePdfSyn$$module$synpdf();
             break;
         case 'M':
-            $('#database-menus').toggle();
+            event.preventDefault();
+            if (!event.repeat) toggleExclusiveMode('M');
+            break;
+        case 'B':
+            if (!event.repeat) $('#database-menus').toggle();
             break;
     }
 });

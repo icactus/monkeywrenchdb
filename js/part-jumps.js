@@ -96,9 +96,14 @@
                 throw Error(`Jump_${nextJump + 1} is never reached. Mark jumps in playback order.`);
             }
         }
-        return { ...data, version, jumps, order, slots, joined, printed: data.measures.length, added: order.length - data.measures.length };
+        const movementStarts = saved?.movementStarts || [];
+        if (!Array.isArray(movementStarts) || movementStarts.some((n, i) =>
+            !Number.isInteger(n) || n < 0 || n >= data.measures.length || (i && n <= movementStarts[i - 1]))) {
+            throw Error('Invalid movement start markers.');
+        }
+        return { ...data, movementStarts, version, jumps, order, slots, joined, printed: data.measures.length, added: order.length - data.measures.length };
     }
-    function save(metrics, jumps, { version = 2 } = {}) {
+    function save(metrics, jumps, { version = 2, movementStarts = metadata(metrics)?.movementStarts || [] } = {}) {
         const data = layout(metrics);
         const candidate = {
             version,
@@ -106,15 +111,43 @@
             jumps: jumps.map(jump => (jump.join ? { jmp: jump.jmp, dst: jump.dst, join: true } : { jmp: jump.jmp, dst: jump.dst }))
         };
         const previous = metadata(metrics);
+        if (movementStarts.length) candidate.movementStarts = movementStarts.slice();
         metrics[1].partJumps = candidate;
-        try { inspect(metrics); }
+        try {
+            const info = inspect(metrics);
+            // DTW works in playback order. A repeated printed start belongs to its first pass.
+            if (movementStarts.length && jumps.length) {
+                candidate.movementMixes = movementStarts.map(n => info.order.indexOf(n))
+                    .filter(n => n >= 0).sort((a, b) => a - b);
+            }
+        }
         catch (error) {
             if (previous === undefined) delete metrics[1].partJumps;
             else metrics[1].partJumps = previous;
             throw error;
         }
-        if (!jumps.length) delete metrics[1].partJumps;
+        if (!jumps.length && !movementStarts.length) delete metrics[1].partJumps;
         return metrics;
+    }
+    function toggleMovementAt(metrics, page, x, y, bounds) {
+        const info = inspect(metrics);
+        const hit = info.segments.find(s => {
+            if (s.page !== page) return false;
+            const bars = metrics[page].bxs[s.system];
+            if (x < Math.abs(bars[s.bar]) || x >= Math.abs(bars[s.bar + 1])) return false;
+            const b = bounds(metrics[page].cxs[s.system], x, s.system);
+            return b && y >= b.top - 6 && y <= b.bottom + 6;
+        });
+        if (!hit) return false;
+        const starts = new Set(info.movementStarts);
+        if (!starts.delete(hit.printed)) starts.add(hit.printed);
+        save(metrics, info.jumps, { version: info.version, movementStarts: [...starts].sort((a,b) => a - b) });
+        return true;
+    }
+    function movementLabels(info) {
+        return info.movementStarts.map((n, i) => ({
+            ...info.measures[n], text: 'M' + (i + 1)
+        }));
     }
     function expandBoxes(metrics, boxes) {
         if (!metadata(metrics)) return boxes;
@@ -164,7 +197,7 @@
     }
     function hasValidJumps(metrics) {
         if (!metadata(metrics)) return false;
-        try { inspect(metrics); return true; }
+        try { return inspect(metrics).jumps.length > 0; }
         catch (_error) { return false; }
     }
     function segmentAnchor(metrics, segment, atEnd) {
@@ -197,7 +230,7 @@
         if (!metadata(before)) return after;
         const previous = inspect(before), next = layout(after);
         if (!verifyBoundaries && previous.shape === next.shape) {
-            save(after, previous.jumps, { version: previous.version });
+            save(after, previous.jumps, { version: previous.version, movementStarts: previous.movementStarts });
             return after;
         }
         function locate(printed, atEnd) {
@@ -209,7 +242,11 @@
             jmp: locate(jump.jmp, true),
             dst: locate(jump.dst, false),
             ...(jump.join ? { join: true } : {})
-        })), { version: previous.version });
+        })), { version: previous.version, movementStarts: previous.movementStarts.map(n => {
+            const found = locateAnchor(after, measureAnchor(before, n, false, previous), false, next);
+            if (found === null) throw Error('Remove the movement start before changing its barline.');
+            return found;
+        }) });
         return after;
     }
     // Stage the whole scan, including page one's jump metadata. A failed
@@ -268,5 +305,5 @@
         return null;
     }
 
-    return { applyDetectedPages, layout, metadata, inspect, save, expandBoxes, containsPrintedMeasure, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink, hasValidJumps, measureAnchor, locateAnchor };
+    return { toggleMovementAt, movementLabels, applyDetectedPages, layout, metadata, inspect, save, expandBoxes, containsPrintedMeasure, samePrintedMeasure, rebase, forEditing, wrappedMeasureLink, hasValidJumps, measureAnchor, locateAnchor };
 });

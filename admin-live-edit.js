@@ -54,6 +54,7 @@
         '<li><b>S</b>: click between barlines to split a measure.</li>' +
         '<li><b>W</b>: click two corners to draw a system.</li>' +
         '<li><b>Shift + W</b>: draw exact system boundaries.</li>' +
+        '<li><b>Shift+M</b> Click the first measure of each movement or variation. Click again to remove its mark.</li>' +
         '<li><b>Shift-click</b>: split a measure in barline mode.</li>' +
         '<li><b>Alt-click in Q mode</b>: click a jump measure to join/unjoin halves across the jump, or click the last barline on a line to link across lines.</li>' +
         '<li><b>Long click</b>: mark Jump, then long click the destination measure in playback order (Q mode).</li>' +
@@ -81,7 +82,10 @@
 
         const key = (e.key || "").toLowerCase();
 
-        if (key === "q") {
+        if (e.key === 'M' || (key === 'm' && e.shiftKey)) {
+            e.preventDefault?.();
+            if (!e.repeat) setLiveEditMode("movement");
+        } else if (key === "q") {
             setLiveEditMode("barline");
         } else if (key === "e" && !e.repeat) {
             e.preventDefault?.();
@@ -97,6 +101,10 @@
     });
 
     function updateIndicator() {
+        if (liveEditMode === "movement") {
+            indicator.textContent = "M · Movement starts";
+            return;
+        }
         if (liveEditMode === "split") {
             indicator.textContent = "EDIT MODE: SPLIT (S)";
             return;
@@ -185,6 +193,18 @@
 
         const metrics = window.deMetriek$$module$synpdf || window.metric_arr$$module$synpdf;
         savedMetricArr = null;
+        if (liveEditMode === 'movement') {
+            const ctx = getEventContext(event);
+            if (!ctx) return;
+            try {
+                if (window.rendering$$module$synpdf) throw Error('Wait for the score to finish loading.');
+                if (window.SynpdfPartJumps.toggleMovementAt(metrics, ctx.pageIdx, ctx.x, ctx.y, getSystemHitBounds)) {
+                    showJumpError('');
+                    drawRepeatMarks();
+                }
+            } catch (error) { showJumpError(error.message); }
+            return;
+        }
         if (metrics?.[1]?.partJumps) {
             try {
                 if (!window.SynpdfPartJumps) throw Error('Reload the page before editing a part with Jump / Repeat marks.');
@@ -348,6 +368,19 @@
             }
             if (sameKey && document.getElementById('canvas' + jmpSegment.page)) stackCounts.set(sameKey, sameBase + 2);
         });
+        if (info?.movementStarts?.length) {
+            for (const mark of window.SynpdfPartJumps.movementLabels(info)) {
+                const canvas = document.getElementById('canvas' + mark.page);
+                if (!canvas) continue;
+                const page = metrics[mark.page], x = Math.abs(page.bxs[mark.system][mark.bar]);
+                const scale = canvas.getBoundingClientRect().width / metrics[0];
+                const bounds = getSystemHitBounds(page.cxs[mark.system], x);
+                const level = stackCounts.get(mark.page + ':' + mark.system + ':' + mark.bar) || 0;
+                if (bounds && scale > 0) placements.push({ text: mark.text, color: '#087f72',
+                    left: (canvas.offsetLeft || 0) + x * scale,
+                    top: (canvas.offsetTop || 0) + Math.max(0, bounds.top * scale - 25 - level * 16) });
+            }
+        }
         const container = document.getElementById('notation-scroll') || notation;
         const tokensIntact = !liveEditActive || (
             repeatTokens.length === placements.length &&
@@ -355,7 +388,7 @@
                 ? token.isConnected
                 : (container?.children ? container.children.includes(token) : true))
         );
-        const signature = JSON.stringify([liveEditActive, partIdentity(), placements, metrics?.[1]?.partJumps, pendingJump?.jmp]);
+        const signature = JSON.stringify([liveEditActive, liveEditMode, partIdentity(), placements, metrics?.[1]?.partJumps, pendingJump?.jmp]);
         if (signature === markSignature && tokensIntact) return;
         markSignature = signature;
         repeatTokens.forEach(token => token.remove?.()); repeatTokens = [];
@@ -363,7 +396,9 @@
         if (info) {
             const deltaText = info.added < 0 ? `- ${Math.abs(info.added)} skipped` : `+ ${info.added} repeated`;
             const joinedText = info.joined ? ` (${info.joined} joined)` : '';
-            jumpStatus.textContent = pendingJump ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
+            jumpStatus.textContent = liveEditMode === 'movement'
+                ? `Click a measure to add or remove its start. ${info.movementStarts.length} marked. Use Save Changes to keep them.`
+                : pendingJump ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
                 : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'}${joinedText} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
                     : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes jump marks.';
         }

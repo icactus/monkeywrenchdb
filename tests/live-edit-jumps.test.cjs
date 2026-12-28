@@ -248,3 +248,20 @@ test('Alt-click in Live Edit links the final barline across a page break and can
     assert.equal(h.metrics[2].bxs[0][0], 0);
     assert.equal(jumps.layout(h.metrics).measures.length, 10);
 });
+
+test('capital M marks sorted movement starts across pages without touching the timeline', async () => {
+    const h = setup(1.5), timeline = copy(h.context.deTijden$$module$synpdf);
+    h.key('M', {shiftKey:true});
+    h.key('M', {shiftKey:true,repeat:true});
+    h.press(2,500,120,50);
+    h.press(1,100,120,50,true);
+    assert.deepEqual(copy(h.metrics[1].partJumps.movementStarts),[0,7]);
+    assert.deepEqual(h.tokens().map(t=>t.textContent),['M1','M2']);
+    h.key('m');
+    h.press(1,100,120,50);
+    assert.deepEqual(copy(h.metrics[1].partJumps.movementStarts),[7]);
+    assert.deepEqual(copy(h.context.deTijden$$module$synpdf),timeline);
+    assert.equal(h.refreshes(),0);
+    await h.save();
+    assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.movementStarts,[7]);
+});

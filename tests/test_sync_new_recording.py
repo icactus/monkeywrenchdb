@@ -499,3 +499,41 @@ def test_detect_reference_movement_breaks_audio_confirmed_baroque_suite_and_reje
 
 
 
+
+
+def test_movement_starts_use_expanded_indices_and_ignore_opening(tmp_path, monkeypatch):
+    import sync_new_recording as sync
+    monkeypatch.setattr(sync, "ROOT", tmp_path)
+    assert sync.score_movement_starts({}) == []
+    assert sync.score_movement_starts({"marks": {"movementStarts": [0, 6, 2, 6]}}) == [2, 6]
+    (tmp_path / "score.json").write_text(
+        '[1000,{"partJumps":{"jumps":[{"jmp":2,"dst":0}],"movementStarts":[0,4],"movementMixes":[0,7]}}]'
+    )
+    assert sync.score_movement_starts({"metric_url": "score.json"}) == [7]
+
+
+def test_marked_start_uses_first_pass_and_requires_consensus(monkeypatch):
+    import sync_new_recording as sync
+    bundle = dict(chroma=np.ones((800,12), np.float32), hop=1, sr=8)
+    refs = [dict(youtube_id=k,offset=0,rows=[
+        dict(mix=0,t=0),dict(mix=1,t=40),dict(mix=1,t=75),dict(mix=2,t=99)
+    ]) for k in ('a','b')]
+    path = np.column_stack([np.arange(80),np.arange(80)])
+    monkeypatch.setattr(sync,'rust_warping_path_f32',lambda *a,**k:(path,{}))
+    assert sync.project_movement_starts([],refs,{},bundle) == {}
+    assert sync.project_movement_starts([1],refs,dict(a=bundle,b=bundle),bundle) == {1:40}
+    refs[1]['rows'][1]['t'] = 52
+    assert sync.project_movement_starts([1],refs,dict(a=bundle,b=bundle),bundle) == {}
+
+
+def test_marked_start_uses_only_a_local_pause_and_keeps_attacca_together():
+    nm = np.zeros(1800, dtype=bool)
+    nm[490:500] = True
+    nm[750:860] = True
+    analysis = dict(sr=10, hop=1, duration=180, nonmusic=nm, rel_db=np.where(nm,-60,0))
+    refs = [dict(rows=[dict(mix=i,t=i) for i in range(181)])]
+    ranges = [('M1',0,79),('M2',80,119),('M3',120,180)]
+    blocks = detect_target_movement_blocks(analysis, refs, ranges, marked_times={80:51.,120:125.})
+    assert len(blocks) == 2
+    assert blocks[1]['sound_start'] == 50
+    assert blocks[1]['mix_end'] == 180
