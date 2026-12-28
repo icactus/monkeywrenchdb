@@ -4449,11 +4449,14 @@ function doResize$$module$synpdf() {
 }
 
 function hideMenuHelp$$module$synpdf(togglePlayback) {
-    var isMenuOrHelpVisible = "none" != $("#menu").css("display") || $("#help").hasClass("showhlp");
-    isMenuOrHelpVisible ? ($("#help").toggleClass("showhlp", !1), setTimeout(hideMenu$$module$synpdf, 0)) : togglePlayback && keyDown$$module$synpdf({
-        key: " "
-    });
-    return isMenuOrHelpVisible
+    const menu = $("#menu"), help = $("#help");
+    if (menu.is(":visible") || help.hasClass("showhlp")) {
+        menu.hide();
+        help.removeClass("showhlp");
+        return true;
+    }
+    if (togglePlayback) keyDown$$module$synpdf({ key: " " });
+    return false;
 }
 
 // Re-render pages crisply after viewport changes (rotation/resize)

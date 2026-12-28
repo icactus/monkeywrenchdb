@@ -6,7 +6,7 @@ const jumps = require('../js/part-jumps.js');
 const source = fs.readFileSync(require('node:path').join(__dirname,'../admin-live-edit.js'),'utf8');
 const copy = value => JSON.parse(JSON.stringify(value));
 
-function setup(scale = 1) {
+function setup(scale = 1, initialHelper = jumps) {
     const nodes = new Map(), listeners = {}, requests = [], alerts = [];
     let clock = 0, refreshes = 0;
     function element() {
@@ -29,7 +29,7 @@ function setup(scale = 1) {
         requestAnimationFrame:cb=>cb(),
         addEventListener:(type,cb)=>{listeners['win:'+type]=cb;},
         document:{body:element(),createElement:element,getElementById:id=>nodes.get(id),addEventListener:(type,callback)=>{listeners[type]=callback;}},
-        deMetriek$$module$synpdf:metrics, metric_arr$$module$synpdf:metrics, SynpdfPartJumps:jumps,
+        deMetriek$$module$synpdf:metrics, metric_arr$$module$synpdf:metrics, SynpdfPartJumps:initialHelper,
         currentMetricArrGlobal:837, deTijden$$module$synpdf:timeline,
         refreshMetricGeometry$$module$synpdf:()=>{ refreshes++; },
         confirm:()=>true, alert:message=>alerts.push(message),
@@ -55,7 +55,7 @@ function setup(scale = 1) {
     }
     function press(page,x,y,duration=600,touch=false) {down(page,x,y,touch);up(page,x,y,duration,touch);}
     function key(key,extra={}) {listeners.keydown({key,target:{tagName:'BODY'},preventDefault(){},...extra});}
-    key('q');
+    if (listeners.keydown) key('q');
     return {context,metrics,listeners,notation,requests,alerts,down,up,press,key,
         tokens:()=>scroller.children.filter(node=>node.className==='live-edit-repeat-token'),
         status:()=>nodes.get('live-edit-jump-status').textContent,
@@ -264,4 +264,27 @@ test('capital M marks sorted movement starts across pages without touching the t
     assert.equal(h.refreshes(),0);
     await h.save();
     assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.movementStarts,[7]);
+});
+
+test('an older open player upgrades the helper before binding Live Edit controls', async () => {
+    const h=setup(1,{...jumps,toggleMovementAt:undefined,movementLabels:undefined});
+    const loader=h.context.document.body.children.at(-1);
+    assert.match(loader.src,/^\/js\/part-jumps\.js\?v=11-live-/);
+    assert.equal(h.listeners.keydown,undefined);
+    h.context.SynpdfPartJumps=jumps;
+    loader.onload();
+    h.key('M',{shiftKey:true});
+    h.press(2,500,120,50);
+    assert.deepEqual(h.tokens().map(t=>t.textContent),['M1']);
+    await h.save();
+    assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.movementStarts,[7]);
+});
+
+test('a failed helper upgrade leaves no half-initialized click handlers or retry loop', () => {
+    const h=setup(1,null);
+    const loader=h.context.document.body.children.at(-1);
+    loader.onload();
+    assert.match(h.alerts[0],/Open Live Edit again/);
+    assert.equal(h.context.document.body.children.length,1);
+    assert.equal(h.listeners.keydown,undefined);
 });

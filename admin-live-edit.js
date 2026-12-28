@@ -4,7 +4,23 @@
  * Loaded dynamically on "Enable Admin Tools"
  */
 
-(function () {
+(function startLiveEdit(retried = false) {
+    // The player can stay open across a release. Its score helper is loaded at
+    // page startup, while Live Edit is fetched only when the admin enables it.
+    const api = window.SynpdfPartJumps;
+    if (typeof api?.toggleMovementAt !== 'function' || typeof api?.movementLabels !== 'function') {
+        const failed = () => {
+            document.getElementById('admin-live-edit-script')?.remove();
+            alert('Live Edit could not load the score tools. Open Live Edit again to retry.');
+        };
+        if (retried) return failed();
+        const script = document.createElement('script');
+        script.src = '/js/part-jumps.js?v=11-live-' + Date.now();
+        script.onload = () => startLiveEdit(true);
+        script.onerror = failed;
+        document.body.appendChild(script);
+        return;
+    }
     console.log("Admin Live Edit Script Loaded");
 
     let liveEditActive = false;
