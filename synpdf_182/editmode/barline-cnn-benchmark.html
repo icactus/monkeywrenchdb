@@ -62,7 +62,7 @@
     <script src="barline-patch-cnn-runtime.js?v=4"></script>
     <script src="synpdf-edit-mode.js?v=125"></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js"></script>
-    <script src="barline-detect-v2.js?v=48"></script>
+    <script src="barline-detect-v2.js?v=49"></script>
     <script src="barline-cnn-benchmark-exclusions.js?v=2"></script>
     <script>
     (function () {
@@ -244,7 +244,7 @@
                 ? Math.abs(Number(truthBoundaries[0])) : NaN;
             var truthX2 = Array.isArray(truthBoundaries) && truthBoundaries.length >= 2
                 ? Math.abs(Number(truthBoundaries[truthBoundaries.length - 1])) : NaN;
-            var minGap = Math.max(3, Math.round(2 * systemSpatium(system)));
+            var minGap = Math.max(3, Math.round(3 * systemSpatium(system)));
             return (detected || []).map(Number).filter(function (x) {
                 if (!Number.isFinite(x)) return false;
                 if (Number.isFinite(x1) && Math.abs(x - x1) < minGap) return false;
@@ -265,7 +265,7 @@
                 ? Math.abs(Number(truthBoundaries[0])) : NaN;
             var truthX2 = Array.isArray(truthBoundaries) && truthBoundaries.length >= 2
                 ? Math.abs(Number(truthBoundaries[truthBoundaries.length - 1])) : NaN;
-            var minGap = Math.max(3, Math.round(2 * (Number.isFinite(spatium) ? spatium : 8)));
+            var minGap = Math.max(3, Math.round(3 * (Number.isFinite(spatium) ? spatium : 8)));
             return (Number.isFinite(x1) && Math.abs(x - x1) < minGap) ||
                 (Number.isFinite(x2) && Math.abs(x - x2) < minGap) ||
                 (Number.isFinite(truthX1) && Math.abs(x - truthX1) < minGap) ||

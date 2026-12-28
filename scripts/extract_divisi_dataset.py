@@ -413,14 +413,14 @@ def extract_one_source(rec, split_name, max_kb_pages=10):
                 })
 
             cands, _ = propose_divisi_barline_candidates(gray, upper, lower)
-            # Exclude candidates too close to system structural boundaries (<= 0.9*sp of x_left_end / x_right_end)
+            # Exclude candidates too close to system structural boundaries (<= 3.0*sp of x_left_end / x_right_end)
             cands = np.array([
                 int(c) for c in cands
-                if c > x_left_end + 0.9 * sp and c < x_right_end - 0.9 * sp
+                if c > x_left_end + 3.0 * sp and c < x_right_end - 3.0 * sp
             ], dtype=np.int32)
 
             match_tol = max(6.0, 0.55 * sp)
-            neg_excl_tol = max(10.0, 0.90 * sp)
+            neg_excl_tol = max(10.0, 3.0 * sp)
             matched_gt = set()
 
             for c in cands:

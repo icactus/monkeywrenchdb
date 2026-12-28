@@ -1889,7 +1889,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
         var lines = system?.csl?.length >= 5 ? system.csl : (system?.cs || []);
         spatium = lines.length >= 2 ? Math.abs(lines[lines.length - 1] - lines[0]) / Math.max(1, lines.length - 1) : 7;
     }
-    var minGap = Math.max(3, 2 * spatium);
+    var minGap = Math.max(3, 3 * spatium);
     var boundaryTol = Math.max(2, Math.min(spatium * 0.6, (rightAbs - leftAbs) * 0.008));
     var matchTol = Math.max(3, 0.5 * spatium);
     var nmsMinDx = Math.max(4, 0.6 * spatium);

@@ -143,10 +143,46 @@
         return false;
     }
 
+    function buildRestSplitContext(system, bars) {
+        const restSplitSet = new Set(
+            Array.isArray(system?.restSplitXs)
+                ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10)
+                : []
+        );
+        const absBars = Array.isArray(bars) ? bars.map(Math.abs) : [];
+        const printedBars = absBars.filter((bx, idx) =>
+            idx === 0 || idx === absBars.length - 1 || !restSplitSet.has(Math.round(bx * 10) / 10)
+        );
+        const printedInternal = printedBars.slice(1, -1);
+        const mmrSpans = [];
+        const rawSplits = Array.isArray(system?.restSplitXs) ? system.restSplitXs : [];
+        const tacetXs = Array.isArray(system?.tacetXs) ? system.tacetXs : [];
+        for (let i = 1; i < printedBars.length; i++) {
+            const x0 = printedBars[i - 1];
+            const x1 = printedBars[i];
+            const hasSplit = rawSplits.some(rx => {
+                const arx = Math.abs(rx);
+                return arx > x0 + 1 && arx < x1 - 1;
+            });
+            const hasTacet = tacetXs.some(tx => tx > x0 + 1 && tx < x1 - 1);
+            if (hasSplit || hasTacet) {
+                mmrSpans.push({ x0, x1 });
+            }
+        }
+        const isInsideMmrSpan = (x, tol = 1) =>
+            mmrSpans.some(span => x > span.x0 + tol && x < span.x1 - tol);
+        return { restSplitSet, absBars, printedBars, printedInternal, mmrSpans, isInsideMmrSpan };
+    }
+
     function isUnsplitSpan(system, bars, i) {
-        const splits = new Set(system.restSplitXs || []);
+        const splits = new Set(
+            Array.isArray(system?.restSplitXs)
+                ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10)
+                : []
+        );
         return i > 0 && bars[i - 1] >= 0 && bars[i] > bars[i - 1] &&
-            !splits.has(bars[i - 1]) && !splits.has(bars[i]) &&
+            !splits.has(Math.round(Math.abs(bars[i - 1]) * 10) / 10) &&
+            !splits.has(Math.round(Math.abs(bars[i]) * 10) / 10) &&
             !system.tacetXs?.some(x => x > bars[i - 1] && x < bars[i]);
     }
 
@@ -170,9 +206,9 @@
         for (const { x, bridge, s } of candidates) {
             if (!bridge && Number.isFinite(minScore) && Number.isFinite(s) && s < minScore) continue;
             const i = bars.findIndex(b => Math.abs(b) > x);
-            if (!isUnsplitSpan(system, bars, i) || x - bars[i - 1] < 2 * spatium || bars[i] - x < 2 * spatium ||
-                Math.abs(x - last) < 2 * spatium) continue;
-            if (Array.isArray(existingXs) && existingXs.some(ex => Math.abs(ex - x) < 2 * spatium)) continue;
+            if (!isUnsplitSpan(system, bars, i) || x - bars[i - 1] < 3 * spatium || bars[i] - x < 3 * spatium ||
+                Math.abs(x - last) < 3 * spatium) continue;
+            if (Array.isArray(existingXs) && existingXs.some(ex => Math.abs(ex - x) < 3 * spatium)) continue;
             last = x;
             const id = prefix + `borderline_reject:${Math.round(x)}`;
             if (dismissed.has(id)) continue;
@@ -468,10 +504,9 @@
                     !dismissed.has(`p${pageNumber}:s${systemIndex}:fullscore_system_check`)) continue;
 
                 const spatium = estimateSpatium(system, sig, width);
-                const minGap = Math.max(3, 2 * spatium);
+                const minGap = Math.max(3, 3 * spatium);
                 const matchTol = Math.max(4, 0.6 * spatium);
-                const absBars = bars.map(Math.abs);
-                const internal = absBars.slice(1, -1);
+                const { absBars, printedInternal, isInsideMmrSpan } = buildRestSplitContext(system, bars);
                 const leftAbs = absBars[0];
                 const rightAbs = absBars[absBars.length - 1];
                 const barThreshold = sig?.t || 0.534;
@@ -480,8 +515,10 @@
                 if (sig && Array.isArray(sig.acc)) {
                     for (const entry of sig.acc) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
-                        const liveBar = internal.find(bx => Math.abs(bx - entry.x) <= matchTol);
+                        const liveBar = printedInternal.find(bx => Math.abs(bx - entry.x) <= matchTol);
                         if (liveBar === undefined) continue;
+                        if (liveBar <= leftAbs + minGap || liveBar >= rightAbs - minGap) continue;
+                        if (isInsideMmrSpan(liveBar)) continue;
                         const lowCont = Number.isFinite(entry.c) && entry.c < 0.50;
                         let pKeep = clampProb(entry.s, 1e-4, 0.9999);
                         if (lowCont) pKeep = Math.min(pKeep, clampProb(entry.c, 0.15, 0.75));
@@ -514,7 +551,8 @@
                     for (const entry of sig.rej) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
                         if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
-                        if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue;
+                        if (isInsideMmrSpan(entry.x)) continue;
+                        if (printedInternal.some(bx => Math.abs(bx - entry.x) < minGap)) continue;
                         const pAdd = clampProb(entry.s, 1e-4, 0.95);
                         const id = `p${pageNumber}:s${systemIndex}:borderline_reject:${Math.round(entry.x)}`;
                         proposedBarXs.push(entry.x);
@@ -540,7 +578,8 @@
                     for (const entry of sig.possibleBars) {
                         if (!entry || !Number.isFinite(entry.x)) continue;
                         if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
-                        if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue;
+                        if (isInsideMmrSpan(entry.x)) continue;
+                        if (printedInternal.some(bx => Math.abs(bx - entry.x) < minGap)) continue;
                         if (proposedBarXs.some(px => Math.abs(px - entry.x) < minGap)) continue;
                         const rawS = Number.isFinite(entry.s) ? entry.s : 0.80;
                         const pAdd = clampProb(rawS * 0.65, 0.05, 0.80);
@@ -570,8 +609,9 @@
                     for (const entry of sig.nms) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.wx)) continue;
                         if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
-                        const hasWinner = internal.some(bx => Math.abs(bx - entry.wx) <= matchTol);
-                        const hasAlt = internal.some(bx => Math.abs(bx - entry.x) <= matchTol);
+                        if (isInsideMmrSpan(entry.wx) || isInsideMmrSpan(entry.x)) continue;
+                        const hasWinner = printedInternal.some(bx => Math.abs(bx - entry.wx) <= matchTol);
+                        const hasAlt = printedInternal.some(bx => Math.abs(bx - entry.x) <= matchTol);
                         if (!hasWinner || hasAlt) continue;
                         const pBoth = clampProb((Number.isFinite(entry.s) ? entry.s : 0.5) * 0.35, 0.01, 0.40);
                         const id = `p${pageNumber}:s${systemIndex}:nms_conflict:${Math.round(entry.wx)}:${Math.round(entry.x)}`;
@@ -844,10 +884,9 @@
                     continue;
                 }
                 const spatium = estimateSpatium(system, sig, width);
-                const minGap = Math.max(3, 2 * spatium);
+                const minGap = Math.max(3, 3 * spatium);
                 const matchTol = Math.max(4, 0.6 * spatium);
-                const absBars = bars.map(Math.abs);
-                const internal = absBars.slice(1, -1);
+                const { restSplitSet, absBars, printedInternal, isInsideMmrSpan } = buildRestSplitContext(system, bars);
                 const leftAbs = absBars[0];
                 const rightAbs = absBars[absBars.length - 1];
                 const flaggedBarXs = [];
@@ -925,8 +964,10 @@
                         const lowScore = entry.s < preset.acceptBelow;
                         const lowCont = Number.isFinite(entry.c) && preset.acceptMinContinuity > 0 && entry.c < preset.acceptMinContinuity;
                         if (!lowScore && !lowCont) continue;
-                        const liveBar = internal.find(bx => Math.abs(bx - entry.x) <= matchTol);
-                        if (liveBar === undefined) continue; // User already removed it
+                        const liveBar = printedInternal.find(bx => Math.abs(bx - entry.x) <= matchTol);
+                        if (liveBar === undefined) continue; // User already removed it or it's a virtual MMR split
+                        if (liveBar <= leftAbs + minGap || liveBar >= rightAbs - minGap) continue;
+                        if (isInsideMmrSpan(liveBar)) continue;
                         const id = `p${pageNumber}:s${systemIndex}:low_accept:${Math.round(liveBar)}`;
                         flaggedBarXs.push(liveBar);
                         if (dismissed.has(id)) continue;
@@ -954,8 +995,9 @@
                     for (const entry of sig.nms) {
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.wx)) continue;
                         if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
-                        const hasWinner = internal.some(bx => Math.abs(bx - entry.wx) <= matchTol);
-                        const hasAlt = internal.some(bx => Math.abs(bx - entry.x) <= matchTol);
+                        if (isInsideMmrSpan(entry.wx) || isInsideMmrSpan(entry.x)) continue;
+                        const hasWinner = printedInternal.some(bx => Math.abs(bx - entry.wx) <= matchTol);
+                        const hasAlt = printedInternal.some(bx => Math.abs(bx - entry.x) <= matchTol);
                         if (!hasWinner || hasAlt) continue;
                         if (flaggedBarXs.some(fx => Math.abs(fx - entry.wx) <= matchTol)) continue;
                         const id = `p${pageNumber}:s${systemIndex}:nms_conflict:${Math.round(entry.wx)}:${Math.round(entry.x)}`;
@@ -985,7 +1027,8 @@
                         if (!entry || !Number.isFinite(entry.x) || !Number.isFinite(entry.s)) continue;
                         if (entry.s < preset.rejectAbove) continue;
                         if (entry.x <= leftAbs + minGap || entry.x >= rightAbs - minGap) continue;
-                        if (internal.some(bx => Math.abs(bx - entry.x) < minGap)) continue; // Already added
+                        if (isInsideMmrSpan(entry.x)) continue;
+                        if (printedInternal.some(bx => Math.abs(bx - entry.x) < minGap)) continue; // Already added
                         const id = `p${pageNumber}:s${systemIndex}:borderline_reject:${Math.round(entry.x)}`;
                         rejectedXs.push(entry.x);
                         if (dismissed.has(id)) continue;
@@ -1009,9 +1052,6 @@
                 }
 
                 // 4. Narrow measure anomalies (always live from current bxs, ignoring virtual restSplitXs)
-                const restSplitSet = new Set(
-                    Array.isArray(system.restSplitXs) ? system.restSplitXs.map(v => Math.round(Math.abs(v) * 10) / 10) : []
-                );
                 for (let b = 1; b < bars.length; b++) {
                     const x0 = absBars[b - 1];
                     const x1 = absBars[b];
@@ -1446,8 +1486,14 @@
             (beforeRestSplits || []).filter(rx => rx > x0 + 1 && rx < x1 - 1).map(rx => Math.round(Math.abs(rx) * 10) / 10)
         );
 
-        // Remove any prior virtual rest splits inside (x0, x1)
-        const nextBars = bars.filter(b => !existingSplits.has(Math.round(Math.abs(b) * 10) / 10));
+        // Remove prior virtual rest splits inside (x0, x1); when applying an MMR split (newCount >= 2),
+        // also remove any stray interior barline inside the rest span so it cannot linger or distort bar count.
+        const nextBars = bars.filter(b => {
+            const absB = Math.abs(b);
+            if (existingSplits.has(Math.round(absB * 10) / 10)) return false;
+            if (newCount >= 2 && absB > x0 + 1 && absB < x1 - 1) return false;
+            return true;
+        });
         const nextSplits = (beforeRestSplits || []).filter(rx => !(rx > x0 + 1 && rx < x1 - 1));
 
         if (newCount >= 2) {
@@ -1493,9 +1539,14 @@
         if (!system || !Array.isArray(bars) || bars.length < 2) return null;
         const sig = Array.isArray(page.reviewSignals) ? page.reviewSignals[systemIndex] : null;
         if (isDivisiSystem(system, sig, estimateMedianSingleStaffHeight(metrics))) return null;
-        const leftAbs = Math.abs(bars[0]);
-        const rightAbs = Math.abs(bars[bars.length - 1]);
-        if (!Number.isFinite(metricX) || metricX <= leftAbs + 1 || metricX >= rightAbs - 1) return null;
+        const spatium = estimateSpatium(system, sig, metrics[0]);
+        const minGap = Math.max(3, 3 * spatium);
+        const { restSplitSet, absBars, printedInternal, isInsideMmrSpan } = buildRestSplitContext(system, bars);
+        const leftAbs = absBars[0];
+        const rightAbs = absBars[absBars.length - 1];
+        if (!Number.isFinite(metricX) || metricX <= leftAbs + minGap || metricX >= rightAbs - minGap) return null;
+        if (restSplitSet.has(Math.round(metricX * 10) / 10) || isInsideMmrSpan(metricX)) return null;
+        if (printedInternal.some(bx => Math.abs(bx - metricX) > 1 && Math.abs(bx - metricX) < minGap)) return null;
         const metricY = systemCenterAtX(system, metricX);
         if (!Number.isFinite(metricY) || metricY < 0) return null;
 

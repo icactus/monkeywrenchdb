@@ -659,7 +659,7 @@
         var cands = [];
         for (var i = 0; i < rawCands.length; i++) {
             var c = rawCands[i];
-            if (c > xLeftEnd + 0.9 * meanSp && c < xRightEnd - 0.9 * meanSp) cands.push(c);
+            if (c > xLeftEnd + 3.0 * meanSp && c < xRightEnd - 3.0 * meanSp) cands.push(c);
         }
 
         var threshold = typeof options.threshold === 'number'
@@ -704,8 +704,8 @@
             threshold = barlineSessionState.meta.crop_config.threshold;
         }
 
-        // NMS suppression (matches single-staff BarlineDetectV2 double-barline merge distance)
-        var minDist = Math.max(6, Math.round(1.8 * meanSp));
+        // NMS suppression (matches single-staff BarlineDetectV2 minimum barline gap)
+        var minDist = Math.max(6, Math.round(3.0 * meanSp));
         var diag = new Array(validCands.length);
         var accepted = [];
         for (var k = 0; k < validCands.length; k++) {

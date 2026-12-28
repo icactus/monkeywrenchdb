@@ -3723,7 +3723,7 @@ var BarlineDetectV2 = (function () {
         var barlines = [xs.x1];
         var lastBarX = barlines[0];
         var minGap = minMsrWidth * spatium;
-        var cnnOnlyMinGap = Math.max(3, Math.round(2.0 * spatium));
+        var cnnOnlyMinGap = Math.max(3, Math.round(3.0 * spatium));
         var effectiveMinGap = classifierMode === "cnn_only" ? cnnOnlyMinGap : minGap;
 
         var mlCandidates = [];

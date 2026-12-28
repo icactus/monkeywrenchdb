@@ -339,21 +339,22 @@ test('mwPdfQueueSanitizeHardCases filters invalid entries and deduplicates valid
     ]);
 });
 
-test('end-of-line and start-of-line double barlines within 2*spatium of endpoints are never flagged as missed barlines', () => {
+test('end-of-line and start-of-line double barlines within 3*spatium of endpoints are never flagged as missed barlines', () => {
     const system = {
-        cs: [200, 216, 232, 248, 264], // spatium = 16 -> minGap = 32
+        cs: [200, 216, 232, 248, 264], // spatium = 16 -> minGap = 48
         xs: { x1: 120, x2: 1880 }
     };
     const finalBarlines = [120, 600, 1200, 1880];
     const diagnostics = [
-        { x: 140, cnnScore: 0.28, vetoReason: 'cnn_low_score' },  // 20px from left endpoint (<32) -> ignore
-        { x: 1860, cnnScore: 0.278, vetoReason: 'cnn_low_score' }, // inner stroke of final double bar (<32 from 1880) -> ignore
+        { x: 160, cnnScore: 0.28, vetoReason: 'cnn_low_score' },  // 40px from left endpoint (<48) -> ignore
+        { x: 1840, cnnScore: 0.278, vetoReason: 'cnn_low_score' }, // inner stroke of final double bar (40px < 48 from 1880) -> ignore
+        { x: 640, cnnScore: 0.278, vetoReason: 'cnn_low_score' },  // 40px from interior bar 600 (<48) -> ignore
         { x: 900, cnnScore: 0.278, vetoReason: 'cnn_low_score' }   // genuine interior candidate -> keep
     ];
     const sig = buildSystemReviewSignals(system, finalBarlines, diagnostics, { threshold: 0.394 });
     assert.deepEqual(JSON.parse(JSON.stringify(sig.rej)), [{ x: 900, s: 0.278 }]);
 
-    // Even on an older draft that already stored x=1860 in sig.rej, buildExceptionQueue filters it out
+    // Even on an older draft that already stored x=1840/640 in sig.rej, buildExceptionQueue filters them out
     const olderMetrics = [
         2000,
         {
@@ -367,8 +368,9 @@ test('end-of-line and start-of-line double barlines within 2*spatium of endpoint
                 divisi: 0,
                 acc: [],
                 rej: [
-                    { x: 140, s: 0.28 },
-                    { x: 1860, s: 0.278 },
+                    { x: 160, s: 0.28 },
+                    { x: 640, s: 0.278 },
+                    { x: 1840, s: 0.278 },
                     { x: 900, s: 0.278 }
                 ],
                 nms: []
@@ -1449,4 +1451,122 @@ test('removeStartBarlineFromMetrics trims outer bracket start barline while keep
     assert.equal(review.removeStartBarlineFromMetrics(oneBar, 1, 0), null);
     const contStart = [1000, { cxs: [{ cs: [100, 140], xs: { x1: 50, x2: 950 } }], bxs: [[-50, 120, 950]] }];
     assert.equal(review.removeStartBarlineFromMetrics(contStart, 1, 0), null);
+});
+
+test('recordHardCaseInMetrics skips anything within 3*spatium of edges or neighbor barlines and inside MMR spans', () => {
+    const metrics = [
+        2000,
+        {
+            cxs: [{
+                cs: [200, 216, 232, 248, 264], // sp = 16 -> 3*sp = 48
+                xs: { x1: 120, x2: 1880 },
+                restSplitXs: [1320, 1440, 1560]
+            }],
+            bxs: [[120, 600, 1200, 1320, 1440, 1560, 1680, 1880]],
+            reviewSignals: [{ t: 0.534, sp: 16, gap: 0, trim: 0, divisi: 0, acc: [], rej: [], nms: [] }]
+        }
+    ];
+
+    // Within 3*sp (48px) of left or right boundary -> rejected
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 160, 0), null);
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 1840, 0), null);
+    // Within 3*sp (48px) of an existing interior barline (600) -> rejected (e.g. double barline)
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 560, 0), null);
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 640, 0), null);
+    // On a virtual restSplitX or strictly inside the MMR span (1200..1680) -> rejected
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 1440, 0), null);
+    assert.equal(review.recordHardCaseInMetrics(metrics, 1, 0, 1380, 1), null);
+    // Genuine interior barline (900, >=300px from neighbors) -> logged
+    const ok = review.recordHardCaseInMetrics(metrics, 1, 0, 900, 1);
+    assert.ok(ok);
+    assert.equal(metrics[1].reviewHardCases.length, 1);
+    // Updating exact existing barline (600, distance 0 from itself, >=480px from other bars) -> logged
+    const selfOk = review.recordHardCaseInMetrics(metrics, 1, 0, 600, 1);
+    assert.ok(selfOk);
+    assert.equal(metrics[1].reviewHardCases.length, 2);
+});
+
+test('virtual restSplitXs and MMR spans never trigger low_accept, borderline_reject, nms_conflict, or count-solver bar edits', () => {
+    // Reproduces Horn 3/4 Page 20 System 5: 17-bar MMR (2933..3443) whose 16th virtual split lands
+    // directly on a stale low-confidence detection at 3413 (30px from x2=3443, sp=27), plus a mid-line MMR span.
+    const restSplits17 = [];
+    for (let i = 1; i < 17; i++) restSplits17.push(Math.round((2933 + i * (3443 - 2933) / 17) * 10) / 10);
+    const midSplits = [1645, 1755, 1865, 1975]; // 5-bar MMR inside 1535..2085
+    const allSplits = midSplits.concat(restSplits17);
+    const bars = [244, 985, 1535, ...midSplits, 2085, 2933, ...restSplits17, 3443];
+
+    const metrics = [
+        3688,
+        {
+            cxs: [{
+                cs: [3961, 4403],
+                xs: { x1: 244, x2: 3443 },
+                autoDivisi: {
+                    width: 3688,
+                    cnn: true,
+                    pairProb: 1,
+                    staves: [
+                        { cs: [3961, 3988, 4015, 4042, 4070], xs: { x1: 245, x2: 3442 } },
+                        { cs: [4294, 4322, 4349, 4375, 4403], xs: { x1: 244, x2: 3443 } }
+                    ]
+                },
+                restSplitXs: allSplits
+            }],
+            bxs: [bars],
+            reviewSignals: [{
+                t: 0.577,
+                sp: 27,
+                gap: 0,
+                trim: 0,
+                divisi: 0,
+                divisiCnn: 1,
+                pairProb: 1,
+                acc: [
+                    { x: 985, s: 1.0 },
+                    { x: 1535, s: 1.0 },
+                    { x: 1755, s: 0.62 },  // lands on virtual split inside mid-line MMR -> MUST ignore
+                    { x: 2085, s: 1.0 },
+                    { x: 2933, s: 1.0 },
+                    { x: 3413, s: 0.6033 } // lands on virtual split AND within 3*sp of x2 -> MUST ignore
+                ],
+                rej: [
+                    { x: 1810, s: 0.45 }   // inside mid-line MMR span -> MUST ignore
+                ],
+                possibleBars: [
+                    { x: 1920, s: 0.85 }   // inside mid-line MMR span -> MUST ignore
+                ],
+                nms: [
+                    { x: 1765, s: 0.61, wx: 1755, ws: 0.62 } // inside mid-line MMR span -> MUST ignore
+                ],
+                mmr: [
+                    { x0: 1535, x1: 2085, c: 5, p: 0.99, k: 'cnn', auto: 1 },
+                    { x0: 2933, x1: 3443, c: 17, p: 0.99, k: 'cnn', auto: 1 }
+                ]
+            }]
+        }
+    ];
+
+    const bal = review.buildExceptionQueue(metrics, { preset: 'balanced', referenceDelta: 1 });
+    const tho = review.buildExceptionQueue(metrics, { preset: 'thorough', referenceDelta: 1 });
+    assert.deepEqual(bal, [], 'No barline or count-solver cards should appear on virtual MMR splits');
+    assert.deepEqual(tho.filter(i => !i.kind.startsWith('mmr_')), [], 'Thorough preset must also ignore stale barline detections inside MMR spans');
+
+    const solved = review.solveCountConstrainedPosteriors(metrics, 1);
+    assert.equal(solved.posteriors.has('p1:s0:low_accept:3413'), false);
+    assert.equal(solved.posteriors.has('p1:s0:low_accept:1755'), false);
+    assert.equal(solved.posteriors.has('p1:s0:borderline_reject:1810'), false);
+
+    // setRestSplitCountInMetrics also clears any stray interior barline inside the rest span
+    const strayMetrics = [
+        3688,
+        {
+            cxs: [{ cs: [3961, 4070], xs: { x1: 244, x2: 3443 } }],
+            bxs: [[244, 2933, 3413, 3443]]
+        }
+    ];
+    const splitRes = review.setRestSplitCountInMetrics(strayMetrics, 1, 0, 2933, 3443, 17);
+    assert.ok(splitRes);
+    // 244..2933 (1 bar) + 2933..3443 (17 bars) = 18 bars -> 19 barline entries, 16 rest splits
+    assert.equal(strayMetrics[1].bxs[0].length, 19);
+    assert.equal(strayMetrics[1].cxs[0].restSplitXs.length, 16);
 });

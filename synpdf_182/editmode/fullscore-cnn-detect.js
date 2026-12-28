@@ -1939,8 +1939,8 @@
                 });
             }
 
-            var minGap = Math.max(4, Math.round(1.8 * sp));
-            var borderMargin = Math.max(4, Math.round(1.4 * sp));
+            var minGap = Math.max(4, Math.round(3.0 * sp));
+            var borderMargin = Math.max(4, Math.round(3.0 * sp));
             // The solo staff can have a separate, shorter stroke. Check the
             // piano pair before suppression so a stem cannot beat a nearby bar.
             var members = plan.group.staves;
