@@ -272,10 +272,50 @@ html.inverted #study-home a.study-request-link:any-link { color: var(--home-teal
         top: 200px;
         align-self: flex-start;
         box-sizing: border-box;
+        display: flex;
+        flex-direction: column;
         width: var(--score-sidebar-width);
         height: calc(100vh - 200px);
         height: calc(100dvh - 200px);
+        overflow: hidden;
+    }
+    body.recording-loaded sidecontentbar:has(#live-edit-controls-help:not([hidden])) {
         overflow-y: auto;
+    }
+    body.recording-loaded #sidecontent {
+        display: flex !important;
+        flex-direction: column;
+        flex: 1 1 0;
+        min-height: 0;
+    }
+    body.recording-loaded #composer-toggle-wrapper,
+    body.recording-loaded #first-controls,
+    body.recording-loaded .change-recording-wrapper {
+        flex: 0 0 auto;
+    }
+    body.recording-loaded #movements-section:not([hidden]) {
+        display: flex;
+        flex-direction: column;
+        flex: 1 1 0;
+        min-height: 0;
+        margin-bottom: 0;
+    }
+    body.recording-loaded #movements-heading {
+        flex: 0 0 auto;
+    }
+    body.recording-loaded #movements-list {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+        padding-right: 4px;
+    }
+    body.recording-loaded sidecontentbar:has(#live-edit-controls-help:not([hidden])) #movements-section:not([hidden]) {
+        flex: 0 0 auto;
+    }
+    body.recording-loaded sidecontentbar:has(#live-edit-controls-help:not([hidden])) #movements-list {
+        max-height: 220px;
     }
 }
 @media screen and (min-width: 768px) and (max-width: 1024px) and (min-height: 501px) {

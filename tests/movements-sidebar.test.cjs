@@ -146,6 +146,10 @@ test('index.php, preview-editor.php, and CSS wire the Movements heading for desk
     const css = read('assets/css/stripped-synpdf-styles.css');
     assert.match(css, /body:not\(\.recording-loaded\)[\s\S]*#movements-section/);
     assert.match(css, /@media screen and \(max-width: 767px\), screen and \(max-height: 500px\) and \(orientation: landscape\)[\s\S]*#movements-section\s*\{[\s\S]*display:\s*none\s*!important/);
+    assert.match(css, /\.movement-link\.is-active\s*\{[\s\S]*background:\s*var\(--home-teal-soft[\s\S]*border-color:\s*var\(--home-strong-line[\s\S]*color:\s*var\(--home-teal/);
+    const homeCss = read('assets/css/homepage.css');
+    assert.match(homeCss, /body\.recording-loaded sidecontentbar\s*\{[\s\S]*overflow:\s*hidden;/);
+    assert.match(homeCss, /body\.recording-loaded #movements-list\s*\{[\s\S]*overflow-y:\s*auto;/);
 });
 
 test('Movements sidebar stays hidden without named movements and renders creation order with accurate seeking', () => {

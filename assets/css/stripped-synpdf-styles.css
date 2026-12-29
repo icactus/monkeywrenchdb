@@ -1107,7 +1107,7 @@ sidecontentbar h3 {
     border: 1px solid transparent;
     border-radius: 7px;
     background: transparent;
-    color: #1e293b;
+    color: var(--home-ink, #233e45);
     font-family: 'IBM Plex Sans', system-ui, sans-serif;
     font-size: 0.875em;
     font-weight: 500;
@@ -1118,19 +1118,19 @@ sidecontentbar h3 {
 }
 
 .movement-link:hover {
-    background: rgba(8, 127, 114, 0.08);
-    color: #087f72;
+    background: var(--home-teal-soft, #eaf3f3);
+    color: var(--home-teal, #376a73);
 }
 
 .movement-link:focus-visible {
-    outline: 2px solid #087f72;
+    outline: 3px solid var(--home-focus, #936810);
     outline-offset: 2px;
 }
 
 .movement-link.is-active {
-    background: rgba(8, 127, 114, 0.12);
-    border-color: rgba(8, 127, 114, 0.25);
-    color: #087f72;
+    background: var(--home-teal-soft, #eaf3f3);
+    border-color: var(--home-strong-line, #adc3c7);
+    color: var(--home-teal, #376a73);
     font-weight: 600;
 }
 
@@ -2709,22 +2709,22 @@ html.inverted #sidecontent select:hover {
 }
 
 html.inverted .movement-link {
-    color: var(--mw-text);
+    color: var(--home-ink, var(--mw-text));
 }
 
 html.inverted .movement-link:hover {
-    background: var(--mw-surface-2);
-    color: var(--mw-accent-bright);
+    background: var(--home-teal-soft, #253e43);
+    color: var(--home-teal, var(--mw-accent-bright));
 }
 
 html.inverted .movement-link:focus-visible {
-    outline-color: var(--mw-accent-bright);
+    outline-color: var(--home-focus, #f2d178);
 }
 
 html.inverted .movement-link.is-active {
-    background: rgba(91, 162, 168, 0.18);
-    border-color: rgba(91, 162, 168, 0.35);
-    color: var(--mw-accent-bright);
+    background: var(--home-teal-soft, #253e43);
+    border-color: var(--home-strong-line, #57777d);
+    color: var(--home-teal, var(--mw-accent-bright));
 }
 
 html.inverted select option {
