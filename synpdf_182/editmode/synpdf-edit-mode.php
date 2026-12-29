@@ -118,13 +118,13 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
-    <script src="/js/part-jumps.js?v=11"></script>
+    <script src="/js/part-jumps.js?v=12"></script>
     <script src="synpdf-edit-mode.js?v=125"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
     <script src="multimeasure-rest-detect.js?v=13"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
-    <script src="part-jump-editor.js?v=9" defer></script>
+    <script src="part-jump-editor.js?v=10" defer></script>
     <script src="part-count-check.js?v=10" defer></script>
     <script src="exception-review.js?v=37" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
@@ -995,7 +995,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
                 <p id="pdf-queue-status" role="status" aria-live="polite"></p>
                 <ul id="pdf-queue-items"></ul>
             </section>
-            <button type="button" id="toggle-movement-starts" aria-pressed="false" title="Click the first measure of a movement or variation to mark it. Click again to remove.">Movement starts (Shift+M)</button>
+            <button type="button" id="toggle-movement-starts" aria-pressed="false" title="Click the first measure of a movement or variation to mark and optionally name it. Click an M label to edit or remove it.">Movement starts (Shift+M)</button>
             <button type="button" id="toggle-database-menus" aria-controls="database-menus">Database menus (Shift+B)</button>
             <div id="database-menus">
                 <details id="catalog-tools">

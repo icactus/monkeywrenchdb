@@ -9,11 +9,23 @@ const source = fs.readFileSync(path.join(root, 'synpdf_182/editmode/yubsync-live
 const clone = value => JSON.parse(JSON.stringify(value));
 
 function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
-    const keys = {}, pointer = {}, requests = [], buttons = {}, overlays = [];
-    const node = () => ({ disabled: false, hidden: true, listeners: {}, attributes: {}, style: {}, children: [], classList: { toggle() {} },
-        setAttribute(key, value) { this.attributes[key] = value; }, appendChild(child) { this.children.push(child); },
-        blur() {}, addEventListener(type, handler) { this.listeners[type] = handler; },
-        click() { if (!this.disabled) return this.listeners.click?.(); } });
+    const keys = {}, docListenerList = new Map(), pointer = {}, requests = [], buttons = {}, overlays = [];
+    const node = () => {
+        const el = { disabled: false, hidden: true, listeners: {}, attributes: {}, style: {}, children: [], dataset: {}, classList: { toggle() {} },
+            setAttribute(key, value) { this.attributes[key] = value; },
+            appendChild(child) { this.children.push(child); child._parent = this; return child; },
+            contains(target) { return target === this || this.children.some(c => c.contains?.(target)); },
+            remove() { if (this._parent) this._parent.children = this._parent.children.filter(c => c !== this); },
+            blur() {},
+            addEventListener(type, handler) {
+                this.listeners[type] = handler;
+                (this._allListeners ||= new Map()).set(type, [...(this._allListeners.get(type) || []), handler]);
+            },
+            dispatch(type, event = {}) { for (const fn of this._allListeners?.get(type) || []) fn(event); },
+            click() { if (!this.disabled) return this.listeners.click?.(); } };
+        return el;
+    };
+    const body = node();
     const modes = ['q', 'w', 's', 'y'].map(mode => ({ ...node(), dataset: { yubEdit: mode } }));
     const toolbar = { ...node(), hidden: true, querySelectorAll: () => modes, contains: () => false };
     const canvases = Array.from({ length: pageCount }, (_, i) => ({
@@ -32,10 +44,18 @@ function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
     }))];
     const c = vm.createContext({
         yubsyncCanEditScore: allowed,
-        document: { activeElement: { blur() {} },
+        document: { activeElement: { blur() {} }, body,
             createElement: () => node(), createElementNS: () => node(), querySelectorAll: () => canvases,
             getElementById: id => id === 'yubsync-edit-toolbar' ? toolbar : id === 'notation' ? notation : buttons[id],
-            addEventListener(type, handler) { keys[type] = handler; } },
+            addEventListener(type, handler) {
+                keys[type] = handler;
+                if (!docListenerList.has(type)) docListenerList.set(type, []);
+                docListenerList.get(type).push(handler);
+            },
+            removeEventListener(type, handler) {
+                const list = docListenerList.get(type);
+                if (list) docListenerList.set(type, list.filter(item => item !== handler));
+            } },
         addEventListener() {}, cancelAnimationFrame() {}, scrollTo() {}, scrollX: 0, scrollY: 0, innerWidth: 1000, innerHeight: 600,
         rendering$$module$synpdf: 0, pdfDoc$$module$synpdf: { numPages: pageCount },
         yubsyncMetricContext: { metricArrId: 819, metrics }, deMetriek$$module$synpdf: metrics,
@@ -66,12 +86,26 @@ function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
     }
     function click(x, y, touch = false, modifiers = {}) {
         const event = { clientX: x, clientY: y, button: 0, pointerId: 1, preventDefault() {}, stopImmediatePropagation() {}, ...modifiers };
+        for (const fn of [...(docListenerList.get(touch ? 'touchstart' : 'mousedown') || [])]) fn(event);
         pointer.pointerdown(event);
         if (touch) pointer.touchstart({ ...event, touches: [{ clientX: x, clientY: y }] });
         else pointer.mousedown(event);
         pointer.pointerup(event);
         if (touch) pointer.touchend(event);
         else { pointer.mouseup(event); pointer.click(event); }
+    }
+    function editor() {
+        const el = body.children.find(child => child.id === 'mw-movement-editor');
+        if (!el) return null;
+        const walk = n => [n, ...(n.children || []).flatMap(walk)];
+        const all = walk(el);
+        return {
+            el,
+            input: all.find(n => n.className === 'mw-movement-name-input'),
+            saveBtn: all.find(n => n.dataset?.movementAction === 'save'),
+            removeBtn: all.find(n => n.dataset?.movementAction === 'remove'),
+            cancelBtn: all.find(n => n.dataset?.movementAction === 'cancel')
+        };
     }
     function drag(x1, y1, x2, y2) {
         const event = { button: 0, pointerId: 1, preventDefault() {}, stopImmediatePropagation() {} };
@@ -82,7 +116,7 @@ function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
         last: c.lastSynced$$module$synpdf, detix: c.detix$$module$synpdf, demix: c.demix$$module$synpdf,
         time: c.elmed$$module$synpdf.currentTime, cursor: c.msc_wz$$module$synpdf.cursorTime,
         scrollTop: notation.scrollTop, scrollLeft: notation.scrollLeft });
-    return { c, toolbar, buttons, modes, requests, key, click, drag, snapshot, overlays, canvas };
+    return { c, toolbar, buttons, modes, requests, key, click, drag, snapshot, overlays, canvas, editor };
 }
 
 function usePlayerGeometry(h) {
@@ -506,20 +540,27 @@ test('YubSync save requests enforce the configured superuser before database acc
     }
 });
 
-test('Shift+M marks across pages, supports Undo and saves without changing sync', async () => {
+test('Shift+M marks across pages in creation order, supports naming and Undo, and saves without changing sync', async () => {
     const h = setup({ pageCount: 2 }), before = h.snapshot();
     assert.equal(h.key('m').prevented, false);
     assert.equal(h.key('M', { shiftKey: true }).prevented, true);
     h.click(600, 720);
+    let ed = h.editor();
+    assert.ok(ed);
+    ed.input.value = 'II. Adagio';
+    ed.saveBtn.dispatch('click');
     h.click(250, 120, true);
-    assert.deepEqual(h.overlays.map(token => token.textContent), ['M1','M2']);
-    assert.equal(h.overlays[1].style.left, '500px');
+    assert.deepEqual(h.overlays.map(token => token.textContent), ['M1: II. Adagio','M2']);
+    assert.equal(h.overlays[0].style.left, '500px');
+    assert.equal(h.overlays[1].style.left, '50px');
     h.key('z',{ ctrlKey:true });
-    assert.deepEqual(h.overlays.map(token => token.textContent), ['M1']);
+    assert.deepEqual(h.overlays.map(token => token.textContent), ['M1: II. Adagio']);
     assert.deepEqual(h.snapshot(), before);
     h.key('Escape');
     assert.equal(h.overlays.length, 0);
     assert.equal(await h.c.YubSyncLiveEdit.prepareSubmission(), true);
-    assert.deepEqual(JSON.parse(h.requests[0].values.metric_arr_data)[1].partJumps.movementStarts,[3]);
+    const saved = JSON.parse(h.requests[0].values.metric_arr_data)[1].partJumps;
+    assert.deepEqual(saved.movementStarts, [3]);
+    assert.deepEqual(saved.movements, [{ start: 3, name: 'II. Adagio' }]);
     assert.deepEqual(h.snapshot(), before);
 });

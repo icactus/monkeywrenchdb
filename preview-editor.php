@@ -35,7 +35,7 @@ $is_share_link = isset($_GET['share']);
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/assets/img/pwa-icon-192-v3.png" />
     <link rel="stylesheet" href="assets/css/fonts.css?v=33" />
-    <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=288" />
+    <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=290" />
     <style>
         /* Keep the preview-editor sidebar scrollable so Quick Fix + controls are never clipped by section2 overflow:hidden */
         @media (min-width: 768px) {
@@ -249,7 +249,7 @@ $is_share_link = isset($_GET['share']);
                                         }
                                         var script = document.createElement('script');
                                         script.id = 'admin-live-edit-script';
-                                        script.src = 'admin-live-edit.js?v=15-' + new Date().getTime();
+                                        script.src = 'admin-live-edit.js?v=16-' + new Date().getTime();
                                         document.body.appendChild(script);
                                     }
                                 </script>
@@ -438,6 +438,10 @@ $is_share_link = isset($_GET['share']);
                         <option value="" disabled hidden selected>Change Recording</option>
                     </select>
                 </div>
+                <nav id="movements-section" class="movements-section" aria-labelledby="movements-heading" hidden>
+                    <h3 id="movements-heading">Movements</h3>
+                    <ul id="movements-list" class="movements-list"></ul>
+                </nav>
                 <!-- Annotations Section (Visible for logged-in users OR when shared annotations loaded) -->
                 <div id="annotations-section"
                     style="display: <?php echo (isset($_SESSION['user_id']) ? 'block' : 'none'); ?>;">
@@ -697,10 +701,10 @@ $is_share_link = isset($_GET['share']);
     <script src="js/history-manager.js?v=4"></script>
     <script src="js/favorites-manager.js?v=1"></script>
     <script src="js/contact-email.js?v=2" defer></script>
-    <script src="js/part-jumps.js?v=11"></script>
-    <script src="stripped-synpdf.js?v=366"></script>
+    <script src="js/part-jumps.js?v=12"></script>
+    <script src="stripped-synpdf.js?v=367"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=296"></script>
+    <script src="stripped-synpdf-extras.js?v=297"></script>
     <script>
         window.setDarkMode = function (isDark) {
             document.documentElement.classList.toggle('inverted', isDark);

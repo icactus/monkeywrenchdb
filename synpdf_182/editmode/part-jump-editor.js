@@ -35,7 +35,10 @@
     }
     function refresh() {
         if (!notation || !status) return;
-        if (pending && pending.document !== documentKey()) pending = null;
+        if (pending && pending.document !== documentKey()) {
+            pending = null;
+            api.closeMovementEditor?.({ commit: false });
+        }
         const data = metrics(), pageNumber = Number(window.opt$$module$synpdf?.pagenum) || 1;
         const page = data?.[pageNumber];
         const pendingShape = pending ? (() => { try { return api.layout(data).shape; } catch (_error) { return null; } })() : null;
@@ -108,10 +111,17 @@
             const token = document.createElement('div');
             token.className = 'part-repeat-token';
             token.textContent = mark.text;
+            if (!token.dataset) token.dataset = {};
+            token.dataset.movementStart = String(mark.start);
+            token.title = mark.name
+                ? `${mark.text} (click to edit or remove)`
+                : `${mark.text} (click to add name or remove)`;
             Object.assign(token.style, {
-                position: 'absolute', pointerEvents: 'none', zIndex: '5', color: 'white',
+                position: 'absolute', pointerEvents: 'auto', cursor: 'pointer', zIndex: '6', color: 'white',
                 fontWeight: 'bold', fontSize: Math.round(15 * unit) + 'px', background: '#087f72',
-                padding: '1px 4px', borderRadius: '3px', left: x + 'px',
+                padding: `${Math.round(1 * unit)}px ${Math.round(5 * unit)}px`, borderRadius: `${Math.round(3 * unit)}px`,
+                whiteSpace: 'nowrap', maxWidth: Math.round(240 * unit) + 'px', overflow: 'hidden', textOverflow: 'ellipsis',
+                left: x + 'px',
                 top: Math.max(0, bounds.top - (26 + level * 22) * unit) + 'px'
             });
             notation.appendChild(token);
@@ -125,18 +135,71 @@
         if (info.movementStarts.length) status.textContent += ' Movement starts marked: ' + info.movementStarts.length;
         if (undo) undo.disabled = !pending && !info.jumps.length;
     }
+    function findMovementToken(target) {
+        if (!target) return null;
+        if (typeof target.closest === 'function') return target.closest('[data-movement-start]');
+        return target.dataset?.movementStart !== undefined ? target : null;
+    }
+    function pointerAnchor(event) {
+        const pt = event.touches?.[0] || event.changedTouches?.[0] || event;
+        return { clientX: pt.clientX, clientY: pt.clientY };
+    }
+    function openMovementEditorFor(printed, anchor) {
+        if (typeof api.openMovementEditor !== 'function') return;
+        const dataAtOpen = metrics(), docAtOpen = documentKey();
+        const info = api.inspect(dataAtOpen);
+        const idx = info.movements.findIndex(item => item.start === printed);
+        if (idx < 0) return;
+        const current = info.movements[idx];
+        api.openMovementEditor({
+            doc: document,
+            win: window,
+            anchor,
+            label: 'M' + (idx + 1),
+            name: current.name,
+            onSave(nextName) {
+                if (metrics() !== dataAtOpen || documentKey() !== docAtOpen) return;
+                try {
+                    const latest = api.inspect(dataAtOpen);
+                    const entry = latest.movements.find(item => item.start === printed);
+                    if (!entry || entry.name === nextName) return;
+                    api.setMovement(dataAtOpen, printed, nextName);
+                    changed();
+                } catch (error) { if (status) status.textContent = error.message; }
+            },
+            onRemove() {
+                if (metrics() !== dataAtOpen || documentKey() !== docAtOpen) return;
+                try {
+                    if (api.removeMovement(dataAtOpen, printed)) changed();
+                } catch (error) { if (status) status.textContent = error.message; }
+            }
+        });
+    }
     function markMovement(event) {
-        if (!window.MovementModeActive || window.opt$$module$synpdf?.synbox || (event.button != null && event.button !== 0)) return;
+        if (window.opt$$module$synpdf?.synbox || (event.button != null && event.button !== 0)) return;
+        const token = findMovementToken(event.target);
+        if (!token && !window.MovementModeActive) return;
         event.preventDefault();
         event.stopImmediatePropagation();
         suppressClick = true;
         try {
             if (window.rendering$$module$synpdf || window.metricPrecomputeInProgress$$module$synpdf || window.SynpdfAutoBarlines?.running ||
                 metrics()?.length !== window.pdfDoc$$module$synpdf?.numPages + 1) throw Error('Wait for the score to finish loading.');
+            if (token) {
+                const printed = Number(token.dataset.movementStart);
+                if (Number.isInteger(printed) && printed >= 0) openMovementEditorFor(printed, pointerAnchor(event));
+                return;
+            }
             const point = getNotationPoint(event.touches?.[0] || event);
             const page = Number(window.opt$$module$synpdf.pagenum);
-            if (api.toggleMovementAt(metrics(), page, point.x, point.y,
-                (system, x, i) => getSystemHitBounds(page, i, system.cs, x))) changed();
+            const hit = api.findMeasureAt(metrics(), page, point.x, point.y,
+                (system, x, i) => getSystemHitBounds(page, i, system.cs, x));
+            if (!hit) return;
+            if (!hit.existing) {
+                api.setMovement(metrics(), hit.printed, '');
+                changed();
+            }
+            openMovementEditorFor(hit.printed, pointerAnchor(event));
         } catch (error) { status.textContent = error.message; }
     }
     function handleLongClick(point) {
@@ -209,6 +272,7 @@
         }
     }
     function validateSubmission() {
+        api.closeMovementEditor?.({ commit: true });
         if (pending?.document === documentKey()) throw Error('Add the destination mark or remove the pending Jump before submitting the part.');
         if (api.metadata(metrics())) api.inspect(metrics());
     }

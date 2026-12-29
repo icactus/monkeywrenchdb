@@ -1004,6 +1004,7 @@ async function sendVarToSynpdf(recordingFullData, partSeq = null, prepared = nul
     const current = assets.recordingData;
     pdf_file$$module$synpdf = `${getPdfBaseDir()}${buildPdfFilename(current.piece_id, current.instrument_id, current.edition_label)}`;
     deMetriek$$module$synpdf = metric_arr$$module$synpdf = assets.metricData;
+    window.MW.player.pieceData = assets.piece || null;
     // A recording switch may finish while the part's metrics are downloading.
     if (recordingSeq === window.MW.player.switchSeq) {
         offset$$module$synpdf = offset_js$$module$synpdf = parseFloat(current.offset_js);
@@ -1011,8 +1012,119 @@ async function sendVarToSynpdf(recordingFullData, partSeq = null, prepared = nul
         window.MW.player.recordingData = current;
         deTijden$$module$synpdf = times_arr$$module$synpdf = assets.timesData;
     }
+    if (typeof window.refreshMovementsSidebar === 'function') {
+        window.refreshMovementsSidebar();
+    }
     return assets;
 }
+
+(function initMovementsSidebar() {
+    let lastSignature = '';
+    let renderedBoundaries = [];
+    let renderedButtons = [];
+    let lastActiveBoundary = null;
+
+    function resolveMovementsForSidebar() {
+        const api = window.SynpdfPartJumps;
+        const metrics = typeof deMetriek$$module$synpdf !== 'undefined' ? deMetriek$$module$synpdf : window.deMetriek$$module$synpdf;
+        const partLinks = (api && typeof api.movementLinks === 'function' && Array.isArray(metrics))
+            ? api.movementLinks(metrics)
+            : [];
+        if (partLinks.length) {
+            const boundaries = typeof api.movementBoundaries === 'function'
+                ? api.movementBoundaries(metrics)
+                : [...new Set(partLinks.map(item => item.mix))].sort((a, b) => a - b);
+            return { links: partLinks, boundaries };
+        }
+        const piece = window.MW?.player?.pieceData;
+        const currentMetricArrId = Number(window.MW?.player?.metricArrId || window.currentMetricArrGlobal || 0);
+        if (piece && Number(piece.movements_metric_arr_id) > 0 && Number(piece.movements_metric_arr_id) === currentMetricArrId) {
+            return { links: [], boundaries: [] };
+        }
+        if (piece && Array.isArray(piece.movements) && piece.movements.length) {
+            const links = piece.movements
+                .filter(item => item && typeof item.name === 'string' && item.name.trim() && Number.isInteger(item.mix) && item.mix >= 0)
+                .map(item => ({ name: item.name.trim(), mix: item.mix }));
+            if (links.length) {
+                const boundaries = Array.isArray(piece.movement_boundaries) && piece.movement_boundaries.length
+                    ? piece.movement_boundaries.filter(n => Number.isInteger(n) && n >= 0).slice().sort((a, b) => a - b)
+                    : [...new Set(links.map(item => item.mix))].sort((a, b) => a - b);
+                return { links, boundaries };
+            }
+        }
+        return { links: [], boundaries: [] };
+    }
+
+    function updateActiveMovementSidebar(currentMix) {
+        if (!renderedButtons.length) return;
+        let activeBoundary = -1;
+        if (typeof currentMix === 'number' && Number.isFinite(currentMix) && currentMix >= 0) {
+            for (let i = 0; i < renderedBoundaries.length; i++) {
+                if (renderedBoundaries[i] <= currentMix) activeBoundary = renderedBoundaries[i];
+                else break;
+            }
+        }
+        if (activeBoundary === lastActiveBoundary) return;
+        lastActiveBoundary = activeBoundary;
+        for (const button of renderedButtons) {
+            const isActive = activeBoundary >= 0 && Number(button.dataset.movementMix) === activeBoundary;
+            button.classList.toggle('is-active', isActive);
+            if (isActive) button.setAttribute('aria-current', 'true');
+            else button.removeAttribute('aria-current');
+        }
+    }
+
+    function refreshMovementsSidebar() {
+        const section = document.getElementById('movements-section');
+        const list = document.getElementById('movements-list');
+        if (!section || !list) return;
+        const { links, boundaries } = resolveMovementsForSidebar();
+        const signature = JSON.stringify([links, boundaries]);
+        if (signature !== lastSignature) {
+            lastSignature = signature;
+            renderedBoundaries = boundaries;
+            renderedButtons = [];
+            lastActiveBoundary = null;
+            if (!links.length) {
+                section.hidden = true;
+                list.replaceChildren();
+                return;
+            }
+            const fragment = document.createDocumentFragment();
+            for (const item of links) {
+                const li = document.createElement('li');
+                const button = document.createElement('button');
+                button.type = 'button';
+                button.className = 'movement-link';
+                button.textContent = item.name;
+                button.dataset.movementMix = String(item.mix);
+                button.addEventListener('click', function (event) {
+                    if (typeof window.seekToMovementMix$$module$synpdf === 'function') {
+                        window.seekToMovementMix$$module$synpdf(item.mix);
+                    }
+                    if (event.detail > 0) {
+                        document.getElementById('notation-scroll')?.focus({ preventScroll: true });
+                    }
+                });
+                li.appendChild(button);
+                fragment.appendChild(li);
+                renderedButtons.push(button);
+            }
+            list.replaceChildren(fragment);
+            section.hidden = false;
+        }
+        const currentMix = typeof demix$$module$synpdf === 'number'
+            ? demix$$module$synpdf
+            : (typeof window.demix$$module$synpdf === 'number' ? window.demix$$module$synpdf : -1);
+        updateActiveMovementSidebar(currentMix);
+    }
+
+    window.refreshMovementsSidebar = refreshMovementsSidebar;
+    window.updateActiveMovementSidebar = updateActiveMovementSidebar;
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+        document.addEventListener('synpdf:movements-changed', refreshMovementsSidebar);
+    }
+})();
 
 
 function addInvertButtonListener() {
@@ -1135,11 +1247,15 @@ $('#recordings-dropdown').change(async function () {
     }
     if (seq !== window.MW.player.switchSeq) return;
     Object.assign(recordingFullData, selected.recordingData);
+    if (selected.piece) window.MW.player.pieceData = selected.piece;
     deTijden$$module$synpdf = times_arr$$module$synpdf = selected.timesData;
     offset$$module$synpdf = offset_js$$module$synpdf = parseFloat(recordingFullData.offset_js);
     opt$$module$synpdf = { yubvid: recordingFullData.youtube_id };
     window.MW.player.recordingData = { ...window.MW.player.recordingData,
         recording_id: recordingFullData.recording_id, offset_js: recordingFullData.offset_js, youtube_id: recordingFullData.youtube_id };
+    if (typeof window.refreshMovementsSidebar === 'function') {
+        window.refreshMovementsSidebar();
+    }
 
     dummyPlayer$$module$synpdf.clearKlok();
     console.log("Switch started. Blocking time2x, hiding overlay, stopping tick.");

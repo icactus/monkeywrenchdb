@@ -7,16 +7,26 @@ const source = fs.readFileSync(require('node:path').join(__dirname,'../admin-liv
 const copy = value => JSON.parse(JSON.stringify(value));
 
 function setup(scale = 1, initialHelper = jumps) {
-    const nodes = new Map(), listeners = {}, requests = [], alerts = [];
-    let clock = 0, refreshes = 0;
+    const nodes = new Map(), listeners = {}, docListenerList = new Map(), requests = [], alerts = [];
+    let clock = 0, refreshes = 0, movementSidebarRefreshes = 0;
     function element() {
-        return { style:{}, children:[], listeners:{},
-            addEventListener(type,callback) { this.listeners[type] = callback; },
-            appendChild(child) { this.children.push(child); child.parent = this; nodes.set(child.id,child); },
-            remove() { this.parent.children = this.parent.children.filter(child=>child!==this); }
+        return { style:{}, children:[], listeners:{}, dataset:{},
+            addEventListener(type,callback) {
+                this.listeners[type] = callback;
+                (this._allListeners ||= new Map()).set(type, [...(this._allListeners.get(type) || []), callback]);
+            },
+            dispatch(type, event = {}) {
+                for (const fn of this._allListeners?.get(type) || []) fn(event);
+            },
+            appendChild(child) { this.children.push(child); child.parent = this; if (child.id) nodes.set(child.id,child); return child; },
+            contains(target) { return target === this || this.children.some(c => c.contains?.(target)); },
+            remove() {
+                if (this.parent) this.parent.children = this.parent.children.filter(child=>child!==this);
+                if (this.id && nodes.get(this.id) === this) nodes.delete(this.id);
+            }
         };
     }
-    const notation = element(), scroller = element();
+    const notation = element(), scroller = element(), body = element();
     nodes.set('notation',notation); nodes.set('notation-scroll',scroller);
     const metrics = [1000, ...Array.from({length:2},()=>({cxs:[{cs:[100,140],xs:{x1:0,x2:1000}}],bxs:[[0,200,400,600,800,1000]]}))];
     const canvases = [1,2].map(page=>({id:'canvas'+page,tagName:'CANVAS',offsetLeft:(page-1)*1050*scale,offsetTop:0,
@@ -28,10 +38,23 @@ function setup(scale = 1, initialHelper = jumps) {
         MutationObserver:class {constructor(cb){this.cb=cb;listeners.mutate=cb;} observe(){}},
         requestAnimationFrame:cb=>cb(),
         addEventListener:(type,cb)=>{listeners['win:'+type]=cb;},
-        document:{body:element(),createElement:element,getElementById:id=>nodes.get(id),addEventListener:(type,callback)=>{listeners[type]=callback;}},
+        innerWidth: 1200, innerHeight: 800,
+        document:{body,createElement:element,getElementById:id=>nodes.get(id),
+            addEventListener:(type,callback)=>{
+                listeners[type]=callback;
+                if (!docListenerList.has(type)) docListenerList.set(type, []);
+                docListenerList.get(type).push(callback);
+            },
+            removeEventListener:(type,callback)=>{
+                const arr = docListenerList.get(type);
+                if (arr) docListenerList.set(type, arr.filter(fn => fn !== callback));
+            },
+            dispatchEvent(){}
+        },
         deMetriek$$module$synpdf:metrics, metric_arr$$module$synpdf:metrics, SynpdfPartJumps:initialHelper,
         currentMetricArrGlobal:837, deTijden$$module$synpdf:timeline,
         refreshMetricGeometry$$module$synpdf:()=>{ refreshes++; },
+        refreshMovementsSidebar:()=>{ movementSidebarRefreshes++; },
         confirm:()=>true, alert:message=>alerts.push(message),
         FormData:class {constructor(){this.fields={};}append(key,value){this.fields[key]=value;}},
         fetch:async(url,options)=>{ requests.push({url,fields:options.body.fields});return{ok:true,text:async()=>JSON.stringify({success:true})}; }
@@ -42,24 +65,47 @@ function setup(scale = 1, initialHelper = jumps) {
         const canvas=canvases[page-1],rect=canvas.getBoundingClientRect(),point={clientX:rect.left+x*scale,clientY:rect.top+y*scale};
         return {type,target:canvas,button:0,...point,preventDefault(){},stopPropagation(){},stopImmediatePropagation(){},...extra};
     };
+    function dispatchDoc(type, ev) {
+        for (const fn of [...(docListenerList.get(type) || [])]) fn(ev);
+    }
     function down(page,x,y,touch=false,extra={}) {
         const e=event(touch?'touchstart':'mousedown',page,x,y,extra);
         if(touch)e.touches=[{clientX:e.clientX,clientY:e.clientY}];
+        dispatchDoc(e.type, e);
         notation.listeners[e.type](e);
     }
     function up(page,x,y,duration=50,touch=false) {
         clock+=duration;
         const e=event(touch?'touchend':'mouseup',page,x,y);
         if(touch)e.changedTouches=[{clientX:e.clientX,clientY:e.clientY}];
-        listeners[e.type](e);
+        dispatchDoc(e.type, e);
     }
     function press(page,x,y,duration=600,touch=false) {down(page,x,y,touch);up(page,x,y,duration,touch);}
-    function key(key,extra={}) {listeners.keydown({key,target:{tagName:'BODY'},preventDefault(){},...extra});}
+    function clickToken(token) {
+        const e = { type:'mousedown', target:token, button:0, clientX:200, clientY:150, preventDefault(){}, stopPropagation(){}, stopImmediatePropagation(){} };
+        dispatchDoc('mousedown', e);
+        notation.listeners.mousedown(e);
+    }
+    function editor() {
+        const el = nodes.get('mw-movement-editor');
+        if (!el) return null;
+        const walk = node => [node, ...(node.children || []).flatMap(walk)];
+        const all = walk(el);
+        return {
+            el,
+            input: all.find(n => n.className === 'mw-movement-name-input'),
+            saveBtn: all.find(n => n.dataset?.movementAction === 'save'),
+            removeBtn: all.find(n => n.dataset?.movementAction === 'remove'),
+            cancelBtn: all.find(n => n.dataset?.movementAction === 'cancel')
+        };
+    }
+    function key(key,extra={}) {dispatchDoc('keydown', {key,target:{tagName:'BODY'},preventDefault(){},...extra});}
     if (listeners.keydown) key('q');
-    return {context,metrics,listeners,notation,requests,alerts,down,up,press,key,
+    return {context,metrics,listeners,notation,requests,alerts,down,up,press,clickToken,editor,key,
         tokens:()=>scroller.children.filter(node=>node.className==='live-edit-repeat-token'),
         status:()=>nodes.get('live-edit-jump-status').textContent,
         refreshes:()=>refreshes,
+        movementSidebarRefreshes:()=>movementSidebarRefreshes,
         save:async()=>{nodes.get('live-edit-save-btn').listeners.click();for(let i=0;i<30;i++)await Promise.resolve();}
     };
 }
@@ -249,27 +295,68 @@ test('Alt-click in Live Edit links the final barline across a page break and can
     assert.equal(jumps.layout(h.metrics).measures.length, 10);
 });
 
-test('capital M marks sorted movement starts across pages without touching the timeline', async () => {
+test('capital M marks movements in creation order, supports naming and removal without touching the timeline', async () => {
     const h = setup(1.5), timeline = copy(h.context.deTijden$$module$synpdf);
     h.key('M', {shiftKey:true});
     h.key('M', {shiftKey:true,repeat:true});
+    // Mark page 2 (m.7) first and name it "II. Andante"
     h.press(2,500,120,50);
+    let ed = h.editor();
+    assert.ok(ed);
+    ed.input.value = 'II. Andante';
+    ed.saveBtn.dispatch('click');
+    // Mark page 1 (m.0) second and name it "III. Scherzo" via Enter
     h.press(1,100,120,50,true);
+    ed = h.editor();
+    ed.input.value = 'III. Scherzo';
+    ed.el.dispatch('keydown', { key: 'Enter', preventDefault(){}, stopPropagation(){} });
     assert.deepEqual(copy(h.metrics[1].partJumps.movementStarts),[0,7]);
-    assert.deepEqual(h.tokens().map(t=>t.textContent),['M1','M2']);
+    assert.deepEqual(copy(h.metrics[1].partJumps.movements),[
+        { start: 7, name: 'II. Andante' },
+        { start: 0, name: 'III. Scherzo' }
+    ]);
+    assert.deepEqual(h.tokens().map(t=>t.textContent),['M1: II. Andante','M2: III. Scherzo']);
+    assert.ok(h.movementSidebarRefreshes() >= 2);
+    // Lowercase m does not exit M mode; clicking existing measure m.0 opens editor to remove it
     h.key('m');
     h.press(1,100,120,50);
+    ed = h.editor();
+    assert.equal(ed.input.value, 'III. Scherzo');
+    ed.removeBtn.dispatch('click');
     assert.deepEqual(copy(h.metrics[1].partJumps.movementStarts),[7]);
+    assert.deepEqual(copy(h.metrics[1].partJumps.movements),[{ start: 7, name: 'II. Andante' }]);
     assert.deepEqual(copy(h.context.deTijden$$module$synpdf),timeline);
     assert.equal(h.refreshes(),0);
     await h.save();
     assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.movementStarts,[7]);
+    assert.deepEqual(JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps.movements,[{ start: 7, name: 'II. Andante' }]);
+});
+
+test('clicking a previously-created unnamed M label in Live Edit (even in Q mode) lets you name it and commits on save', async () => {
+    const h = setup(1);
+    const shape = jumps.layout(h.metrics).shape;
+    h.metrics[1].partJumps = { version: 2, shape, jumps: [], movementStarts: [0, 7] };
+    // Redraw in Q mode (already active from setup)
+    h.listeners.mutate();
+    const tokens = h.tokens();
+    assert.deepEqual(tokens.map(t => t.textContent), ['M1', 'M2']);
+    // Click M1 badge directly while still in Q mode
+    h.clickToken(tokens[0]);
+    const ed = h.editor();
+    assert.ok(ed);
+    assert.equal(ed.input.value, '');
+    ed.input.value = 'I. Allegro';
+    // Typing in editor and clicking Save Changes directly commits the name before POSTing!
+    await h.save();
+    const saved = JSON.parse(h.requests[0].fields.metric_arr_data)[1].partJumps;
+    assert.deepEqual(saved.movements, [{ start: 0, name: 'I. Allegro' }, { start: 7 }]);
+    assert.deepEqual(h.tokens().map(t => t.textContent), ['M1: I. Allegro', 'M2']);
 });
 
 test('an older open player upgrades the helper before binding Live Edit controls', async () => {
-    const h=setup(1,{...jumps,toggleMovementAt:undefined,movementLabels:undefined});
+    const h=setup(1,{...jumps,setMovement:undefined,openMovementEditor:undefined});
     const loader=h.context.document.body.children.at(-1);
-    assert.match(loader.src,/^\/js\/part-jumps\.js\?v=11-live-/);
+    assert.match(loader.src,/^\/js\/part-jumps\.js\?v=12-live-/);
     assert.equal(h.listeners.keydown,undefined);
     h.context.SynpdfPartJumps=jumps;
     loader.onload();

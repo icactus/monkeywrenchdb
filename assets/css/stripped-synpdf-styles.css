@@ -1076,6 +1076,70 @@ sidecontentbar h3 {
     margin-bottom: 1.25em;
 }
 
+#movements-section {
+    margin-bottom: 1.25em;
+}
+
+#movements-section[hidden] {
+    display: none;
+}
+
+.movements-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+}
+
+.movements-list li {
+    margin: 0;
+    padding: 0;
+}
+
+.movement-link {
+    display: block;
+    width: 100%;
+    box-sizing: border-box;
+    text-align: left;
+    padding: 6px 10px;
+    border: 1px solid transparent;
+    border-radius: 7px;
+    background: transparent;
+    color: #1e293b;
+    font-family: 'IBM Plex Sans', system-ui, sans-serif;
+    font-size: 0.875em;
+    font-weight: 500;
+    line-height: 1.35;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+    overflow-wrap: anywhere;
+}
+
+.movement-link:hover {
+    background: rgba(8, 127, 114, 0.08);
+    color: #087f72;
+}
+
+.movement-link:focus-visible {
+    outline: 2px solid #087f72;
+    outline-offset: 2px;
+}
+
+.movement-link.is-active {
+    background: rgba(8, 127, 114, 0.12);
+    border-color: rgba(8, 127, 114, 0.25);
+    color: #087f72;
+    font-weight: 600;
+}
+
+@media screen and (max-width: 767px), screen and (max-height: 500px) and (orientation: landscape) {
+    #movements-section {
+        display: none !important;
+    }
+}
+
 .homepage-sidecontent-copy {
     display: flex;
     flex-direction: column;
@@ -1143,6 +1207,7 @@ sidecontentbar h3 {
 body:not(.recording-loaded) #composer-toggle-wrapper,
 body:not(.recording-loaded) #first-controls,
 body:not(.recording-loaded) .change-recording-wrapper,
+body:not(.recording-loaded) #movements-section,
 body:not(.recording-loaded) #annotations-section {
     display: none;
 }
@@ -2641,6 +2706,25 @@ html.inverted .starter-main #pieces-search {
 
 html.inverted #sidecontent select:hover {
     border-color: var(--mw-faint);
+}
+
+html.inverted .movement-link {
+    color: var(--mw-text);
+}
+
+html.inverted .movement-link:hover {
+    background: var(--mw-surface-2);
+    color: var(--mw-accent-bright);
+}
+
+html.inverted .movement-link:focus-visible {
+    outline-color: var(--mw-accent-bright);
+}
+
+html.inverted .movement-link.is-active {
+    background: rgba(91, 162, 168, 0.18);
+    border-color: rgba(91, 162, 168, 0.35);
+    color: var(--mw-accent-bright);
 }
 
 html.inverted select option {

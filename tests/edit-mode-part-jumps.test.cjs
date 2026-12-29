@@ -31,6 +31,7 @@ function makeElement(tag = 'div') {
         hidden: false,
         children: [],
         attributes: {},
+        dataset: {},
         setAttribute(k, v) { this.attributes[k] = String(v); },
         addEventListener(type, fn) {
             if (!listeners.has(type)) listeners.set(type, []);
@@ -41,6 +42,7 @@ function makeElement(tag = 'div') {
         },
         append(...nodes) { this.children.push(...nodes); },
         appendChild(node) { this.children.push(node); return node; },
+        contains(target) { return target === el || this.children.some(c => c.contains?.(target)); },
         before() {},
         after() {},
         remove() {
@@ -63,6 +65,7 @@ function createHarness(pages) {
     const docListeners = new Map();
     const notation = makeElement('div');
     notation.id = 'notation';
+    const body = makeElement('body');
     const pagenumInput = { value: '1', addEventListener() {} };
     const statusEl = { textContent: '' };
 
@@ -106,7 +109,10 @@ function createHarness(pages) {
             getItem: key => stored.get(key) ?? null,
             setItem: (key, value) => stored.set(key, value)
         },
+        innerWidth: 1200,
+        innerHeight: 800,
         document: {
+            body,
             createElement: tag => makeElement(tag),
             getElementById: id => ({
                 notation,
@@ -117,8 +123,12 @@ function createHarness(pages) {
                 if (!docListeners.has(type)) docListeners.set(type, []);
                 docListeners.get(type).push(fn);
             },
+            removeEventListener(type, fn) {
+                const list = docListeners.get(type);
+                if (list) docListeners.set(type, list.filter(item => item !== fn));
+            },
             dispatchEvent(event) {
-                for (const fn of docListeners.get(event.type) || []) fn(event);
+                for (const fn of [...(docListeners.get(event.type) || [])]) fn(event);
             }
         }
     });
@@ -147,6 +157,20 @@ function createHarness(pages) {
         c,
         alerts,
         notation,
+        body,
+        editor() {
+            const el = body.children.find(node => node.id === 'mw-movement-editor');
+            if (!el) return null;
+            const walk = node => [node, ...(node.children || []).flatMap(walk)];
+            const all = walk(el);
+            return {
+                el,
+                input: all.find(n => n.className === 'mw-movement-name-input'),
+                saveBtn: all.find(n => n.dataset?.movementAction === 'save'),
+                removeBtn: all.find(n => n.dataset?.movementAction === 'remove'),
+                cancelBtn: all.find(n => n.dataset?.movementAction === 'cancel')
+            };
+        },
         setPage(n) {
             c.opt$$module$synpdf.pagenum = n;
             pagenumInput.value = String(n);
@@ -543,17 +567,56 @@ test('Alt-click on a jump measure in Edit Mode toggles joining the two partial m
     assert.deepEqual(h.tokens().map(t => t.text), ['Jump_1', 'Repeat_1']);
 });
 
-test('regular edit mode can mark, renumber, and remove movements without modifying bars', () => {
-    const h=createHarness([1,2].map(()=>({cxs:[makeStaff()],bxs:[[50,300,600,950]]})));
-    h.c.MovementModeActive=true;
-    const click=x=>h.notation.dispatch('mousedown',{button:0,clientX:x,clientY:112,preventDefault(){},stopImmediatePropagation(){}});
+test('regular edit mode can mark, name in creation order, edit from M badges, and remove movements without modifying bars', () => {
+    const h = createHarness([1,2].map(()=>({cxs:[makeStaff()],bxs:[[50,300,600,950]]})));
+    h.c.MovementModeActive = true;
+    const click = x => {
+        const ev = { type: 'mousedown', button: 0, clientX: x, clientY: 112, preventDefault(){}, stopImmediatePropagation(){} };
+        h.c.document.dispatchEvent(ev);
+        h.notation.dispatch('mousedown', ev);
+    };
+    // Mark page 2 (m.4) first and name it in the popover right when adding
     h.setPage(2); click(300);
-    assert.deepEqual(h.tokens().map(t=>t.text),['M1']);
-    h.setPage(1);click(120);
-    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].partJumps.movementStarts),[0,4]);
+    let ed = h.editor();
+    assert.ok(ed);
+    ed.input.value = 'II. Andante';
+    ed.saveBtn.dispatch('click');
+    assert.deepEqual(h.tokens().map(t=>t.text), ['M1: II. Andante']);
+
+    // Mark page 1 (m.0) second without naming it yet -> stays M2 in creation order while page 2 stays M1!
+    h.setPage(1); click(120);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].partJumps.movementStarts), [0, 4]);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].partJumps.movements), [
+        { start: 4, name: 'II. Andante' },
+        { start: 0 }
+    ]);
+    assert.deepEqual(h.tokens().map(t=>t.text), ['M2']);
+
+    // Exit M mode (back to Q mode) and click the M2 badge directly to name it, then commit on submit!
+    h.c.MovementModeActive = false;
+    const badge = h.notation.querySelectorAll('.part-repeat-token')[0];
+    const badgeEv = { type: 'mousedown', target: badge, button: 0, clientX: 60, clientY: 90, preventDefault(){}, stopImmediatePropagation(){} };
+    h.c.document.dispatchEvent(badgeEv);
+    h.notation.dispatch('mousedown', badgeEv);
+    ed = h.editor();
+    assert.ok(ed);
+    ed.input.value = 'III. Scherzo';
+    h.c.SynpdfPartJumpEditor.validateSubmission();
+    assert.deepEqual(h.tokens().map(t=>t.text), ['M2: III. Scherzo']);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].partJumps.movements), [
+        { start: 4, name: 'II. Andante' },
+        { start: 0, name: 'III. Scherzo' }
+    ]);
+
+    // Switch to page 2: M1 is still M1: II. Andante; clicking its measure in M mode opens editor and Remove deletes it.
+    h.c.MovementModeActive = true;
     h.setPage(2);
-    assert.deepEqual(h.tokens().map(t=>t.text),['M2']);
+    assert.deepEqual(h.tokens().map(t=>t.text), ['M1: II. Andante']);
     click(420);
-    assert.deepEqual(h.tokens(),[]);
-    assert.deepEqual(h.c.deMetriek$$module$synpdf[2].bxs,[[50,300,600,950]]);
+    ed = h.editor();
+    assert.equal(ed.input.value, 'II. Andante');
+    ed.removeBtn.dispatch('click');
+    assert.deepEqual(h.tokens(), []);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].partJumps.movementStarts), [0]);
+    assert.deepEqual(h.c.deMetriek$$module$synpdf[2].bxs, [[50,300,600,950]]);
 });

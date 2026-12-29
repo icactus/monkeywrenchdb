@@ -1027,6 +1027,9 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
         timelineEntry = deTijden$$module$synpdf[timelineIndex];
         demix$$module$synpdf = timelineEntry.mix;
         detix$$module$synpdf = timelineIndex;
+        if (typeof window !== 'undefined' && typeof window.updateActiveMovementSidebar === 'function') {
+            window.updateActiveMovementSidebar(demix$$module$synpdf);
+        }
 
         if (!opt$$module$synpdf.synbox && detix$$module$synpdf === deTijden$$module$synpdf.length - 1 && !m1_timer$$module$synpdf) {
             msc_wz$$module$synpdf.goMsre(1);
@@ -1390,6 +1393,37 @@ Wijzer$$module$synpdf.prototype.x2time = function (clickX, clickY, isLongPress, 
         }
     }
 };
+
+function seekToMovementMix$$module$synpdf(mix) {
+    if (!Number.isInteger(mix) || mix < 0) return false;
+    if (!Array.isArray(deTijden$$module$synpdf) || !deTijden$$module$synpdf.length) return false;
+    var timeIndex = deTijden$$module$synpdf.findIndex(function (entry) { return entry && entry.mix === mix; });
+    if (timeIndex < 0) return false;
+    var entry = deTijden$$module$synpdf[timeIndex];
+    var measureStartTime = entry.t;
+    currentMeasureIndex = entry.mix;
+    currentMeasureTime = measureStartTime;
+    if (typeof previewClickedMeasure === 'function') previewClickedMeasure();
+    window.__lastMeasureClickTime = Date.now();
+    var targetMediaTime = measureStartTime + TOFF$$module$synpdf + offset$$module$synpdf;
+    window.__pendingMeasureClickMediaTime = targetMediaTime;
+    if (typeof document !== 'undefined' && document.getElementById('notation-scroll')?.classList.contains('two-up')) {
+        window.twoUpInitialScrollPending = true;
+        window.__twoUpPrevPage = undefined;
+    }
+    if (elmed$$module$synpdf && yubchk$$module$synpdf && typeof elmed$$module$synpdf.getPlayerState === 'function' && elmed$$module$synpdf.getPlayerState() === 5) {
+        elmed$$module$synpdf.seekTo(targetMediaTime);
+        msc_wz$$module$synpdf && msc_wz$$module$synpdf.time2x(targetMediaTime - offset$$module$synpdf);
+    } else if (elmed$$module$synpdf) {
+        playPause2$$module$synpdf(!1, targetMediaTime);
+    } else {
+        msc_wz$$module$synpdf && msc_wz$$module$synpdf.time2x(targetMediaTime - offset$$module$synpdf);
+    }
+    return true;
+}
+if (typeof window !== 'undefined') {
+    window.seekToMovementMix$$module$synpdf = seekToMovementMix$$module$synpdf;
+}
 
 function getRecentMeasureClickMediaTime$$module$synpdf() {
     if (typeof window.__lastMeasureClickTime === 'undefined' ||
@@ -1892,6 +1926,9 @@ function addDummySys$$module$synpdf(geometryOnly) {
         h: lastMeasure.h,
         page: lastMeasure.page   // <-- keep the dummy on the correct page
     });
+    if (typeof window !== 'undefined' && typeof window.refreshMovementsSidebar === 'function') {
+        window.refreshMovementsSidebar();
+    }
     // Live edits reuse the existing timeline, scroll margin, and bottom spacer.
     if (geometryOnly) return;
     var timelineIndex = deTijden$$module$synpdf.length;

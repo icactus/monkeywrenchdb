@@ -158,6 +158,41 @@ function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
     return ['pieces' => array_values($pieces), 'instruments' => array_values($names)];
 }
 
+function mwExtractPartMovements(?string $json): ?array
+{
+    if (!$json) return null;
+    $data = json_decode($json, true);
+    if (!is_array($data) || !isset($data[1]['partJumps']) || !is_array($data[1]['partJumps'])) {
+        return null;
+    }
+    $partJumps = $data[1]['partJumps'];
+    $rawMovements = $partJumps['movements'] ?? null;
+    if (!is_array($rawMovements) || !$rawMovements) {
+        return null;
+    }
+    $hasJumps = !empty($partJumps['jumps']);
+    $links = [];
+    foreach ($rawMovements as $entry) {
+        if (!is_array($entry)) continue;
+        $name = trim((string) ($entry['name'] ?? ''));
+        if ($name === '') continue;
+        $mix = $hasJumps ? ($entry['mix'] ?? null) : ($entry['mix'] ?? $entry['start'] ?? null);
+        if (!is_int($mix) || $mix < 0) continue;
+        $links[] = ['name' => $name, 'mix' => $mix];
+    }
+    if (!$links) return null;
+    $boundaries = [];
+    $rawBoundaries = $hasJumps ? ($partJumps['movementMixes'] ?? []) : ($partJumps['movementStarts'] ?? []);
+    if (is_array($rawBoundaries)) {
+        foreach ($rawBoundaries as $b) {
+            if (is_int($b) && $b >= 0) $boundaries[] = $b;
+        }
+        $boundaries = array_values(array_unique($boundaries));
+        sort($boundaries);
+    }
+    return ['links' => $links, 'boundaries' => $boundaries];
+}
+
 function mwLibraryBuildPiece(mysqli $db, int $pieceId, string $root): ?array
 {
     require_once __DIR__ . '/metric-arr-functions.php';
@@ -185,16 +220,28 @@ function mwLibraryBuildPiece(mysqli $db, int $pieceId, string $root): ?array
         if (!empty($row['instrument_key'])) $row['displayText'] .= ', ' . $row['instrument_key'];
         if (!empty($row['edition_label'])) $row['displayText'] .= ' (' . $row['edition_label'] . ')';
         $row['metric_url'] = $json ? mwLibraryPublish($root, 'metrics', $json) : null;
+        $row['_movements'] = mwExtractPartMovements($json);
         $pdfBytes = mwLibraryPdfBytes($root, $pieceId, $row['instrument_id'], $row['edition_label']);
         if ($pdfBytes !== null) {
             $row['pdf_bytes'] = $pdfBytes;
         }
         $piece['parts'][] = $row;
     }
+    $orderedParts = mwOrderPartsInScoreOrder($piece['parts']);
+    foreach ($orderedParts as $part) {
+        if (!empty($part['_movements']['links'])) {
+            $piece['movements'] = $part['_movements']['links'];
+            $piece['movements_metric_arr_id'] = $part['metric_arr_id'];
+            if (!empty($part['_movements']['boundaries'])) {
+                $piece['movement_boundaries'] = $part['_movements']['boundaries'];
+            }
+            break;
+        }
+    }
     $piece['parts'] = array_map(static function (array $part): array {
-        unset($part['instrument_group_name']);
+        unset($part['instrument_group_name'], $part['_movements']);
         return $part;
-    }, mwOrderPartsInScoreOrder($piece['parts']));
+    }, $orderedParts);
     $stmt->close();
     $hasSyncSource = false;
     $colCheck = $db->query("SHOW COLUMNS FROM recordings LIKE 'sync_source'");

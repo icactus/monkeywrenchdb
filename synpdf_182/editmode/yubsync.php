@@ -58,7 +58,7 @@ if ($yubsyncTutorial) {
         window.yubsyncCanEditScore = <?= json_encode($canEditSyncScore) ?>;</script>
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
-    <script src="/js/part-jumps.js?v=11"></script>
+    <script src="/js/part-jumps.js?v=12"></script>
     <script src="synpdf-full-yubsync2.js?v=85"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>
@@ -908,7 +908,7 @@ if ($yubsyncTutorial) {
                 <p id="yubsync-edit-status" role="status" aria-live="polite" hidden></p>
                 <div id="yubsync-edit-toolbar" role="toolbar" aria-label="Score corrections" hidden>
                     <span>Score corrections</span>
-                    <button type="button" data-yub-edit="movement" title="Mark movement or variation starts" aria-pressed="false">Movement starts <kbd>Shift+M</kbd></button>
+                    <button type="button" data-yub-edit="movement" title="Mark and optionally name movement or variation starts" aria-pressed="false">Movement starts <kbd>Shift+M</kbd></button>
                     <button type="button" data-yub-edit="q" title="Q: edit barlines. Alt-click the last barline to link a wrapped measure." aria-pressed="false">Barlines <kbd>Q</kbd></button>
                     <button type="button" data-yub-edit="w" title="Draw a staff: click two opposite corners (W)" aria-pressed="false">Draw staff <kbd>W</kbd></button>
                     <button type="button" data-yub-edit="s" title="Split a multimeasure rest (S)" aria-pressed="false">Split rest <kbd>S</kbd></button>
@@ -1247,7 +1247,7 @@ if ($yubsyncTutorial) {
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
     <script src="yubsync-tools.js?v=98"></script>
     <?php if (!$yubsyncTutorial): ?>
-    <script src="yubsync-live-edit.js?v=18"></script>
+    <script src="yubsync-live-edit.js?v=19"></script>
     <script src="yubsync-progress.js?v=5"></script>
     <?php endif; ?>
     <?php endif; ?>

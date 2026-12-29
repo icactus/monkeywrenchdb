@@ -8,14 +8,17 @@
     // The player can stay open across a release. Its score helper is loaded at
     // page startup, while Live Edit is fetched only when the admin enables it.
     const api = window.SynpdfPartJumps;
-    if (typeof api?.toggleMovementAt !== 'function' || typeof api?.movementLabels !== 'function') {
+    if (typeof api?.toggleMovementAt !== 'function' || typeof api?.movementLabels !== 'function' ||
+        typeof api?.setMovement !== 'function' || typeof api?.removeMovement !== 'function' ||
+        typeof api?.findMeasureAt !== 'function' || typeof api?.movementLinks !== 'function' ||
+        typeof api?.openMovementEditor !== 'function') {
         const failed = () => {
             document.getElementById('admin-live-edit-script')?.remove();
             alert('Live Edit could not load the score tools. Open Live Edit again to retry.');
         };
         if (retried) return failed();
         const script = document.createElement('script');
-        script.src = '/js/part-jumps.js?v=11-live-' + Date.now();
+        script.src = '/js/part-jumps.js?v=12-live-' + Date.now();
         script.onload = () => startLiveEdit(true);
         script.onerror = failed;
         document.body.appendChild(script);
@@ -70,7 +73,7 @@
         '<li><b>S</b>: click between barlines to split a measure.</li>' +
         '<li><b>W</b>: click two corners to draw a system.</li>' +
         '<li><b>Shift + W</b>: draw exact system boundaries.</li>' +
-        '<li><b>Shift+M</b> Click the first measure of each movement or variation. Click again to remove its mark.</li>' +
+        '<li><b>Shift+M</b>: click the first measure of a movement or variation to mark and optionally name it. Click an M label to rename or remove it.</li>' +
         '<li><b>Shift-click</b>: split a measure in barline mode.</li>' +
         '<li><b>Alt-click in Q mode</b>: click a jump measure to join/unjoin halves across the jump, or click the last barline on a line to link across lines.</li>' +
         '<li><b>Long click</b>: mark Jump, then long click the destination measure in playback order (Q mode).</li>' +
@@ -81,7 +84,69 @@
     jumpStatus.style.cssText = 'margin-top:8px;';
     jumpStatus.setAttribute?.('role', 'status');
     controlsHelp.appendChild(jumpStatus);
+    const movementModeBtn = document.createElement('button');
+    movementModeBtn.id = 'live-edit-movement-btn';
+    movementModeBtn.type = 'button';
+    movementModeBtn.textContent = 'Edit Movement Labels (Shift+M)';
+    movementModeBtn.style.cssText = 'margin-top:8px;padding:6px 10px;border-radius:6px;border:1px solid #087f72;background:#087f72;color:#fff;font-size:12px;font-weight:600;cursor:pointer;';
+    movementModeBtn.addEventListener('click', () => setLiveEditMode('movement'));
+    controlsHelp.appendChild(movementModeBtn);
     document.getElementById("sidecontent")?.appendChild(controlsHelp);
+
+    function notifyMovementsChanged() {
+        window.refreshMovementsSidebar?.();
+        if (typeof CustomEvent === 'function') {
+            document.dispatchEvent?.(new CustomEvent('synpdf:movements-changed'));
+        }
+    }
+
+    function findMovementToken(target) {
+        if (!target) return null;
+        if (typeof target.closest === 'function') return target.closest('[data-movement-start]');
+        return target.dataset?.movementStart !== undefined ? target : null;
+    }
+
+    function openMovementLabelEditor(metrics, printed, anchor) {
+        const jumpApi = window.SynpdfPartJumps;
+        if (!jumpApi || typeof jumpApi.openMovementEditor !== 'function') return;
+        const info = jumpApi.inspect(metrics);
+        const idx = info.movements.findIndex(item => item.start === printed);
+        if (idx < 0) return;
+        const current = info.movements[idx];
+        const partAtOpen = partIdentity();
+        jumpApi.openMovementEditor({
+            doc: document,
+            win: window,
+            anchor,
+            label: 'M' + (idx + 1),
+            name: current.name,
+            onSave(nextName) {
+                const liveMetrics = window.deMetriek$$module$synpdf || window.metric_arr$$module$synpdf;
+                if (liveMetrics !== metrics || partIdentity() !== partAtOpen) return;
+                try {
+                    const latest = jumpApi.inspect(metrics);
+                    const entry = latest.movements.find(item => item.start === printed);
+                    if (!entry) return;
+                    if (entry.name === nextName) return;
+                    jumpApi.setMovement(metrics, printed, nextName);
+                    showJumpError('');
+                    drawRepeatMarks();
+                    notifyMovementsChanged();
+                } catch (error) { showJumpError(error.message); }
+            },
+            onRemove() {
+                const liveMetrics = window.deMetriek$$module$synpdf || window.metric_arr$$module$synpdf;
+                if (liveMetrics !== metrics || partIdentity() !== partAtOpen) return;
+                try {
+                    if (jumpApi.removeMovement(metrics, printed)) {
+                        showJumpError('');
+                        drawRepeatMarks();
+                        notifyMovementsChanged();
+                    }
+                } catch (error) { showJumpError(error.message); }
+            }
+        });
+    }
 
     // Save Logic
     saveBtn.addEventListener("click", function () {
@@ -143,6 +208,7 @@
     }
 
     function setLiveEditMode(mode, exactMode) {
+        window.SynpdfPartJumps?.closeMovementEditor?.({ commit: true });
         const nextExactBoundariesMode = mode === "system" ? !!exactMode : false;
         const isSameMode = liveEditActive
             && liveEditMode === mode
@@ -209,15 +275,31 @@
 
         const metrics = window.deMetriek$$module$synpdf || window.metric_arr$$module$synpdf;
         savedMetricArr = null;
+        const movementToken = findMovementToken(event.target);
+        if (movementToken) {
+            const printed = Number(movementToken.dataset.movementStart);
+            if (Number.isInteger(printed) && printed >= 0) {
+                try {
+                    if (window.rendering$$module$synpdf) throw Error('Wait for the score to finish loading.');
+                    openMovementLabelEditor(metrics, printed, getPointerClientCoords(event));
+                } catch (error) { showJumpError(error.message); }
+            }
+            return;
+        }
         if (liveEditMode === 'movement') {
             const ctx = getEventContext(event);
             if (!ctx) return;
             try {
                 if (window.rendering$$module$synpdf) throw Error('Wait for the score to finish loading.');
-                if (window.SynpdfPartJumps.toggleMovementAt(metrics, ctx.pageIdx, ctx.x, ctx.y, getSystemHitBounds)) {
+                const hit = window.SynpdfPartJumps.findMeasureAt(metrics, ctx.pageIdx, ctx.x, ctx.y, getSystemHitBounds);
+                if (!hit) return;
+                if (!hit.existing) {
+                    window.SynpdfPartJumps.setMovement(metrics, hit.printed, '');
                     showJumpError('');
                     drawRepeatMarks();
+                    notifyMovementsChanged();
                 }
+                openMovementLabelEditor(metrics, hit.printed, getPointerClientCoords(event));
             } catch (error) { showJumpError(error.message); }
             return;
         }
@@ -393,6 +475,7 @@
                 const bounds = getSystemHitBounds(page.cxs[mark.system], x);
                 const level = stackCounts.get(mark.page + ':' + mark.system + ':' + mark.bar) || 0;
                 if (bounds && scale > 0) placements.push({ text: mark.text, color: '#087f72',
+                    isMovement: true, movementStart: mark.start, movementName: mark.name,
                     left: (canvas.offsetLeft || 0) + x * scale,
                     top: (canvas.offsetTop || 0) + Math.max(0, bounds.top * scale - 25 - level * 16) });
             }
@@ -413,7 +496,7 @@
             const deltaText = info.added < 0 ? `- ${Math.abs(info.added)} skipped` : `+ ${info.added} repeated`;
             const joinedText = info.joined ? ` (${info.joined} joined)` : '';
             jumpStatus.textContent = liveEditMode === 'movement'
-                ? `Click a measure to add or remove its start. ${info.movementStarts.length} marked. Use Save Changes to keep them.`
+                ? `Click a measure to mark and name a movement, or click an M label to edit or remove it. ${info.movementStarts.length} marked. Use Save Changes to keep them.`
                 : pendingJump ? `Jump_${info.jumps.length + 1}: long click the destination measure for Repeat_${info.jumps.length + 1} / To_${info.jumps.length + 1}.`
                 : info.jumps.length ? `${info.jumps.length} Jump pair${info.jumps.length === 1 ? '' : 's'}${joinedText} · ${info.printed} printed ${deltaText} = ${info.order.length} measures.`
                     : 'Long click Jump then destination (in playback order). Alt-click a jump measure to join halves across it. G removes jump marks.';
@@ -421,8 +504,21 @@
         placements.forEach(placement => {
             const token = document.createElement('div');
             token.className = 'live-edit-repeat-token'; token.textContent = placement.text;
-            Object.assign(token.style, { position:'absolute', pointerEvents:'none', zIndex:'5', color:placement.color,
-                left:placement.left+'px', top:placement.top+'px', fontSize:'14px' });
+            if (placement.isMovement) {
+                if (!token.dataset) token.dataset = {};
+                token.dataset.movementStart = String(placement.movementStart);
+                token.title = placement.movementName
+                    ? `${placement.text} (click to edit or remove)`
+                    : `${placement.text} (click to add name or remove)`;
+                Object.assign(token.style, { position:'absolute', pointerEvents:'auto', cursor:'pointer', zIndex:'6',
+                    background:'#087f72', color:'#ffffff', fontWeight:'600', padding:'1px 6px', borderRadius:'4px',
+                    whiteSpace:'nowrap', maxWidth:'220px', overflow:'hidden', textOverflow:'ellipsis',
+                    left:placement.left+'px', top:placement.top+'px', fontSize:'13px',
+                    boxShadow:'0 1px 3px rgba(0,0,0,0.2)' });
+            } else {
+                Object.assign(token.style, { position:'absolute', pointerEvents:'none', zIndex:'5', color:placement.color,
+                    left:placement.left+'px', top:placement.top+'px', fontSize:'14px' });
+            }
             container.appendChild(token); repeatTokens.push(token);
         });
     }
@@ -512,6 +608,7 @@
             console.error("refreshMetricGeometry not found!");
         }
         drawRepeatMarks();
+        notifyMovementsChanged();
         return applied;
     }
 
@@ -867,6 +964,7 @@
     }
 
     function saveToDatabase() {
+        window.SynpdfPartJumps?.closeMovementEditor?.({ commit: true });
         if (pendingJump && (pendingJump.metrics !== window.deMetriek$$module$synpdf || pendingJump.part !== partIdentity())) pendingJump = null;
         if (pendingJump) {
             alert('Add the destination mark or press G to remove the pending Jump before saving.');

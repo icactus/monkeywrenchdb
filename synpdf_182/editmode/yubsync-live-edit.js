@@ -162,7 +162,7 @@
     const groupedPartIds = new Set([39, 48, 50, 81, 82, 83, 84, 85, 88, 89, 90, 91]);
     const drawing = () => mode === 'w' || mode === 'exact';
     const hints = {
-        movement: 'Shift+M · Click the first measure of a movement or variation. Click again to remove its marker.',
+        movement: 'Shift+M · Click the first measure of a movement or variation to mark and optionally name it. Click an M label to edit or remove it.',
         q: 'Q: click to add or remove a barline. Alt-click the last barline on a line to link or unlink a wrapped measure.',
         w: 'W: click opposite corners or drag around a system. Shift+W keeps your exact boundaries.',
         exact: 'Shift+W: click opposite corners or drag to set exact system boundaries.',
@@ -227,6 +227,7 @@
     function begin(nextMode) {
         if (!canEdit()) return;
         if (busy || session?.saved) return;
+        window.SynpdfPartJumps?.closeMovementEditor?.({ commit: true });
         cancelSplit();
         if (!session) {
             const context = window.yubsyncMetricContext;
@@ -267,11 +268,13 @@
         window.scrollTo(state.windowX, state.windowY);
     }
     function finish() {
+        window.SynpdfPartJumps?.closeMovementEditor?.({ commit: false });
         cancelSplit();
         session = null; mode = ''; first = gesture = null; history = [];
         paint(); update(); document.activeElement?.blur();
     }
     function save() {
+        window.SynpdfPartJumps?.closeMovementEditor?.({ commit: true });
         if (savePromise) return savePromise;
         if (!session) return Promise.resolve(true);
         if (!canEdit()) return Promise.resolve(false);
@@ -364,16 +367,66 @@
             message(error.message); paint();
         }
     }
+    function findMovementToken(target) {
+        if (!target) return null;
+        if (typeof target.closest === 'function') return target.closest('[data-movement-start]');
+        return target.dataset?.movementStart !== undefined ? target : null;
+    }
+    function openMovementLabelEditor(printed, anchor, createdUndoEntry = null) {
+        if (typeof window.SynpdfPartJumps?.openMovementEditor !== 'function') return;
+        const info = SynpdfPartJumps.inspect(draft);
+        const idx = info.movements.findIndex(item => item.start === printed);
+        if (idx < 0) return;
+        const current = info.movements[idx];
+        const sessionAtOpen = session;
+        SynpdfPartJumps.openMovementEditor({
+            doc: document,
+            win: window,
+            anchor,
+            label: 'M' + (idx + 1),
+            name: current.name,
+            onSave(nextName) {
+                if (!session || session !== sessionAtOpen || session.saved || busy) return;
+                try {
+                    const latest = SynpdfPartJumps.inspect(draft);
+                    const entry = latest.movements.find(item => item.start === printed);
+                    if (!entry || entry.name === nextName) return;
+                    if (!createdUndoEntry) history.push({ movement: true, jumps: copy(draft[1].partJumps || null) });
+                    SynpdfPartJumps.setMovement(draft, printed, nextName);
+                    paint(); update();
+                    message(hints.movement + ' Marked starts: ' + (draft[1].partJumps?.movementStarts?.length || 0));
+                } catch (error) { message(error.message); }
+            },
+            onRemove() {
+                if (!session || session !== sessionAtOpen || session.saved || busy) return;
+                try {
+                    const beforeJumps = copy(draft[1].partJumps || null);
+                    if (SynpdfPartJumps.removeMovement(draft, printed)) {
+                        history.push({ movement: true, jumps: beforeJumps });
+                        paint(); update();
+                        message(hints.movement + ' Marked starts: ' + (draft[1].partJumps?.movementStarts?.length || 0));
+                    }
+                } catch (error) { message(error.message); }
+            }
+        });
+    }
     function act(ctx, event) {
         const page = draft[ctx.page], owners = lineage[ctx.page];
         const index = hit(page, ctx.x, ctx.y, mode === 'q');
         if (mode === 'movement') {
             try {
-                const jumps = copy(draft[1].partJumps || null);
-                if (!SynpdfPartJumps.toggleMovementAt(draft, ctx.page, ctx.x, ctx.y, bounds)) return;
-                history.push({ movement: true, jumps });
-                paint(); update();
-                message(hints.movement + ' Marked starts: ' + (draft[1].partJumps?.movementStarts?.length || 0));
+                const hitMove = SynpdfPartJumps.findMeasureAt(draft, ctx.page, ctx.x, ctx.y, bounds);
+                if (!hitMove) return;
+                let createdUndo = null;
+                if (!hitMove.existing) {
+                    const jumps = copy(draft[1].partJumps || null);
+                    SynpdfPartJumps.setMovement(draft, hitMove.printed, '');
+                    createdUndo = { movement: true, jumps };
+                    history.push(createdUndo);
+                    paint(); update();
+                    message(hints.movement + ' Marked starts: ' + (draft[1].partJumps?.movementStarts?.length || 0));
+                }
+                openMovementLabelEditor(hitMove.printed, { clientX: event.clientX, clientY: event.clientY }, createdUndo);
             } catch (error) { message(error.message); }
             return;
         }
@@ -471,10 +524,16 @@
                 const token = document.createElement('span');
                 token.className = 'yubsync-edit-overlay';
                 token.textContent = mark.text;
-                Object.assign(token.style, { position: 'absolute', pointerEvents: 'none', zIndex: 4,
+                if (!token.dataset) token.dataset = {};
+                token.dataset.movementStart = String(mark.start);
+                token.title = mark.name
+                    ? `${mark.text} (click to edit or remove)`
+                    : `${mark.text} (click to add name or remove)`;
+                Object.assign(token.style, { position: 'absolute', pointerEvents: 'auto', cursor: 'pointer', zIndex: 4,
                     left: x + 'px', top: ((Number(canvas.dataset.pageOffset) || 0) + Math.max(0, y - 24)) + 'px',
                     fontSize: '15px', fontWeight: 'bold', color: 'white', background: '#087f72',
-                    padding: '1px 4px', borderRadius: '3px' });
+                    padding: '1px 5px', borderRadius: '3px', whiteSpace: 'nowrap', maxWidth: '220px',
+                    overflow: 'hidden', textOverflow: 'ellipsis' });
                 notation.appendChild(token);
             }
         }
@@ -546,7 +605,9 @@
         if ('qwsy'.includes(key) && key.length === 1) { block(event); if (!event.repeat) begin(key === 'w' && event.shiftKey ? 'exact' : key); return; }
         if (busy) { block(event); return; }
         if (session && event.key === 'Escape') {
-            block(event); mode = ''; first = gesture = null;
+            block(event);
+            window.SynpdfPartJumps?.closeMovementEditor?.({ commit: false });
+            mode = ''; first = gesture = null;
             if (!history.length) finish();
             paint(); update(); message('Continue syncing. Submitting the recording saves pending corrections.');
         }
@@ -571,6 +632,15 @@
         if (!session || !mode) return;
         block(event);
         if (mode === 'y' || drawing() || busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
+        if (mode === 'movement') {
+            const token = findMovementToken(event.target);
+            if (token) {
+                const printed = Number(token.dataset.movementStart);
+                const pt = event.touches?.[0] || event;
+                if (Number.isInteger(printed) && printed >= 0) openMovementLabelEditor(printed, { clientX: pt.clientX, clientY: pt.clientY });
+                return;
+            }
+        }
         const ctx = context(event);
         if (ctx) act(ctx, event.touches?.[0] || event);
     }, { capture: true, passive: false }));
@@ -603,6 +673,7 @@
     saveButton.addEventListener('click', save);
     undoButton.addEventListener('click', () => {
         if (!canEdit() || busy || session?.saved || !history.length || history.at(-1).restored) return;
+        window.SynpdfPartJumps?.closeMovementEditor?.({ commit: false });
         cancelSplit();
         const prior = history.at(-1), target = draft.slice(), owners = lineage.slice();
         if (prior.movement) {
@@ -623,6 +694,7 @@
     });
     cancelButton.addEventListener('click', () => {
         if (!canEdit() || !session || busy || session.saved) return;
+        window.SynpdfPartJumps?.closeMovementEditor?.({ commit: false });
         try {
             const metrics = copy(session.metrics);
             const originalMarks = copy(metrics[1].partJumps || null);

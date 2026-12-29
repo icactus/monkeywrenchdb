@@ -416,3 +416,96 @@ test('movement on the continuation belongs to the start of the wrapped measure',
     const [label] = jumps.movementLabels(jumps.inspect(m));
     assert.deepEqual([label.page,label.bar,label.text],[1,1,'M1']);
 });
+
+test('named movements preserve creation order, keep sorted movementStarts, rebase names, and compute mixes across jumps', () => {
+    const m = fixture();
+    // Create out of PDF order: m.8 ("II. Andante"), m.0 ("I. Allegro"), m.4 (unnamed), m.10 ("IV. Finale").
+    jumps.setMovement(m, 8, '  II. Andante  ');
+    jumps.setMovement(m, 0, 'I. Allegro');
+    jumps.setMovement(m, 4, '');
+    jumps.setMovement(m, 10, 'IV. Finale');
+
+    // movementStarts stays sorted ascending for DTW compatibility.
+    assert.deepEqual(m[1].partJumps.movementStarts, [0, 4, 8, 10]);
+    // movements keeps creation order, omitting empty name.
+    assert.deepEqual(m[1].partJumps.movements, [
+        { start: 8, name: 'II. Andante' },
+        { start: 0, name: 'I. Allegro' },
+        { start: 4 },
+        { start: 10, name: 'IV. Finale' }
+    ]);
+    // Only named movements appear in sidebar links, in creation order.
+    assert.deepEqual(jumps.movementLinks(m), [
+        { start: 8, mix: 8, name: 'II. Andante' },
+        { start: 0, mix: 0, name: 'I. Allegro' },
+        { start: 10, mix: 10, name: 'IV. Finale' }
+    ]);
+    assert.deepEqual(jumps.movementBoundaries(m), [0, 4, 8, 10]);
+
+    // Later naming the previously-unnamed m.4 preserves its creation slot (#3).
+    jumps.setMovement(m, 4, 'III. Scherzo');
+    assert.deepEqual(jumps.movementLinks(m).map(x => x.name), ['II. Andante', 'I. Allegro', 'III. Scherzo', 'IV. Finale']);
+    assert.deepEqual(jumps.movementLabels(jumps.inspect(m)).map(l => l.text), [
+        'M1: II. Andante', 'M2: I. Allegro', 'M3: III. Scherzo', 'M4: IV. Finale'
+    ]);
+
+    // Adding a repeat jump computes movementMixes and mix on each movement entry without losing names or order.
+    jumps.save(m, [{ jmp: 7, dst: 4 }]); // order: 0,1,2,3, 4,5,6,7, 4,5,6,7, 8,9,10,11
+    assert.deepEqual(m[1].partJumps.movementMixes, [0, 4, 12, 14]);
+    assert.deepEqual(jumps.movementLinks(m), [
+        { start: 8, mix: 12, name: 'II. Andante' },
+        { start: 0, mix: 0, name: 'I. Allegro' },
+        { start: 4, mix: 4, name: 'III. Scherzo' },
+        { start: 10, mix: 14, name: 'IV. Finale' }
+    ]);
+    assert.deepEqual(m[1].partJumps.movements, [
+        { start: 8, name: 'II. Andante', mix: 12 },
+        { start: 0, name: 'I. Allegro', mix: 0 },
+        { start: 4, name: 'III. Scherzo', mix: 4 },
+        { start: 10, name: 'IV. Finale', mix: 14 }
+    ]);
+
+    // Rebasing across an added barline shifts starts & mixes while preserving creation order and names.
+    const shifted = structuredClone(m);
+    shifted[1].bxs[0].splice(1, 0, 50); // splits m.0 -> adds 1 bar before m.4/8/10
+    jumps.rebase(m, shifted);
+    assert.deepEqual(shifted[1].partJumps.movementStarts, [0, 5, 9, 11]);
+    assert.deepEqual(jumps.movementLinks(shifted), [
+        { start: 9, mix: 13, name: 'II. Andante' },
+        { start: 0, mix: 0, name: 'I. Allegro' },
+        { start: 5, mix: 5, name: 'III. Scherzo' },
+        { start: 11, mix: 15, name: 'IV. Finale' }
+    ]);
+
+    // PHP save normalization in both endpoints preserves movements verbatim at any viewer width.
+    const livePhp = read('update_monkeywrench_metric_arr.php');
+    const liveFn = livePhp.slice(livePhp.indexOf('function normalizeMetricDataForStorage('), livePhp.indexOf('\ntry {'));
+    const editPhp = read('phpfiles/metric-arr-functions.php');
+    const editFn = editPhp.slice(editPhp.indexOf('function processMetricData('));
+    const wide = structuredClone(shifted);
+    wide[0] = 1500;
+    wide[1].bxs[0] = wide[1].bxs[0].map(x => x * 1.5);
+    for (const [fn, call] of [[liveFn, 'normalizeMetricDataForStorage'], [editFn, 'processMetricData']]) {
+        const stored = JSON.parse(execFileSync('php', ['-r', fn + `\necho ${call}(stream_get_contents(STDIN));`],
+            { input: JSON.stringify(wide), encoding: 'utf8' }));
+        assert.deepEqual(stored[1].partJumps, wide[1].partJumps);
+        assert.deepEqual(jumps.movementLinks(stored), jumps.movementLinks(shifted));
+    }
+
+    // Removing a movement removes it from both lists.
+    assert.equal(jumps.removeMovement(m, 4), true);
+    assert.equal(jumps.removeMovement(m, 4), false);
+    assert.deepEqual(m[1].partJumps.movementStarts, [0, 8, 10]);
+    assert.deepEqual(jumps.movementLinks(m).map(x => x.name), ['II. Andante', 'I. Allegro', 'IV. Finale']);
+});
+
+test('legacy unnamed movementStarts parts return no sidebar links and can be named in place', () => {
+    const m = fixture();
+    const shape = jumps.layout(m).shape;
+    m[1].partJumps = { version: 2, shape, jumps: [], movementStarts: [0, 4, 8] };
+    assert.deepEqual(jumps.movementLinks(m), []);
+    assert.deepEqual(jumps.movementLabels(jumps.inspect(m)).map(l => l.text), ['M1', 'M2', 'M3']);
+    jumps.setMovement(m, 4, 'II. Adagio');
+    assert.deepEqual(jumps.movementLinks(m), [{ start: 4, mix: 4, name: 'II. Adagio' }]);
+    assert.deepEqual(jumps.movementLabels(jumps.inspect(m)).map(l => l.text), ['M1', 'M2: II. Adagio', 'M3']);
+});

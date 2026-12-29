@@ -120,7 +120,7 @@ if ($hasInitialRecordingTarget) {
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/assets/img/pwa-icon-192-v3.png" />
     <link rel="stylesheet" href="assets/css/fonts.css?v=34" />
-    <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=289" />
+    <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=290" />
     <link rel="stylesheet" href="assets/css/homepage.css?v=24" />
     <link rel="stylesheet" href="assets/css/player-pane.css?v=3" />
     <link rel="stylesheet" href="assets/css/request-notifications.css?v=2" />
@@ -406,6 +406,10 @@ if ($hasInitialRecordingTarget) {
                         <option value="" disabled hidden selected>Change Recording</option>
                     </select>
                 </div>
+                <nav id="movements-section" class="movements-section" aria-labelledby="movements-heading" hidden>
+                    <h3 id="movements-heading">Movements</h3>
+                    <ul id="movements-list" class="movements-list"></ul>
+                </nav>
                 <!-- Annotations Section (Visible for logged-in users OR when shared annotations loaded) -->
                 <!-- <div id="annotations-section"
                     style="display: <?php echo (isset($_SESSION['user_id']) ? 'block' : 'none'); ?>;">
@@ -607,10 +611,10 @@ if ($hasInitialRecordingTarget) {
     <script src="js/history-manager.js?v=6"></script>
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
-    <script src="js/part-jumps.js?v=11"></script>
-    <script src="stripped-synpdf.js?v=366"></script>
+    <script src="js/part-jumps.js?v=12"></script>
+    <script src="stripped-synpdf.js?v=367"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=296"></script>
+    <script src="stripped-synpdf-extras.js?v=297"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
     <script src="js/homepage.js?v=28"></script>
     <script src="js/player-pane.js?v=2"></script>

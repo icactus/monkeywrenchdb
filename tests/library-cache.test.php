@@ -340,6 +340,25 @@ try {
         && !in_array('Flute 1/2', $planetsCatalog['instruments'], true)
         && !in_array('French Horn 5/6', $planetsCatalog['instruments'], true),
         'Combined orchestral parts group under their base instrument names in the catalog.');
+
+    // Movement links: unnamed-only marks omit piece.movements; named marks publish in creation order with jumps/score priority.
+    checkLibrary(!isset($planetsPiece['movements']) && !isset($planetsPiece['movements_metric_arr_id']),
+        'Pieces without named movements omit movement metadata to keep snapshot hashes stable.');
+    $db->query("INSERT INTO pieces VALUES (7, 'Symphony No. 6', 1, 1, NULL)");
+    $db->query("INSERT INTO metric_arr (metric_arr_id, piece_id, instrument_id, metric_arr_data) VALUES " .
+        "(701, 7, 50, '[1000,{\"partJumps\":{\"version\":2,\"shape\":\"[]\",\"jumps\":[{\"jmp\":3,\"dst\":1}],\"movementStarts\":[0,2,5,8],\"movementMixes\":[0,2,8,11],\"movements\":[{\"start\":0,\"name\":\"I. Allegro\",\"mix\":0},{\"start\":5,\"name\":\"II. Andante\",\"mix\":8},{\"start\":2,\"name\":\"III. Scherzo\",\"mix\":2},{\"start\":8}]}}]'), " .
+        "(702, 7, 2, '[1000,{\"partJumps\":{\"version\":2,\"shape\":\"[]\",\"jumps\":[],\"movementStarts\":[0,1],\"movements\":[{\"start\":0,\"name\":\"Part Fallback\"}]}}]')");
+    $sym6 = mwLibraryBuildPiece($db, 7, $fixture);
+    checkLibrary(($sym6['movements'] ?? null) === [
+        ['name' => 'I. Allegro', 'mix' => 0],
+        ['name' => 'II. Andante', 'mix' => 8],
+        ['name' => 'III. Scherzo', 'mix' => 2],
+    ], 'Piece snapshots publish named movements in creation order with resolved playback mixes and skip unnamed marks.');
+    checkLibrary(($sym6['movements_metric_arr_id'] ?? null) === 701,
+        'Score-ordered Full Score named movements take priority over orchestral parts.');
+    checkLibrary(($sym6['movement_boundaries'] ?? null) === [0, 2, 8, 11],
+        'Piece snapshots preserve all sorted movement playback boundaries (including unnamed starts).');
+
     echo "Passed $checks library cache checks.\n";
 } finally {
     if (is_resource($server)) { proc_terminate($server); proc_close($server); }
