@@ -205,6 +205,31 @@ try {
     check(file_get_contents("$fixture/data/times/{$httpRow['recording_id']}.json") === $repeats, 'Timing export still contains submitted data.');
     check(postRecording($port, 'submit', $post) === [200, 'success'] &&
         (int) $db->query("SELECT COUNT(*) FROM recordings WHERE youtube_id='httpvideo01'")->fetch_row()[0] === 1, 'HTTP retries preserve the success response and award no duplicate points.');
+    // Live Edit can save either adjustment while the other is still a draft.
+    $liveId = (int) $httpRow['recording_id'];
+    $live = ['recording_id' => $liveId, 'youtube_id' => 'httpvideo01'];
+    $timingFile = "$fixture/data/times/$liveId.json";
+    $fetchLive = fn() => $db->query("SELECT youtube_id, offset_js, times_arr_data FROM recordings WHERE recording_id=$liveId")->fetch_assoc();
+    $originalTimes = '[{"t":0,"mix":0},{"t":2,"mix":1},{"t":4,"mix":0},{"t":6,"mix":1},{"t":9999,"mix":2,"end":true}]';
+    $db->query("UPDATE recordings SET times_arr_data='$originalTimes' WHERE recording_id=$liveId");
+    file_put_contents($timingFile, $originalTimes);
+    $offsetPost = $live + ['live_field' => 'offset', 'offset_js' => '3518.44', 'previous_offset' => '1.25'];
+    $shiftPost = $live + ['live_field' => 'timings', 'times_url' => 'data/library/times/' . hash('sha256', $originalTimes) . '.json'];
+    [$status, $body] = postRecording($port, 'update', $offsetPost + ['times_arr_data' => $changed]);
+    check($status === 200 && json_decode($body, true)['offset_js'] === '3518.44' &&
+        $fetchLive() === ['youtube_id' => 'httpvideo01', 'offset_js' => '3518.44', 'times_arr_data' => $originalTimes] &&
+        file_get_contents($timingFile) === $originalTimes, 'Offset saves preserve the entire timing array.');
+    check(postRecording($port, 'update', $offsetPost)[0] === 409, 'Reject an outdated offset.');
+    foreach (['{"0":1}', '{"1":-20}', '{"4":1}', '{"5":1}', '{"2":1.2}'] as $invalid) {
+        check(postRecording($port, 'update', $shiftPost + ['shifts' => $invalid])[0] === 400, 'Reject invalid shifts.');
+    }
+    [$status, $body] = postRecording($port, 'update', $shiftPost + ['shifts' => '{"1":2,"2":-1}', 'offset_js' => '0']);
+    $expectedTimes = '[{"t":0,"mix":0},{"t":2.2,"mix":1},{"t":4.1,"mix":0},{"t":6.1,"mix":1},{"t":9999,"mix":2,"end":true}]';
+    check($status === 200 && json_decode($body, true)['times_url'] === 'data/library/times/' . hash('sha256', $expectedTimes) . '.json' &&
+        $fetchLive() === ['youtube_id' => 'httpvideo01', 'offset_js' => '3518.44', 'times_arr_data' => $expectedTimes] &&
+        file_get_contents($timingFile) === $expectedTimes, 'Successive shifts preserve offset, repeats and the closing marker.');
+    check(postRecording($port, 'update', $shiftPost + ['shifts' => '{"1":1}'])[0] === 409, 'Reject outdated timings.');
+    check(postRecording($port, 'update', ['youtube_id' => 'otherclip01'] + $offsetPost)[0] === 409, 'Reject saving to a replaced video.');
     $post['recording_id'] = $httpRow['recording_id']; $post['times_arr_data'] = $changed;
     check(postRecording($port, 'update', $post) === [200, 'success'] &&
         (int) $db->query('SELECT measures_synced FROM recording_sync_contributions WHERE recording_id=' . (int) $httpRow['recording_id'])->fetch_row()[0] === 2, 'HTTP timing corrections update the original credit.');

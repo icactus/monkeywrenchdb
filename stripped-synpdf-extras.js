@@ -1029,6 +1029,7 @@ async function sendVarToSynpdf(recordingFullData, partSeq = null, prepared = nul
         opt$$module$synpdf = { yubvid: current.youtube_id };
         window.MW.player.recordingData = current;
         deTijden$$module$synpdf = times_arr$$module$synpdf = assets.timesData;
+        document.dispatchEvent?.(new CustomEvent('synpdf:recording-loaded'));
     }
     if (typeof window.refreshMovementsSidebar === 'function') {
         window.refreshMovementsSidebar();
@@ -1281,6 +1282,7 @@ $('#recordings-dropdown').change(async function () {
         window.refreshMovementsSidebar();
     }
 
+    document.dispatchEvent?.(new CustomEvent('synpdf:recording-loaded'));
     dummyPlayer$$module$synpdf.clearKlok();
     console.log("Switch started. Blocking time2x, hiding overlay, stopping tick.");
 

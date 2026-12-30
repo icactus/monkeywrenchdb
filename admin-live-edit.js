@@ -93,6 +93,196 @@
     controlsHelp.appendChild(movementModeBtn);
     document.getElementById("sidecontent")?.appendChild(controlsHelp);
 
+    // Timing edits belong to the recording, independently of score geometry.
+    const movements = document.getElementById('movements-section');
+    if (movements && window.MW?.player && !location.pathname.endsWith('/preview-editor.php')) {
+        installTimingControls(window.MW.player);
+    }
+
+    function installTimingControls(player) {
+        const panel = document.createElement('section');
+        panel.id = 'live-edit-timing';
+        panel.style.cssText = 'flex:none;margin:10px 0;padding:10px;border:1px solid var(--home-line);border-radius:8px;font:13px/1.4 system-ui;color:var(--home-ink);background:var(--home-surface);cursor:default';
+        panel.innerHTML = `
+            <strong>Recording timing</strong>
+            <label style="display:block;margin-top:8px" for="live-edit-offset">Offset (seconds)</label>
+            <div style="display:flex;gap:6px;margin:4px 0 10px">
+                <input id="live-edit-offset" type="number" step="0.01" required style="width:0;min-width:0;flex:1;padding:5px;font:inherit;background:var(--home-soft);color:inherit;border:1px solid var(--home-strong-line);border-radius:5px">
+                <button type="button" id="live-edit-save-offset">Save Offset</button>
+            </div>
+            <b>Ctrl + Shift + ← / →</b> moves the highlighted measure and all later measures 0.1 s earlier or later.
+            <div style="display:flex;gap:6px;margin-top:8px">
+                <button type="button" id="live-edit-save-times">Save Timings</button>
+                <button type="button" id="live-edit-undo-time">Undo shift</button>
+            </div>
+            <div role="status" style="margin-top:5px;font-variant-numeric:tabular-nums"></div>`;
+        movements.before(panel);
+        const input = panel.querySelector('input');
+        const status = panel.querySelector('[role=status]');
+        const saveOffset = panel.querySelector('#live-edit-save-offset');
+        const saveTimes = panel.querySelector('#live-edit-save-times');
+        const undo = panel.querySelector('#live-edit-undo-time');
+        for (const button of [saveOffset, saveTimes, undo]) {
+            button.style.cssText = 'padding:5px 8px;border:1px solid var(--home-strong-line);border-radius:5px;font:inherit;font-weight:600';
+        }
+        let draft = null, anchor = null;
+
+        function refresh(message) {
+            if (!draft) return;
+            input.disabled = draft.saving;
+            saveOffset.disabled = draft.saving || !input.validity.valid || input.valueAsNumber === draft.savedOffset;
+            saveTimes.disabled = draft.saving || !draft.shifts.size;
+            undo.disabled = draft.saving || !draft.history.length;
+            for (const button of [saveOffset, saveTimes, undo]) {
+                const primary = !button.disabled && button !== undo;
+                button.style.background = primary ? 'var(--home-teal)' : 'var(--home-soft)';
+                button.style.color = primary ? 'var(--home-surface)' : 'var(--home-muted)';
+                button.style.cursor = button.disabled ? 'default' : 'pointer';
+                button.style.opacity = button.disabled ? '0.65' : '1';
+            }
+            if (message !== undefined) status.textContent = message;
+        }
+
+        function bindRecording() {
+            const id = Number(player.recordingId);
+            const row = player.pieceData?.recordings?.find(item => Number(item.recording_id) === id);
+            const times = window.deTijden$$module$synpdf;
+            anchor = null;
+            draft = null;
+            panel.hidden = true;
+            if (!row || !times?.length || player.recordingData?.times_arr_data || row.youtube_id !== player.recordingData?.youtube_id ||
+                !row.times_url || !Number.isFinite(window.offset$$module$synpdf)) return;
+            draft = { id, row, times, savedOffset: Number(row.offset_js), shifts: new Map(), history: [], saving: false };
+            input.value = window.offset$$module$synpdf.toFixed(2);
+            panel.hidden = controlsHelp.hidden;
+            refresh('');
+        }
+        bindRecording();
+        document.addEventListener('synpdf:recording-loaded', bindRecording);
+        new MutationObserver(() => { panel.hidden = !draft || controlsHelp.hidden; })
+            .observe(controlsHelp, { attributes: true, attributeFilter: ['hidden'] });
+
+        function ready() {
+            return draft && !draft.saving && !player.switching && !panel.hidden &&
+                draft.id === Number(player.recordingId) && draft.times === window.deTijden$$module$synpdf &&
+                draft.row.youtube_id === player.recordingData?.youtube_id;
+        }
+
+        function pending() {
+            return draft && (draft.saving || draft.shifts.size || draft.savedOffset !== window.offset$$module$synpdf);
+        }
+        window.addEventListener('beforeunload', event => {
+            if (!pending()) return;
+            event.preventDefault();
+            event.returnValue = true;
+        });
+        document.addEventListener('change', event => {
+            const id = event.target.id;
+            if (!['recordings-dropdown', 'instruments-dropdown'].includes(id) || !pending()) return;
+            if (!draft.saving && confirm('Discard unsaved recording timing and offset changes?')) return;
+            event.stopImmediatePropagation();
+            event.target.value = id === 'recordings-dropdown' ? draft.id : player.metricArrId;
+        }, true);
+
+        input.addEventListener('input', () => {
+            if (!ready()) return;
+            if (input.validity.valid) {
+                window.offset$$module$synpdf = window.offset_js$$module$synpdf = input.valueAsNumber;
+                refresh('Previewing offset');
+            } else refresh('Enter seconds to two decimal places.');
+        });
+        input.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && ready()) {
+                input.value = draft.savedOffset.toFixed(2);
+                input.dispatchEvent(new Event('input'));
+                refresh('Offset restored.');
+            }
+            if (event.key === 'Enter') input.blur();
+        });
+
+        function shift(index, step, reverse = false) {
+            const { times, shifts, history } = draft;
+            const point = times[index];
+            if (!point || point.end || index === times.length - 1) return refresh('Select a measure first.');
+            if (index === 0) return refresh('Use Offset to move the entire recording.');
+            const move = t => Math.round(t * 1000 + step * 100) / 1000;
+            if (move(point.t) <= times[index - 1].t) return refresh('Cannot move past the previous measure.');
+            const last = times.at(-1);
+            const fixedEnd = last.end || last.t === 9999;
+            if (fixedEnd && move(times.at(-2).t) >= last.t) return refresh('Cannot move past the end.');
+            for (let i = index; i < times.length - Number(fixedEnd); i++) times[i].t = move(times[i].t);
+            const total = (shifts.get(index) || 0) + step;
+            if (total) shifts.set(index, total);
+            else shifts.delete(index);
+            if (reverse) history.pop();
+            else history.push({ index, step });
+            refresh(`Measure ${point.mix + 1} onward · ${total > 0 ? '+' : ''}${(total / 10).toFixed(1)} s`);
+        }
+
+        document.addEventListener('keydown', event => {
+            if (!event.ctrlKey || !event.shiftKey || event.altKey || event.metaKey || event.isComposing ||
+                event.defaultPrevented || event.target?.isContentEditable || event.target?.closest?.('input,textarea,select') ||
+                !['ArrowLeft', 'ArrowRight'].includes(event.key) || !ready()) return;
+            event.preventDefault();
+            // Keep repeated nudges on the same occurrence even if playback moves on.
+            anchor ??= window.detix$$module$synpdf;
+            shift(anchor, event.key === 'ArrowLeft' ? -1 : 1);
+        });
+        document.addEventListener('keyup', event => {
+            if (!event.ctrlKey || !event.shiftKey) anchor = null;
+        });
+        window.addEventListener('blur', () => { anchor = null; });
+        undo.addEventListener('click', () => {
+            if (!ready() || !draft.history.length) return;
+            const { index, step } = draft.history.at(-1);
+            shift(index, -step, true);
+        });
+
+        async function save(field) {
+            if (!ready()) return;
+            const current = draft;
+            const offset = field === 'offset';
+            const label = offset ? 'offset' : 'measure timings';
+            if (!confirm(`Save only the ${label} for recording #${current.id}?`)) return;
+            const form = new FormData();
+            form.append('action', 'update_recording_sync');
+            form.append('recording_id', current.id);
+            form.append('youtube_id', current.row.youtube_id);
+            form.append('live_field', field);
+            if (offset) {
+                form.append('offset_js', input.valueAsNumber.toFixed(2));
+                form.append('previous_offset', current.savedOffset);
+            } else {
+                form.append('times_url', current.row.times_url);
+                form.append('shifts', JSON.stringify(Object.fromEntries(current.shifts)));
+            }
+            current.saving = true;
+            refresh('Saving…');
+            try {
+                const response = await fetch('/editmode/dispatcher.php', { method: 'POST', body: form });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw Error(result.error || 'Save failed.');
+                if (current !== draft) return;
+                if (offset) {
+                    current.savedOffset = Number(result.offset_js);
+                    current.row.offset_js = player.recordingData.offset_js = result.offset_js;
+                } else {
+                    current.row.times_url = player.recordingData.times_url = result.times_url;
+                    current.shifts.clear();
+                    current.history.length = 0;
+                }
+                refresh(offset ? 'Offset saved.' : 'Measure timings saved.');
+            } catch (error) {
+                if (current === draft) refresh(error instanceof SyntaxError ? 'Save not confirmed. Check your login.' : error.message);
+            } finally {
+                current.saving = false;
+                if (current === draft) refresh();
+            }
+        }
+        saveOffset.addEventListener('click', () => save('offset'));
+        saveTimes.addEventListener('click', () => save('timings'));
+    }
+
     function notifyMovementsChanged() {
         window.refreshMovementsSidebar?.();
         if (typeof CustomEvent === 'function') {
