@@ -230,11 +230,17 @@
                         '      var outName = msg.kind === "digit" ? self._digOut : self._presOut;',
                         '      var data = new Float32Array(msg.buffer);',
                         '      var tensor = new self.ort.Tensor("float32", data, msg.dims);',
-                        '      var feeds = {}; feeds[inName] = tensor;',
-                        '      var outMap = await sess.run(feeds, [outName]);',
-                        '      var outData = outMap[outName].data;',
-                        '      var result = new Float32Array(outData.length); result.set(outData);',
-                        '      self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                        '      var outMap = null;',
+                        '      try {',
+                        '        var feeds = {}; feeds[inName] = tensor;',
+                        '        outMap = await sess.run(feeds, [outName]);',
+                        '        var outData = outMap[outName].data;',
+                        '        var result = new Float32Array(outData.length); result.set(outData);',
+                        '        self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                        '      } finally {',
+                        '        if (tensor && typeof tensor.dispose === "function") { try { tensor.dispose(); } catch (_e) {} }',
+                        '        if (outMap && outMap[outName] && typeof outMap[outName].dispose === "function") { try { outMap[outName].dispose(); } catch (_e) {} }',
+                        '      }',
                         '    }',
                         '  } catch (err) {',
                         '    self.postMessage({ type: "error", id: msg && msg.id, message: err && err.message ? err.message : String(err) });',
@@ -397,13 +403,19 @@
                 batch.set(crops[i], i * cropSize);
             }
             var tensor = new global.ort.Tensor('float32', batch, [n, PRESENCE_H, PRESENCE_W, 1]);
-            var feeds = {};
-            feeds[presenceSessionState.inputName] = tensor;
-            var outMap = await session.run(feeds);
-            var outTensor = presenceSessionState.outputName && outMap[presenceSessionState.outputName]
-                ? outMap[presenceSessionState.outputName]
-                : outMap[Object.keys(outMap)[0]];
-            return outTensor.data;
+            var outTensor = null;
+            try {
+                var feeds = {};
+                feeds[presenceSessionState.inputName] = tensor;
+                var outMap = await session.run(feeds);
+                outTensor = presenceSessionState.outputName && outMap[presenceSessionState.outputName]
+                    ? outMap[presenceSessionState.outputName]
+                    : outMap[Object.keys(outMap)[0]];
+                return new Float32Array(outTensor.data);
+            } finally {
+                if (tensor && typeof tensor.dispose === 'function') { try { tensor.dispose(); } catch (_e) {} }
+                if (outTensor && typeof outTensor.dispose === 'function') { try { outTensor.dispose(); } catch (_e) {} }
+            }
         } finally {
             mmrLifecycle.activeCalls = Math.max(0, mmrLifecycle.activeCalls - 1);
             if (mmrLifecycle.activeCalls === 0 && (mmrWorkerPoolState.pool || presenceSessionState.session || digitSessionState.session)) {
@@ -434,13 +446,20 @@
                 batch.set(blobs[i], i * 784);
             }
             var tensor = new global.ort.Tensor('float32', batch, [n, 28, 28, 1]);
-            var feeds = {};
-            feeds[digitSessionState.inputName] = tensor;
-            var outMap = await session.run(feeds);
-            var outTensor = digitSessionState.outputName && outMap[digitSessionState.outputName]
-                ? outMap[digitSessionState.outputName]
-                : outMap[Object.keys(outMap)[0]];
-            var data = outTensor.data;
+            var outTensor = null;
+            var data = null;
+            try {
+                var feeds = {};
+                feeds[digitSessionState.inputName] = tensor;
+                var outMap = await session.run(feeds);
+                outTensor = digitSessionState.outputName && outMap[digitSessionState.outputName]
+                    ? outMap[digitSessionState.outputName]
+                    : outMap[Object.keys(outMap)[0]];
+                data = new Float32Array(outTensor.data);
+            } finally {
+                if (tensor && typeof tensor.dispose === 'function') { try { tensor.dispose(); } catch (_e) {} }
+                if (outTensor && typeof outTensor.dispose === 'function') { try { outTensor.dispose(); } catch (_e) {} }
+            }
             var rows = new Array(n);
             for (var r = 0; r < n; r++) {
                 rows[r] = data.subarray(r * 11, (r + 1) * 11);

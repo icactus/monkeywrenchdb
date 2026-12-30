@@ -112,7 +112,7 @@
     }
     function update() {
         frame = 0;
-        if (!pane) return;
+        if (!pane || !pane.row.isConnected) return;
         placeSelectors();
         updateState();
         const { row, group, menu, more, actions } = pane;
@@ -148,9 +148,19 @@
             } else if (!focused.hidden) focused.focus({ preventScroll: true });
         }
     }
+    function disposePane() {
+        if (!pane) return;
+        for (const obs of pane.observers) {
+            try { obs.disconnect(); } catch (_e) {}
+        }
+        pane.observers.length = 0;
+        selectors.length = 0;
+        pane = null;
+    }
     function enhance() {
         const row = document.getElementById('control-buttons-row');
         if (!row || pane?.row === row) return;
+        if (pane) disposePane();
         const scroller = document.getElementById('notation-scroll');
         const play = document.getElementById('play-pause-button');
         const speed = row.querySelector('.toolbar-speed');
@@ -167,6 +177,7 @@
             annotations: document.getElementById('annotation-edit-btn')
         };
         if (!actions.fit || !actions.spread || !actions.fullscreen) return;
+        const observers = [];
         const labels = { fit: 'Fit to width', spread: 'Two-page view', 'zoom-out': 'Zoom out', 'zoom-in': 'Zoom in', favorite: 'Favorite', share: 'Share', fullscreen: 'Full screen', annotations: 'Edit markings' };
         const header = document.createElement('div');
         header.id = 'player-pane-header';
@@ -183,7 +194,9 @@
             select.setAttribute('aria-label', label);
             selectorRow.append(holder);
             selectors.push({ select, placeholder, holder });
-            new MutationObserver(schedule).observe(select, { childList: true, subtree: true });
+            const selectObserver = new MutationObserver(schedule);
+            selectObserver.observe(select, { childList: true, subtree: true });
+            observers.push(selectObserver);
         }
         header.append(selectorRow);
         notation.insertBefore(header, scroller);
@@ -224,7 +237,7 @@
         more.setAttribute('aria-expanded', 'false');
         group.append(more);
         row.append(group, menu);
-        pane = { row, header, play, playLabel, speed, group, menu, more, actions };
+        pane = { row, header, play, playLabel, speed, group, menu, more, actions, observers };
         more.addEventListener('click', () => {
             const open = menu.hidden;
             menu.hidden = !open;
@@ -233,16 +246,24 @@
         row.addEventListener('click', event => {
             if (event.target.closest('[data-pane-action]')) closeMenu();
         });
-        new MutationObserver(schedule).observe(row, { subtree: true, attributes: true, attributeFilter: ['style', 'class', 'disabled', 'title'] });
-        new ResizeObserver(schedule).observe(row);
-        new ResizeObserver(() => {
+        const rowMutationObserver = new MutationObserver(schedule);
+        rowMutationObserver.observe(row, { subtree: true, attributes: true, attributeFilter: ['style', 'class', 'disabled', 'title'] });
+        observers.push(rowMutationObserver);
+        const rowResizeObserver = new ResizeObserver(schedule);
+        rowResizeObserver.observe(row);
+        observers.push(rowResizeObserver);
+        const scrollerResizeObserver = new ResizeObserver(() => {
             if (!scroller.classList.contains('two-up')) return;
             clearTimeout(fitTimer);
             fitTimer = setTimeout(() => { if (typeof resizePageFitToHeight === 'function') resizePageFitToHeight(); }, 120);
-        }).observe(scroller);
+        });
+        scrollerResizeObserver.observe(scroller);
+        observers.push(scrollerResizeObserver);
         update();
     }
-    new MutationObserver(enhance).observe(notation, { childList: true, subtree: true });
+    // #control-buttons-row is appended directly under #notation; avoid subtree: true
+    // so score canvas appends and measure highlight updates never wake enhance().
+    new MutationObserver(enhance).observe(notation, { childList: true });
     new MutationObserver(schedule).observe(document.body, { attributes: true, attributeFilter: ['class'] });
     document.addEventListener('change', event => {
         if (event.target.matches('#instruments-dropdown, #recordings-dropdown')) schedule();

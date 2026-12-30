@@ -142,6 +142,10 @@ function initGlobals$$module$synpdf() {
     foregroundRenderToken$$module$synpdf += 1;
     offset$$module$synpdf = 0;
     gFac$$module$synpdf = .1;
+    if (typeof activeJpegBlobUrl$$module$synpdf === "string" && activeJpegBlobUrl$$module$synpdf) {
+        try { URL.revokeObjectURL(activeJpegBlobUrl$$module$synpdf); } catch (_err) { /* ignore */ }
+        activeJpegBlobUrl$$module$synpdf = null;
+    }
     if (typeof disposePdfDocument$$module$synpdf === "function") {
         disposePdfDocument$$module$synpdf(pdfDoc$$module$synpdf, typeof pdfLoadingTask$$module$synpdf !== "undefined" ? pdfLoadingTask$$module$synpdf : null);
     }
@@ -1094,10 +1098,14 @@ function readPdf$$module$synpdf(a, b) {
     }
 
     if (b === "jpgbin") {
+        if (typeof activeJpegBlobUrl$$module$synpdf === "string" && activeJpegBlobUrl$$module$synpdf) {
+            try { URL.revokeObjectURL(activeJpegBlobUrl$$module$synpdf); } catch (_err) { /* ignore */ }
+        }
         jpgData = new Uint8Array(a);
         b = "url";
         c = new Blob([a], { type: "image/jpeg" });
         c = URL.createObjectURL(c);
+        activeJpegBlobUrl$$module$synpdf = c;
     }
 
     var loadToken = typeof foregroundRenderToken$$module$synpdf === "number" ? foregroundRenderToken$$module$synpdf : 0;
@@ -1983,13 +1991,6 @@ function countPix$$module$synpdf(image, sliceIndex, analysis) {
     var imageHeight = image.height || (image.stride ? Math.floor(image.pixelData.length / image.stride) : 0);  // Get the height of the image
     analysis = analysis || createPageAnalysis$$module$synpdf(image);
     var imagePixelData = analysis.pixelData;
-
-    // Save for manual detection tools
-    window.synpdfLastPageData = {
-        pixelData: imagePixelData,
-        stride: g,
-        width: imageWidth
-    };
     var currentPixelOffset = 0;  // Initialize variables for the upcoming loop
     var colorIntensityArray = [];
     var loopStartOffset = 4 * Math.floor(0.75 * imageWidth), loopEndOffset = g;
@@ -2878,8 +2879,22 @@ function readLocalFile$$module$synpdf(file = null) {
     reader.readAsArrayBuffer(selectedFile);
 }
 
+var activeJpegBlobUrl$$module$synpdf = null;
+var activeMediaBlobUrl$$module$synpdf = null;
+
 function readMedia$$module$synpdf(a, b) {
-    "dbx" == a ? (a = b[0], b = a.link) : (a = "dd" == a ? b[0] : $("#mknp").prop("files")[0], b = window.URL.createObjectURL(a));
+    if (activeMediaBlobUrl$$module$synpdf) {
+        try { window.URL.revokeObjectURL(activeMediaBlobUrl$$module$synpdf); } catch (_err) { /* ignore */ }
+        activeMediaBlobUrl$$module$synpdf = null;
+    }
+    if ("dbx" == a) {
+        a = b[0];
+        b = a.link;
+    } else {
+        a = "dd" == a ? b[0] : $("#mknp").prop("files")[0];
+        b = window.URL.createObjectURL(a);
+        activeMediaBlobUrl$$module$synpdf = b;
+    }
     setPlayer$$module$synpdf(a.name, b)
 }
 
@@ -4193,12 +4208,20 @@ module$synpdf.tick = tick$$module$synpdf;
 // Helper for manual barline detection (W mode)
 // snap = true means shift was held, enable ±3px snapping optimization
 window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
-    if (!window.synpdfLastPageData) {
+    var d = window.synpdfLastPageData;
+    if (!d && typeof document !== "undefined") {
+        var cvs = document.querySelector("#notation canvas");
+        if (cvs && cvs.width > 0 && cvs.height > 0) {
+            var ctx = cvs.getContext("2d", { willReadFrequently: true });
+            if (ctx) {
+                d = { pixelData: ctx.getImageData(0, 0, cvs.width, cvs.height).data, stride: cvs.width * 4, width: cvs.width };
+            }
+        }
+    }
+    if (!d) {
         console.error("synpdfLastPageData is MISSING (probably lost on refresh/render).");
         return [];
     }
-
-    var d = window.synpdfLastPageData;
     var pixelData = d.pixelData;
     var b = d.stride; // stride
     var spatium = (y2 - y1) / 4;

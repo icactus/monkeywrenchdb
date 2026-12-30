@@ -32,7 +32,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <title>Edit Mode</title>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=6">
-    <script src="part-pdf-queue.js?v=25" defer></script>
+    <script src="part-pdf-queue.js?v=26" defer></script>
     <script src="auto-barline-detection.js?v=14" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
     <script src="jquery.min.js"></script>
@@ -119,10 +119,10 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=12"></script>
-    <script src="synpdf-edit-mode.js?v=125"></script>
+    <script src="synpdf-edit-mode.js?v=127"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
-    <script src="multimeasure-rest-detect.js?v=13"></script>
+    <script src="multimeasure-rest-detect.js?v=14"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=10" defer></script>
     <script src="part-count-check.js?v=10" defer></script>

@@ -1,10 +1,11 @@
 /* Search-first library. Catalog/recordings stay separate from the existing player. */
 (() => {
     'use strict';
-    const root = document.getElementById('study-home');
+    let root = document.getElementById('study-home');
     if (!root || document.body.classList.contains('initial-recording-target')) return;
     const $ = id => document.getElementById('study-' + id);
-    const search = $('search'), instrument = $('instrument');
+    let search = $('search'), instrument = $('instrument');
+    let disposed = false;
     document.getElementById('invert-check-menu-mobile')?.setAttribute('aria-label', 'Dark mode');
     const narrow = matchMedia('(max-width:540px)');
     const views = ['library', 'history', 'favorites'];
@@ -501,12 +502,14 @@
         const open = $('filter-toolbar').classList.toggle('open'); $('category-toggle').setAttribute('aria-expanded', String(open));
     });
     $('filter-toolbar').addEventListener('keydown', event => { if (event.key === 'Escape') { closeCategories(); if (narrow.matches) $('category-toggle').focus(); } });
-    narrow.addEventListener('change', () => {
+    const onNarrowChange = () => {
+        if (disposed || !root || !root.isConnected) return;
         const focused = document.activeElement;
         closeCategories();
         if (!narrow.matches && focused === $('category-toggle')) [...$('categories').children].find(tab => tab.dataset.category === state.category)?.focus({ preventScroll: true });
         else if (narrow.matches && $('categories').contains(focused)) $('category-toggle').focus({ preventScroll: true });
-    });
+    };
+    narrow.addEventListener('change', onNarrowChange);
     search.addEventListener('input', () => { changeSearch(); suggest(); }); search.addEventListener('focus', suggest); search.addEventListener('blur', closeSuggestions);
     search.addEventListener('keydown', event => {
         if (event.key === 'Escape') { event.preventDefault(); closeSuggestions(); return; }
@@ -519,9 +522,28 @@
     $('clear-search').addEventListener('click', () => { search.value = ''; changeSearch({ clearCategory: true }); search.focus(); });
     $('reset').addEventListener('click', () => { search.value = ''; instrument.value = ''; state.instrument = ''; write('instrument', ''); state.category = ''; if (catalogLoaded) renderCategories(); changeSearch(); });
     root.querySelectorAll('[data-study-query]').forEach(el => el.addEventListener('click', () => { search.value = el.dataset.studyQuery; changeSearch({ clearCategory: true }); if (search.blur) search.blur(); }));
-    document.addEventListener('keydown', event => { if (root.isConnected && !document.body.classList.contains('recording-loaded') && !document.querySelector('#help.showhlp, #about.showabout, dialog[open]') && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { event.preventDefault(); search.focus(); } });
-    window.addEventListener('pagehide', () => { if (root.isConnected) persist(); });
+    const onGlobalKeydown = event => { if (!disposed && root && root.isConnected && !document.body.classList.contains('recording-loaded') && !document.querySelector('#help.showhlp, #about.showabout, dialog[open]') && event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey && !['INPUT', 'TEXTAREA', 'SELECT'].includes(document.activeElement.tagName)) { event.preventDefault(); search.focus(); } };
+    const onPageHide = () => { if (!disposed && root && root.isConnected) persist(); };
+    const onAccountChanged = () => { if (!disposed && root && root.isConnected) loadAccount(true).catch(error => message(error.message)); };
+    const onPlayerOpened = () => {
+        if (disposed || (root && root.isConnected)) return;
+        disposed = true;
+        if (typeof document.removeEventListener === 'function') document.removeEventListener('keydown', onGlobalKeydown);
+        if (typeof window.removeEventListener === 'function') {
+            window.removeEventListener('pagehide', onPageHide);
+            window.removeEventListener('mw-account-changed', onAccountChanged);
+            window.removeEventListener('mw-player-opened', onPlayerOpened);
+        }
+        if (typeof narrow.removeEventListener === 'function') narrow.removeEventListener('change', onNarrowChange);
+        pieces = []; suggestions = []; candidates = []; categories = []; historyItems = [];
+        favorites.clear(); recordingRequests.clear(); favoritesPending.clear();
+        catalogRequest = null; accountRequest = null;
+        root = null; search = null; instrument = null;
+    };
+    document.addEventListener('keydown', onGlobalKeydown);
+    window.addEventListener('pagehide', onPageHide);
     // Events from the existing account menus/player keep the new tabs synchronized.
-    window.addEventListener('mw-account-changed', () => { if (root.isConnected) loadAccount(true).catch(error => message(error.message)); });
+    window.addEventListener('mw-account-changed', onAccountChanged);
+    window.addEventListener('mw-player-opened', onPlayerOpened);
     loadCatalog();
 })();

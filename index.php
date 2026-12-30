@@ -94,7 +94,10 @@ if ($hasInitialRecordingTarget) {
             !function (t, e) { var o, n, p, r; e.__SV || (window.posthog = e, e._i = [], e.init = function (i, s, a) { function g(t, e) { var o = e.split("."); 2 == o.length && (t = t[o[0]], e = o[1]), t[e] = function () { t.push([e].concat(Array.prototype.slice.call(arguments, 0))) } } (p = t.createElement("script")).type = "text/javascript", p.async = !0, p.src = s.api_host + "/static/array.js", (r = t.getElementsByTagName("script")[0]).parentNode.insertBefore(p, r); var u = e; for (void 0 !== a ? u = e[a] = [] : a = "posthog", u.people = u.people || [], u.toString = function (t) { var e = "posthog"; return "posthog" !== a && (e += "." + a), t || (e += " (stub)"), e }, u.people.toString = function () { return u.toString(1) + ".people (stub)" }, o = "capture identify alias people.set people.set_once set_config register register_once unregister opt_out_capturing has_opted_out_capturing opt_in_capturing reset isFeatureEnabled onFeatureFlags getFeatureFlag getFeatureFlagPayload reloadFeatureFlags group updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures getActiveMatchingSurveys getSurveys getNextSurveyStep onSessionId".split(" "), n = 0; n < o.length; n++)g(u, o[n]); e._i.push([i, s, a]) }, e.__SV = 1) }(document, window.posthog || []);
             posthog.init('phc_2Ts5Lx322dlrKpUKGMD14Swujuo0aWc7zR5UAumxzQa', {
                 api_host: '/ingest',
-                person_profiles: 'identified_only'
+                person_profiles: 'identified_only',
+                disable_session_recording: true,
+                disable_surveys: true,
+                autocapture: false
             });
         })();
     </script>
@@ -612,12 +615,12 @@ if ($hasInitialRecordingTarget) {
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=12"></script>
-    <script src="stripped-synpdf.js?v=367"></script>
+    <script src="stripped-synpdf.js?v=368"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=297"></script>
+    <script src="stripped-synpdf-extras.js?v=298"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
-    <script src="js/homepage.js?v=28"></script>
-    <script src="js/player-pane.js?v=2"></script>
+    <script src="js/homepage.js?v=29"></script>
+    <script src="js/player-pane.js?v=3"></script>
     <script>
         // Dark Mode: mobile menu toggle + desktop floating button, persisted in localStorage
         window.setDarkMode = function (isDark) {
@@ -669,8 +672,18 @@ if ($hasInitialRecordingTarget) {
                     .then(reg => {
                         console.log('[PWA] Service worker registered');
 
-                        // Check for updates every 60 seconds (skip immediate check to avoid loop)
-                        setInterval(() => reg.update(), 60000);
+                        // Check for SW updates periodically while the tab is visible (skip immediate check to avoid loop)
+                        const SW_UPDATE_INTERVAL_MS = 15 * 60 * 1000;
+                        let lastSwUpdateCheck = Date.now();
+                        const maybeCheckSwUpdate = () => {
+                            if (document.hidden) return;
+                            const now = Date.now();
+                            if (now - lastSwUpdateCheck < SW_UPDATE_INTERVAL_MS) return;
+                            lastSwUpdateCheck = now;
+                            reg.update().catch(() => {});
+                        };
+                        setInterval(maybeCheckSwUpdate, SW_UPDATE_INTERVAL_MS);
+                        document.addEventListener('visibilitychange', maybeCheckSwUpdate);
 
                         // When a new service worker is found, reload to get fresh content
                         // Use sessionStorage to prevent infinite reload loops

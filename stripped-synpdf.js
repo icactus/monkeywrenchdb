@@ -487,6 +487,7 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
     }
 
     // clear only the pages, not the controls
+    releaseCanvasesInContainer$$module$synpdf($scroll[0]);
     $scroll.empty();
 
     // ensure the controls exist (create once, don’t re-create each time)
@@ -897,7 +898,9 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
 
     // Initial positioning and on fullscreen change or window resize
     repositionToolbar();
-    $(document).on('fullscreenchange webkitfullscreenchange', repositionToolbar);
+    $(document)
+        .off('fullscreenchange.synpdfToolbar webkitfullscreenchange.synpdfToolbar')
+        .on('fullscreenchange.synpdfToolbar webkitfullscreenchange.synpdfToolbar', repositionToolbar);
     // The canvas resize setup clears jQuery resize listeners; keep this one native.
     if (window.__repositionPlayerToolbar) {
         window.removeEventListener('resize', window.__repositionPlayerToolbar);
@@ -2089,6 +2092,16 @@ async function buildAllPageShells$$module$synpdf(pdfDocument = pdfDoc$$module$sy
                     pageRenderPriorities.set(number, 0);
                     renderPageIfNotRendered(number);
                 }
+                // Release page-level PDF.js streams and avoid keeping every off-screen
+                // PDFPageProxy pinned in pageCache across 100+ page scores.
+                const isEagerPage = (!jumpTarget && pageNumber === 1) ||
+                    (jumpTarget && !jumpCompleted && pageNumber >= targetSpreadStart);
+                if (!isEagerPage && cache[number] === page && !pageRenderPriorities.has(number)) {
+                    if (typeof page.cleanup === 'function') {
+                        try { page.cleanup(); } catch (e) {}
+                    }
+                    delete cache[number];
+                }
                 rowMaxH = Math.max(rowMaxH, cssH);
             }
             cumulativeHeight += isTwoUp ? rowMaxH + rowGap : rowMaxH;
@@ -2972,8 +2985,18 @@ function destroyPdfLoadingTask$$module$synpdf(loadingTask) {
     }
 }
 
+let activeJpegBlobUrl$$module$synpdf = null;
+
+function revokeActiveJpegBlobUrl$$module$synpdf() {
+    if (activeJpegBlobUrl$$module$synpdf && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
+        try { URL.revokeObjectURL(activeJpegBlobUrl$$module$synpdf); } catch (e) {}
+    }
+    activeJpegBlobUrl$$module$synpdf = null;
+}
+
 function cancelPdfLoad$$module$synpdf(preservePrefetchUrl = null) {
     abortPdfPrefetch$$module$synpdf(preservePrefetchUrl);
+    revokeActiveJpegBlobUrl$$module$synpdf();
     const loadParams = lastPdfLoadParams$$module$synpdf;
     const loadingTask = currentPdfLoadingTask$$module$synpdf;
     lastPdfLoadParams$$module$synpdf = null;
@@ -2990,6 +3013,45 @@ function cancelPdfLoad$$module$synpdf(preservePrefetchUrl = null) {
     } else {
         destroyPdfLoadingTask$$module$synpdf(loadingTask);
     }
+    if (typeof renderingQueue !== 'undefined' && renderingQueue && typeof renderingQueue.clear === 'function') {
+        renderingQueue.clear();
+    }
+    if (typeof activeRenderTasks !== 'undefined' && activeRenderTasks) {
+        Object.values(activeRenderTasks).forEach(task => {
+            try { task.cancel(); } catch (e) {}
+        });
+        activeRenderTasks = {};
+    }
+    if (typeof renderingStatus !== 'undefined') renderingStatus = {};
+    if (typeof renderedCanvasesQueue !== 'undefined' && renderedCanvasesQueue && typeof renderedCanvasesQueue.clear === 'function') {
+        renderedCanvasesQueue.clear();
+    }
+    if (typeof visiblePages !== 'undefined' && visiblePages && typeof visiblePages.clear === 'function') {
+        visiblePages.clear();
+    }
+    if (typeof pageRenderPriorities !== 'undefined' && pageRenderPriorities && typeof pageRenderPriorities.clear === 'function') {
+        pageRenderPriorities.clear();
+    }
+    if (typeof observer !== 'undefined' && observer && typeof observer.disconnect === 'function') {
+        observer.disconnect();
+    }
+    if (typeof scrollActivityEl !== 'undefined' && scrollActivityEl &&
+        typeof scrollActivityListener !== 'undefined' && scrollActivityListener &&
+        typeof scrollActivityEl.removeEventListener === 'function') {
+        scrollActivityEl.removeEventListener('scroll', scrollActivityListener);
+        scrollActivityEl = null;
+        scrollActivityListener = null;
+    }
+    if (typeof clearFastScrollState === 'function') clearFastScrollState();
+    if (typeof pageCache !== 'undefined' && pageCache) {
+        Object.values(pageCache).forEach(entry => {
+            if (entry && typeof entry.cleanup === 'function') {
+                try { entry.cleanup(); } catch (e) {}
+            }
+        });
+        pageCache = {};
+    }
+    if (typeof pageView !== 'undefined') pageView = {};
     // Invalidate page builders that are still awaiting pages from this document.
     pdfDoc$$module$synpdf = null;
     rendering$$module$synpdf = 0;
@@ -3114,10 +3176,12 @@ async function readPdf$$module$synpdf(pdfData, dataType, isRetry, loadParams) {
     // Handle JPEG binary data
     if (dataType === "jpgbin") {
         try {
+            revokeActiveJpegBlobUrl$$module$synpdf();
             const jpgData = new Uint8Array(pdfData);
             dataType = "url";
             pdfCopy = new Blob([jpgData], { type: "image/jpeg" });
             pdfCopy = URL.createObjectURL(pdfCopy);
+            activeJpegBlobUrl$$module$synpdf = pdfCopy;
             console.debug("[PDF] Created Blob URL for JPEG:", pdfCopy);
         } catch (error) {
             console.error("[PDF] JPEG Blob creation failed:", error);
@@ -3373,12 +3437,12 @@ function getPdfPage$$module$synpdf(pdf, pageNumber, cache = pageCache) {
     return pending;
 }
 let renderedCanvasesQueue = new Set(); // Track rendered canvases
-let MAX_RENDERED_PAGES = phoneCheck ? 4 : 12; // baseline
+let MAX_RENDERED_PAGES = phoneCheck ? 4 : 8; // baseline
 
 function updateMaxRenderedPages() {
     MAX_RENDERED_PAGES = phoneCheck
         ? 4
-        : (window.twoUpMode ? 16 : 12);
+        : (window.twoUpMode ? 10 : 8);
     if (renderingQueue) {
         renderingQueue.concurrency = phoneCheck ? 1 : 2;
     }
@@ -3694,12 +3758,13 @@ function renderPageIfNotRendered(pageIndex) {
             const devicePixelRatio = window.devicePixelRatio || 1;
             const pageGeometry = pageView[pageIndex] || { w: page._pageInfo.view[2], h: page._pageInfo.view[3], rotation: page.rotate || 0 };
             const baseScale = deMetriek$$module$synpdf[0] / pageGeometry.w; // logical page width / natural width
-            let enhancedScale = baseScale * Math.min(devicePixelRatio, (phoneCheck ? 1.5 : 3));
+            let enhancedScale = baseScale * Math.min(devicePixelRatio, (phoneCheck ? 1.5 : 2));
             let viewport = page.getViewport({ scale: enhancedScale, rotation: pageGeometry.rotation || 0 });
-            // Cap mobile canvas backing-store area (~2.4 MP = ~9.6 MB RGBA) so tall or
-            // zoomed full-score pages cannot trip iOS/Android GPU memory limits.
-            if (phoneCheck && viewport.width * viewport.height > 2400000) {
-                const clampFactor = Math.sqrt(2400000 / (viewport.width * viewport.height));
+            // Cap canvas backing-store area (mobile ~2.4 MP = ~9.6 MB RGBA; desktop ~6 MP = ~24 MB RGBA)
+            // so tall, zoomed, or high-DPI full-score pages cannot blow up GPU memory.
+            const maxCanvasPixels = phoneCheck ? 2400000 : 6000000;
+            if (viewport.width * viewport.height > maxCanvasPixels) {
+                const clampFactor = Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height));
                 enhancedScale *= clampFactor;
                 viewport = page.getViewport({ scale: enhancedScale, rotation: pageGeometry.rotation || 0 });
             }
@@ -3744,6 +3809,9 @@ function renderPageIfNotRendered(pageIndex) {
             if (loadedPage && typeof loadedPage.cleanup === 'function') {
                 try { loadedPage.cleanup(); } catch (e) {}
             }
+            if (loadedPage && cache[pageIndex] === loadedPage && !visiblePages.has(pageIndex)) {
+                delete cache[pageIndex];
+            }
         });
     }, priority, discard);
 }
@@ -3779,6 +3847,10 @@ function manageRenderedCanvases(canvasId) {
             renderedCanvasesQueue.delete(toDrop);
             const cnv = document.getElementById(toDrop);
             if (cnv) clearCanvas(cnv);
+            const evictedPage = parseInt(toDrop.replace('canvas', ''), 10);
+            if (!Number.isNaN(evictedPage) && renderingStatus[evictedPage] === 'rendered') {
+                renderingStatus[evictedPage] = 'idle';
+            }
         }
     }
 }
@@ -3789,6 +3861,24 @@ function clearCanvas(canvas) {
     canvas.width = 1;
     canvas.height = 1;
     canvas.classList.remove('rendered'); // Mark the canvas as not rendered
+}
+
+// Release canvas backing stores and jQuery event data before removing score DOM.
+function releaseCanvasesInContainer$$module$synpdf(container) {
+    if (!container || typeof container.querySelectorAll !== 'function') return;
+    const canvases = container.querySelectorAll('canvas');
+    for (let i = 0; i < canvases.length; i++) {
+        const canvas = canvases[i];
+        if (typeof $ === 'function') {
+            try { $(canvas).off(); } catch (e) {}
+        }
+        canvas.classList?.remove('rendered');
+        canvas.width = 0;
+        canvas.height = 0;
+    }
+}
+if (typeof window !== 'undefined') {
+    window.releaseCanvasesInContainer$$module$synpdf = releaseCanvasesInContainer$$module$synpdf;
 }
 
 function refreshMetricGeometry$$module$synpdf() {
@@ -3986,7 +4076,9 @@ function startIntf$$module$synpdf(canvas) {
     elmed$$module$synpdf || (elmed$$module$synpdf = dummyPlayer$$module$synpdf);
     msc_wz$$module$synpdf = new Wijzer$$module$synpdf(times$$module$synpdf, canvas, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.line : 0, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.time_ix : 1);
     $("#wait").css("display", "none");
-    $("#rollijn").on("mousedown touchstart", lijn_shift$$module$synpdf);
+    $("#rollijn")
+        .off("mousedown.synpdfRollijn touchstart.synpdfRollijn")
+        .on("mousedown.synpdfRollijn touchstart.synpdfRollijn", lijn_shift$$module$synpdf);
     opt$$module$synpdf.offrol && $("#rollijn").css("top", opt$$module$synpdf.offrol);
     doresize$$module$synpdf = 0;
 

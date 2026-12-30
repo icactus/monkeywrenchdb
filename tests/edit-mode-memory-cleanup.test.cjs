@@ -487,3 +487,114 @@ test('auto-barline-detection passes full_score vs cnn_only to preloadPageWorkerP
     const editModePhp = fs.readFileSync(path.join(folder, 'synpdf-edit-mode.php'), 'utf8');
     assert.equal((editModePhp.match(/wasmWorkers:\s*2/g) || []).length, 3, 'Edit Mode caps standalone Patch/FCN/MMR worker pools to 2');
 });
+
+test('ONNX inference explicitly disposes input and output tensors in main thread and workers', async () => {
+    const disposed = [];
+    const makeTensor = (type, data, dims) => ({
+        type, data, dims,
+        dispose() { disposed.push({ kind: 'in', dims }); }
+    });
+    const context = vm.createContext({
+        window: {},
+        navigator: { hardwareConcurrency: 4 },
+        location: { href: 'https://example.test/synpdf_182/editmode/synpdf-edit-mode.php' },
+        setTimeout: () => 1,
+        clearTimeout() {},
+        fetch: async () => ({
+            ok: true,
+            json: async () => ({ crop_config: { threshold: 0.45 } }),
+            arrayBuffer: async () => new ArrayBuffer(16)
+        }),
+        ort: {
+            env: { wasm: {} },
+            Tensor: function (type, data, dims) { return makeTensor(type, data, dims); },
+            InferenceSession: {
+                create: async () => ({
+                    inputNames: ['in'],
+                    outputNames: ['out'],
+                    run: async feeds => ({
+                        out: {
+                            data: new Float32Array(feeds.in.dims[0]).fill(0.75),
+                            dispose() { disposed.push({ kind: 'out', dims: feeds.in.dims }); }
+                        }
+                    }),
+                    release: async () => {}
+                })
+            }
+        },
+        FullScoreCnnOnnxConfig: { enabled: true, breakModelUrl: '/fs-brk.onnx', barlineModelUrl: '/fs-bar.onnx', wasmRoot: '/wasm/' },
+        console: { log() {}, warn() {}, error() {} }
+    });
+    context.window = context;
+    vm.runInContext(fullScoreSource, context);
+
+    const probs = await context.SynpdfFullScoreCnn.predictBreaksAsync(new Float32Array(96 * 64), 1);
+    assert.equal(probs.length, 1);
+    assert.equal(probs[0], 0.75);
+    assert.equal(disposed.filter(d => d.kind === 'in').length, 1, 'input tensor disposed');
+    assert.equal(disposed.filter(d => d.kind === 'out').length, 1, 'output tensor disposed');
+
+    // Verify worker inline run helpers also invoke .dispose() and clear self.synpdfLastPageData
+    assert.match(toolsSource, /function _disposeOrtTensor\(t\)/);
+    assert.match(toolsSource, /self\.synpdfLastPageData = null;/);
+    assert.match(runtimeSource, /tensor\.dispose === "function"/);
+    assert.match(mmrSource, /tensor\.dispose === "function"/);
+});
+
+test('BarlinePageWorkerPool caps workerCount to 3 on high-res 4000px scans', async () => {
+    const tracker = { created: [], terminated: 0 };
+    const FakeWorker = makeFakeWorkerClass(tracker);
+    const context = vm.createContext({
+        window: {},
+        navigator: { hardwareConcurrency: 16 },
+        location: { href: 'https://example.test/synpdf_182/editmode/synpdf-edit-mode.php' },
+        document: {
+            scripts: [
+                { src: 'https://example.test/synpdf_182/editmode/barline-patch-cnn-runtime.js' },
+                { src: 'https://example.test/synpdf_182/editmode/barline-detect-v2.js' },
+                { src: 'https://example.test/synpdf_182/editmode/multimeasure-rest-detect.js' },
+                { src: 'https://example.test/synpdf_182/editmode/divisi-cnn-detect.js' },
+                { src: 'https://example.test/synpdf_182/editmode/fullscore-cnn-detect.js' },
+                { src: 'https://example.test/synpdf_182/editmode/synpdf-edit-mode.js' },
+                { src: 'https://example.test/synpdf_182/editmode/edit-mode-tools.js' }
+            ],
+            addEventListener() {}
+        },
+        URL: Object.assign(URL, { createObjectURL: () => 'blob:pagepool', revokeObjectURL() {} }),
+        Blob,
+        Worker: FakeWorker,
+        setTimeout: () => 1,
+        clearTimeout() {},
+        fetch: async () => ({
+            ok: true,
+            text: async () => 'function dummyFn() {\n  return 1;\n}\n',
+            json: async () => ({ threshold: 0.45 }),
+            arrayBuffer: async () => new ArrayBuffer(16)
+        }),
+        BarlineFcnOnnxConfig: { enabled: true, modelUrl: '/fcn.onnx', metadataUrl: '/fcn.json', wasmRoot: '/wasm/' },
+        batchDetectionInProgress: false,
+        console: { log() {}, warn() {}, error() {} }
+    });
+    context.window = context;
+
+    const poolSlice = toolsSource.slice(
+        toolsSource.indexOf('    var barlinePageWorkerPoolState ='),
+        toolsSource.indexOf('    async function runPageBarlineDetection(')
+    );
+    vm.runInContext(poolSlice, context);
+
+    const hdPool = await context.getBarlinePageWorkerPool('cnn_only', { targetWidth: 4000 });
+    assert.equal(hdPool.workerCount, 3, '4000px high-res scans cap page worker pool at 3 workers');
+    assert.equal(tracker.created.length, 3);
+    context.releaseBarlinePageWorkerPool();
+    assert.equal(tracker.terminated, 3);
+});
+
+test('countPix does not pin 86 MB synpdfLastPageData globally, and part-pdf-queue snapshot avoids deep-cloning deMetriek', () => {
+    const countPixStart = coreSource.indexOf('function countPix$$module$synpdf(');
+    const countPixSlice = coreSource.slice(countPixStart, countPixStart + 1000);
+    assert.doesNotMatch(countPixSlice, /window\.synpdfLastPageData\s*=/, 'countPix must not pin raw page pixels globally');
+
+    const queueSource = fs.readFileSync(path.join(folder, 'part-pdf-queue.js'), 'utf8');
+    assert.match(queueSource, /window\.deMetriek\$\$module\$synpdf\s*:\s*window\.MetricStore\?\.getMetricData\(\)/);
+});

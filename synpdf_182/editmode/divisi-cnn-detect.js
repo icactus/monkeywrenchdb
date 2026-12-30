@@ -151,10 +151,19 @@
             var loaded = await loadOnnxSession(state, modelUrl, metaUrl, label);
             if (!loaded || !loaded.session) return null;
             var sess = loaded.session;
-            var feeds = {};
-            feeds[sess.inputNames[0]] = new global.ort.Tensor('float32', flatArr, dims);
-            var outMap = await sess.run(feeds, [sess.outputNames[0]]);
-            return outMap[sess.outputNames[0]].data;
+            var inName = sess.inputNames[0];
+            var outName = sess.outputNames[0];
+            var inTensor = new global.ort.Tensor('float32', flatArr, dims);
+            var outMap = null;
+            try {
+                var feeds = {};
+                feeds[inName] = inTensor;
+                outMap = await sess.run(feeds, [outName]);
+                return new Float32Array(outMap[outName].data);
+            } finally {
+                if (inTensor && typeof inTensor.dispose === 'function') { try { inTensor.dispose(); } catch (_e) {} }
+                if (outMap && outMap[outName] && typeof outMap[outName].dispose === 'function') { try { outMap[outName].dispose(); } catch (_e) {} }
+            }
         } finally {
             runtimeLifecycle.activeCalls = Math.max(0, runtimeLifecycle.activeCalls - 1);
             if (runtimeLifecycle.activeCalls === 0 && (pairSessionState.session || barlineSessionState.session || mmrSessionState.session)) {

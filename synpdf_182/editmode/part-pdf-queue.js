@@ -499,7 +499,9 @@
     }
     function snapshot() {
         if (active?.status !== 'ready' || !matches() || window.rendering$$module$synpdf || !window.SynpdfAutoBarlines?.prepared) return null;
-        const metrics = window.MetricStore?.getMetricData();
+        const metrics = Array.isArray(window.deMetriek$$module$synpdf) && window.deMetriek$$module$synpdf.length >= 2
+            ? window.deMetriek$$module$synpdf
+            : window.MetricStore?.getMetricData();
         if (!metrics || metrics.length < 2 || metrics.length > active.pages + 1) return null;
         return { metrics: JSON.stringify(metrics), piece_id: pieceSelect.value, instrument_id: partSelect.value,
             edition_label: form.querySelector('[name=edition_label]').value,

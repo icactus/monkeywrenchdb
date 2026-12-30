@@ -7205,8 +7205,10 @@ $(document).ready(function () {
         return true;
     }
 
-    async function getBarlinePageWorkerPool(runMode) {
+    async function getBarlinePageWorkerPool(runMode, options) {
         var poolMode = runMode === 'full_score' ? 'full_score' : 'cnn_only';
+        var reqWidth = Number(options && options.targetWidth) || 0;
+        var highResPool = reqWidth >= 3000;
         clearBarlinePageWorkerPoolIdleTimer();
         if ((barlinePageWorkerPoolState.pool || barlinePageWorkerPoolState.promise) &&
             barlinePageWorkerPoolState.mode !== poolMode) {
@@ -7322,11 +7324,25 @@ $(document).ready(function () {
                     }
 
                     var hc = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
-                    var maxWorkers = isFullScorePool ? 4 : 6;
+                    var maxWorkers = highResPool ? 3 : (isFullScorePool ? 4 : 6);
                     var workerCount = Math.max(1, Math.min(Math.ceil(hc / 2), maxWorkers));
 
                     var workerSource = [
                         'self.window = self;',
+                        'function _disposeOrtTensor(t) { if (t && typeof t.dispose === "function") { try { t.dispose(); } catch (_e) {} } }',
+                        'async function _runOrtSingle(sess, flatArr, dims) {',
+                        '  var inN = sess.inputNames[0], outN = sess.outputNames[0];',
+                        '  var inT = new self.ort.Tensor("float32", flatArr, dims);',
+                        '  var outMap = null;',
+                        '  try {',
+                        '    var feeds = {}; feeds[inN] = inT;',
+                        '    outMap = await sess.run(feeds, [outN]);',
+                        '    return new Float32Array(outMap[outN].data);',
+                        '  } finally {',
+                        '    _disposeOrtTensor(inT);',
+                        '    if (outMap) _disposeOrtTensor(outMap[outN]);',
+                        '  }',
+                        '}',
                         'self.$ = function (sel) { return { prop: function () { return sel === "#sysprf" && !!(self.opt$$module$synpdf && self.opt$$module$synpdf.sysprf); } }; };',
                         'self.opt$$module$synpdf = { onestf: 1, drmpl: 0.4, drmpl2: 0.1, eerst: 0, skipn: 0, seln: 0, zwgrens: 0.7, voorna: 0.9, mtdrmpl: 0.8, dx: 5, fixwd: 2000 };',
                         'self.skipn$$module$synpdf = 0;',
@@ -7420,20 +7436,17 @@ $(document).ready(function () {
                         '          isOnnxConfigured: function () { return true; },',
                         '          getMetadataSync: function () { return self._fcnMeta; },',
                         '          inferStripAsync: async function (stripData, stripH, stripW) {',
-                        '            var fs = self._fcnSession, ff = {};',
-                        '            ff[fs.inputNames[0]] = new self.ort.Tensor("float32", stripData, [1, stripH, stripW, 1]);',
-                        '            var fo = await fs.run(ff, [fs.outputNames[0]]);',
-                        '            return decodeFn(fo[fs.outputNames[0]].data, stripW >> 2);',
+                        '            var outArr = await _runOrtSingle(self._fcnSession, stripData, [1, stripH, stripW, 1]);',
+                        '            return decodeFn(outArr, stripW >> 2);',
                         '          },',
                         '          inferStripsBatchAsync: async function (strips) {',
-                        '            var fs = self._fcnSession, inN = fs.inputNames[0], outN = fs.outputNames[0];',
+                        '            var fs = self._fcnSession;',
                         '            var outList = new Array(strips.length);',
                         '            for (var si = 0; si < strips.length; si++) {',
                         '              var st = strips[si];',
                         '              if (!st) { outList[si] = null; continue; }',
-                        '              var ff = {}; ff[inN] = new self.ort.Tensor("float32", st.data, [1, st.height, st.width, 1]);',
-                        '              var fo = await fs.run(ff, [outN]);',
-                        '              outList[si] = decodeFn(fo[outN].data, st.width >> 2);',
+                        '              var outArr = await _runOrtSingle(fs, st.data, [1, st.height, st.width, 1]);',
+                        '              outList[si] = decodeFn(outArr, st.width >> 2);',
                         '            }',
                         '            return outList;',
                         '          }',
@@ -7461,11 +7474,7 @@ $(document).ready(function () {
                         '            if (!patches.length) return scores;',
                         '            var batch = new Float32Array(patches.length * area);',
                         '            for (var b = 0; b < patches.length; b++) batch.set(patches[b], b * area);',
-                        '            var sess = self._barlineSession;',
-                        '            var feeds = {};',
-                        '            feeds[sess.inputNames[0]] = new self.ort.Tensor("float32", batch, [patches.length, ph, pw, 1]);',
-                        '            var outMap = await sess.run(feeds, [sess.outputNames[0]]);',
-                        '            var outData = outMap[sess.outputNames[0]].data;',
+                        '            var outData = await _runOrtSingle(self._barlineSession, batch, [patches.length, ph, pw, 1]);',
                         '            for (var k = 0; k < indices.length; k++) scores[indices[k]] = outData[k];',
                         '            return scores;',
                         '          }',
@@ -7487,16 +7496,10 @@ $(document).ready(function () {
                         '        var fsOpts = {',
                         '          piano: msg.piano,',
                         '          breakPredictFn: async function (flatArr, count) {',
-                        '            var bs = self._fsBreakSession, bf = {};',
-                        '            bf[bs.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 96, 64, 1]);',
-                        '            var bo = await bs.run(bf, [bs.outputNames[0]]);',
-                        '            return bo[bs.outputNames[0]].data;',
+                        '            return _runOrtSingle(self._fsBreakSession, flatArr, [count, 96, 64, 1]);',
                         '          },',
                         '          barlinePredictFn: async function (flatArr, count) {',
-                        '            var ls = self._fsBarSession, lf = {};',
-                        '            lf[ls.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 128, 32, 3]);',
-                        '            var lo = await ls.run(lf, [ls.outputNames[0]]);',
-                        '            return lo[ls.outputNames[0]].data;',
+                        '            return _runOrtSingle(self._fsBarSession, flatArr, [count, 128, 32, 3]);',
                         '          }',
                         '        };',
                         '        if (self._fsBreakMeta && self._fsBreakMeta.crop_config && typeof self._fsBreakMeta.crop_config.threshold === "number") {',
@@ -7538,6 +7541,7 @@ $(document).ready(function () {
                         '      if (msg.divisiSingles) pageData.divisiSingles = msg.divisiSingles;',
                         '      if (msg.savedPartJumps) pageData.partJumps = msg.savedPartJumps;',
                         '      if (!pageData.cxs || !pageData.cxs.length) {',
+                        '        self.synpdfLastPageData = null;',
                         '        pixelData = null; pageImageData = null; pageData = null;',
                         '        self.postMessage({ type: "result", id: msg.id, result: { ok: !!msg.allowEmptyPages, empty: true, pageData: { cxs: [], bxs: [] }, systemDiagnostics: [], totalMs: performance.now() - tPage0 } });',
                         '        return;',
@@ -7547,16 +7551,10 @@ $(document).ready(function () {
                         '      var divCnnOpts = {};',
                         '      if (self._divPairSession && self._divBarSession) {',
                         '        divCnnOpts.pairPredictFn = async function (flatArr, count) {',
-                        '          var ps = self._divPairSession, pf = {};',
-                        '          pf[ps.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 96, 64, 1]);',
-                        '          var po = await ps.run(pf, [ps.outputNames[0]]);',
-                        '          return po[ps.outputNames[0]].data;',
+                        '          return _runOrtSingle(self._divPairSession, flatArr, [count, 96, 64, 1]);',
                         '        };',
                         '        divCnnOpts.barlinePredictFn = async function (flatArr, count) {',
-                        '          var bs = self._divBarSession, bf = {};',
-                        '          bf[bs.inputNames[0]] = new self.ort.Tensor("float32", flatArr, [count, 96, 32, 1]);',
-                        '          var bo = await bs.run(bf, [bs.outputNames[0]]);',
-                        '          return bo[bs.outputNames[0]].data;',
+                        '          return _runOrtSingle(self._divBarSession, flatArr, [count, 96, 32, 1]);',
                         '        };',
                         '        if (self._divBarMeta && self._divBarMeta.crop_config && typeof self._divBarMeta.crop_config.threshold === "number") {',
                         '          divCnnOpts.threshold = self._divBarMeta.crop_config.threshold;',
@@ -7625,10 +7623,7 @@ $(document).ready(function () {
                         '            if (!blobs.length) return [];',
                         '            var bArr = new Float32Array(blobs.length * 784);',
                         '            for (var bi = 0; bi < blobs.length; bi++) bArr.set(blobs[bi], bi * 784);',
-                        '            var s = self._mmrDigSession;',
-                        '            var fd = {}; fd[s.inputNames[0]] = new self.ort.Tensor("float32", bArr, [blobs.length, 28, 28, 1]);',
-                        '            var om = await s.run(fd, [s.outputNames[0]]);',
-                        '            var dt = om[s.outputNames[0]].data;',
+                        '            var dt = await _runOrtSingle(self._mmrDigSession, bArr, [blobs.length, 28, 28, 1]);',
                         '            var rows = new Array(blobs.length);',
                         '            for (var r = 0; r < blobs.length; r++) rows[r] = dt.subarray(r * 11, (r + 1) * 11);',
                         '            return rows;',
@@ -7640,10 +7635,7 @@ $(document).ready(function () {
                         '            var sz = 64 * 96;',
                         '            var cArr = new Float32Array(crops.length * sz);',
                         '            for (var ci2 = 0; ci2 < crops.length; ci2++) cArr.set(crops[ci2], ci2 * sz);',
-                        '            var ps = self._mmrPresSession;',
-                        '            var pf = {}; pf[ps.inputNames[0]] = new self.ort.Tensor("float32", cArr, [crops.length, 64, 96, 1]);',
-                        '            var po = await ps.run(pf, [ps.outputNames[0]]);',
-                        '            return po[ps.outputNames[0]].data;',
+                        '            return _runOrtSingle(self._mmrPresSession, cArr, [crops.length, 64, 96, 1]);',
                         '          };',
                         '        }',
                         '        if (self._divMmrSession) {',
@@ -7652,10 +7644,7 @@ $(document).ready(function () {
                         '            var sz2 = 96 * 96;',
                         '            var dArr = new Float32Array(crops.length * sz2);',
                         '            for (var ci3 = 0; ci3 < crops.length; ci3++) dArr.set(crops[ci3], ci3 * sz2);',
-                        '            var ds = self._divMmrSession;',
-                        '            var df = {}; df[ds.inputNames[0]] = new self.ort.Tensor("float32", dArr, [crops.length, 96, 96, 1]);',
-                        '            var doMap = await ds.run(df, [ds.outputNames[0]]);',
-                        '            return doMap[ds.outputNames[0]].data;',
+                        '            return _runOrtSingle(self._divMmrSession, dArr, [crops.length, 96, 96, 1]);',
                         '          };',
                         '        }',
                         '        try {',
@@ -7663,6 +7652,7 @@ $(document).ready(function () {
                         '        } catch (_mmrErr) { /* skip MMR on error */ }',
                         '      }',
                         '      self.postMessage({ type: "result", id: msg.id, result: { ok: true, pageData: pageData, systemDiagnostics: systemDiagnostics, systemPerf: systemPerf, totalMs: performance.now() - tPage0 } });',
+                        '      self.synpdfLastPageData = null;',
                         '      pixelData = null; pageImageData = null; pageData = null;',
                         '    }',
                         '  } catch (err) {',
@@ -8343,11 +8333,11 @@ $(document).ready(function () {
             // Fast offscreen pipelined path: initialize page workers (or the CNN model),
             // decode PDF pages across parallel PDF.js workers, and run complete pages in
             // parallel Web Workers off the main thread.
+            var targetWidth = Number(deMetriek$$module$synpdf[0]) || Number(opt$$module$synpdf.fixwd) || 2000;
             var usePagePool = (typeof getBarlinePageWorkerPool === 'function' && lastPage >= 2 &&
                 typeof canUseBarlinePageWorkerPool === 'function' && canUseBarlinePageWorkerPool(runMode));
-            var pageWorkerPoolPromise = usePagePool ? getBarlinePageWorkerPool(runMode) : Promise.resolve(null);
+            var pageWorkerPoolPromise = usePagePool ? getBarlinePageWorkerPool(runMode, { targetWidth: targetWidth }) : Promise.resolve(null);
             var modelReadyPromise = usePagePool ? Promise.resolve() : prepareBarlineDetectionModel(runMode);
-            var targetWidth = Number(deMetriek$$module$synpdf[0]) || Number(opt$$module$synpdf.fixwd) || 2000;
             var displayedPageNum = getDisplayedPageNumber();
             var cachedDisplayedImage = null;
             if (displayedPageNum >= 1 && displayedPageNum <= lastPage) {
@@ -8372,7 +8362,9 @@ $(document).ready(function () {
                     var pdfBytes = await sourceDoc.getData();
                     if (detectionFinished || !isCurrent()) return [];
                     var hc = (typeof navigator !== 'undefined' && Number(navigator.hardwareConcurrency)) || 4;
-                    var extraCount = Math.min(2, Math.max(1, Math.floor((hc - 1) / 2)));
+                    var extraCount = targetWidth >= 3000
+                        ? 1
+                        : Math.min(2, Math.max(1, Math.floor((hc - 1) / 2)));
                     if (lastPage < 6) extraCount = 1;
                     var spawned = [];
                     for (var e = 0; e < extraCount; e++) {
@@ -8452,6 +8444,10 @@ $(document).ready(function () {
                 try {
                     while (!detectionFinished && isCurrent() && !renderError && nextRenderPage <= lastPage) {
                         while (!detectionFinished && isCurrent() && !renderError && readyByPage.size >= maxBuffered) {
+                            if (targetWidth >= 3000 && (canvas.width || canvas.height)) {
+                                canvas.width = 0;
+                                canvas.height = 0;
+                            }
                             await new Promise(function (resolve) { bufferNotify.push(resolve); });
                         }
                         if (detectionFinished || !isCurrent() || renderError || nextRenderPage > lastPage) break;
@@ -8517,8 +8513,9 @@ $(document).ready(function () {
             if (!isFullScoreMode) setSingleStaffMode(true);
             var nextProcessPage = 1;
             var pipelineError = null;
+            var maxPageConcurrency = targetWidth >= 3000 ? 3 : (pageWorkerPool ? pageWorkerPool.workerCount : 3);
             var pageConcurrency = pageWorkerPool
-                ? Math.min(lastPage, pageWorkerPool.workerCount)
+                ? Math.min(lastPage, pageWorkerPool.workerCount, maxPageConcurrency)
                 : Math.min(lastPage, 3);
             var optSnapshot = pageWorkerPool ? Object.assign({}, opt$$module$synpdf, { onestf: 1 }) : null;
             var scoreNameForGap = typeof scoreFnm$$module$synpdf === 'string' ? scoreFnm$$module$synpdf : '';

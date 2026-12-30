@@ -186,6 +186,27 @@ window.addEventListener('DOMContentLoaded', () => {
     document.body.addEventListener('wheel', stopWheelZoom, { passive: false });
 });
 
+function handlePlayPauseButtonClick() {
+    if (ybplayer$$module$synpdf.getPlayerState() == YT.PlayerState.PLAYING) {
+        ybplayer$$module$synpdf.pauseVideo();
+    } else {
+        const recentMeasureClickTime = (typeof getRecentMeasureClickMediaTime$$module$synpdf === 'function')
+            ? getRecentMeasureClickMediaTime$$module$synpdf()
+            : null;
+        if (recentMeasureClickTime != null &&
+            typeof primeMeasureClickPlaybackStart$$module$synpdf === 'function' &&
+            typeof clearRecentMeasureClickMediaTime$$module$synpdf === 'function') {
+            clearRecentMeasureClickMediaTime$$module$synpdf();
+            primeMeasureClickPlaybackStart$$module$synpdf(recentMeasureClickTime);
+            playPause2$$module$synpdf(true, recentMeasureClickTime);
+        } else {
+            ybplayer$$module$synpdf.playVideo();
+        }
+    }
+    // Update the play-pause button after a delay to ensure the player's state has changed
+    setTimeout(updatePlayPauseButton, 250);
+}
+
 function setupPlayPauseButton() {
     if (typeof ybplayer$$module$synpdf === 'undefined' || typeof ybplayer$$module$synpdf.getPlayerState !== 'function') {
         // The YouTube Player is not ready yet, exit the function
@@ -193,26 +214,10 @@ function setupPlayPauseButton() {
     }
     var playPauseButton = document.getElementById("play-pause-button");
     if (!playPauseButton) return; // Exit if button doesn't exist yet
-    playPauseButton.addEventListener("click", function () {
-        if (ybplayer$$module$synpdf.getPlayerState() == YT.PlayerState.PLAYING) {
-            ybplayer$$module$synpdf.pauseVideo();
-        } else {
-            const recentMeasureClickTime = (typeof getRecentMeasureClickMediaTime$$module$synpdf === 'function')
-                ? getRecentMeasureClickMediaTime$$module$synpdf()
-                : null;
-            if (recentMeasureClickTime != null &&
-                typeof primeMeasureClickPlaybackStart$$module$synpdf === 'function' &&
-                typeof clearRecentMeasureClickMediaTime$$module$synpdf === 'function') {
-                clearRecentMeasureClickMediaTime$$module$synpdf();
-                primeMeasureClickPlaybackStart$$module$synpdf(recentMeasureClickTime);
-                playPause2$$module$synpdf(true, recentMeasureClickTime);
-            } else {
-                ybplayer$$module$synpdf.playVideo();
-            }
-        }
-        // Update the play-pause button after a delay to ensure the player's state has changed
-        setTimeout(updatePlayPauseButton, 250);
-    });
+    if (!playPauseButton.__mwPlayPauseBound) {
+        playPauseButton.__mwPlayPauseBound = true;
+        playPauseButton.addEventListener("click", handlePlayPauseButtonClick);
+    }
     // Ensure the correct button is displayed when the buttons are created
     updatePlayPauseButton();
 }
@@ -908,6 +913,19 @@ function fetchRecordings(metricArrId, pieceId, partContext, renderTarget) {
 
 
 let recordingCache = {};
+const MAX_RECORDING_CACHE_ENTRIES = 20;
+
+function cacheRecordingData(storedId, data) {
+    if (Object.prototype.hasOwnProperty.call(recordingCache, storedId)) {
+        delete recordingCache[storedId];
+    } else {
+        const keys = Object.keys(recordingCache);
+        while (keys.length >= MAX_RECORDING_CACHE_ENTRIES) {
+            delete recordingCache[keys.shift()];
+        }
+    }
+    recordingCache[storedId] = data;
+}
 
 function capturePosthogPieceLoad(recordingFullData, pageTitle) {
     if (!window.posthog || typeof window.posthog.capture !== 'function') {
@@ -982,7 +1000,7 @@ async function loadRecording(recordingFullData, partSeq = null, prepared = null)
     let storedId = metricId + '-' + recordingId;
 
     recordingFullData.pdf_file_name = `${getPdfBaseDir()}${buildPdfFilename(recordingFullData.piece_id, recordingFullData.instrument_id, recordingFullData.edition_label)}`;
-    recordingCache[storedId] = recordingFullData;
+    cacheRecordingData(storedId, recordingFullData);
     const assets = await sendVarToSynpdf(recordingFullData, partSeq, prepared);
 
     // Send a page view event to Google Analytics with the updated title
@@ -1171,6 +1189,9 @@ $('#instruments-dropdown').change(function () {
     }
     msc_wz$$module$synpdf = null;
     const scroller = document.getElementById('notation-scroll');
+    if (typeof window.releaseCanvasesInContainer$$module$synpdf === 'function') {
+        window.releaseCanvasesInContainer$$module$synpdf(scroller);
+    }
     scroller.innerHTML = '';
     if (document.activeElement === this) scroller.focus({ preventScroll: true });
 
@@ -1179,9 +1200,12 @@ $('#instruments-dropdown').change(function () {
         .then(partData => {
             if (seq !== __mwPartSwitchSeq) return;
             const recordingFullData = $('#recordings-dropdown').find('option:selected').data('recordingFullData') || {};
-            renderedCanvasesQueue = [];
+            if (renderedCanvasesQueue && typeof renderedCanvasesQueue.clear === 'function') {
+                renderedCanvasesQueue.clear();
+            } else {
+                renderedCanvasesQueue = new Set();
+            }
             renderingTasks = [];
-            renderedCanvasesQueue = new Set();
             renderingQueue.clear();
             canShowDemaat = false;
 
@@ -1356,7 +1380,14 @@ function handleRecordingSelection(recordingFullData, prepared = null) {
         );
     }
 
-    document.getElementById("notation-scroll").innerHTML = "";  // clear notation section so it looks responsive faster
+    const notationScrollEl = document.getElementById("notation-scroll");
+    if (typeof window.releaseCanvasesInContainer$$module$synpdf === 'function') {
+        window.releaseCanvasesInContainer$$module$synpdf(notationScrollEl);
+    }
+    notationScrollEl.innerHTML = "";  // clear notation section so it looks responsive faster
+    if (typeof window.dispatchEvent === 'function' && typeof Event === 'function') {
+        window.dispatchEvent(new Event('mw-player-opened'));
+    }
 
     // Show favorite button and check status
     if (typeof window.showFavoriteButton === 'function') {
@@ -2158,8 +2189,13 @@ $(document).ready(function () {
         // Kill two-up for the homepage so the tab UI isn't laid out as a grid
         window.twoUpMode = false;
         const sc = document.getElementById('notation-scroll');
-        if (sc) sc.classList.remove('two-up');
-        sc.innerHTML = '';
+        if (sc) {
+            sc.classList.remove('two-up');
+            if (typeof window.releaseCanvasesInContainer$$module$synpdf === 'function') {
+                window.releaseCanvasesInContainer$$module$synpdf(sc);
+            }
+            sc.innerHTML = '';
+        }
     });
     // Click handler for tab headers
     $('.tab-header').on('click', function () {

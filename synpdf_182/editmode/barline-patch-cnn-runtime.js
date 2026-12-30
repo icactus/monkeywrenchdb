@@ -373,13 +373,19 @@
                 '    if (msg.type === "run") {',
                 '      var data = new Float32Array(msg.buffer);',
                 '      var tensor = new self.ort.Tensor("float32", data, [msg.batchSize, msg.patchHeight, msg.patchWidth, 1]);',
-                '      var feeds = {};',
-                '      feeds[self._inputName] = tensor;',
-                '      var outputs = await self._session.run(feeds, [self._outputName]);',
-                '      var outData = outputs[self._outputName].data;',
-                '      var result = new Float32Array(outData.length);',
-                '      result.set(outData);',
-                '      self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                '      var outputs = null;',
+                '      try {',
+                '        var feeds = {};',
+                '        feeds[self._inputName] = tensor;',
+                '        outputs = await self._session.run(feeds, [self._outputName]);',
+                '        var outData = outputs[self._outputName].data;',
+                '        var result = new Float32Array(outData.length);',
+                '        result.set(outData);',
+                '        self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                '      } finally {',
+                '        if (tensor && typeof tensor.dispose === "function") { try { tensor.dispose(); } catch (_e) {} }',
+                '        if (outputs && outputs[self._outputName] && typeof outputs[self._outputName].dispose === "function") { try { outputs[self._outputName].dispose(); } catch (_e) {} }',
+                '      }',
                 '    }',
                 '  } catch (err) {',
                 '    self.postMessage({ type: "error", id: msg && msg.id, message: err && err.message ? err.message : String(err) });',
@@ -550,10 +556,17 @@
                 var h = inputShape[0];
                 var w = inputShape[1];
                 var dummy = new global.ort.Tensor('float32', new Float32Array(h * w), [1, h, w, 1]);
-                var feeds = {};
-                feeds[session.inputNames[0]] = dummy;
-                var out = await session.run(feeds, [session.outputNames[0]]);
-                var scores = flattenOutputScores(out[session.outputNames[0]]);
+                var out = null;
+                var scores = null;
+                try {
+                    var feeds = {};
+                    feeds[session.inputNames[0]] = dummy;
+                    out = await session.run(feeds, [session.outputNames[0]]);
+                    scores = flattenOutputScores(out[session.outputNames[0]]);
+                } finally {
+                    if (dummy && typeof dummy.dispose === 'function') { try { dummy.dispose(); } catch (_e) {} }
+                    if (out && out[session.outputNames[0]] && typeof out[session.outputNames[0]].dispose === 'function') { try { out[session.outputNames[0]].dispose(); } catch (_e) {} }
+                }
                 if (!scores || scores.length !== 1 || !isFinite(scores[0])) {
                     if (typeof session.release === 'function') await session.release();
                     return null;
@@ -859,12 +872,18 @@
                 var inputName = session.inputNames[0];
                 var outputName = session.outputNames[0];
                 var tensor = new global.ort.Tensor('float32', inputData, [batchSize, patchHeight, patchWidth, 1]);
-                var outputs = await session.run((function () {
-                    var feeds = {};
-                    feeds[inputName] = tensor;
-                    return feeds;
-                })(), [outputName]);
-                return flattenOutputScores(outputs[outputName]);
+                var outputs = null;
+                try {
+                    outputs = await session.run((function () {
+                        var feeds = {};
+                        feeds[inputName] = tensor;
+                        return feeds;
+                    })(), [outputName]);
+                    return flattenOutputScores(outputs[outputName]);
+                } finally {
+                    if (tensor && typeof tensor.dispose === 'function') { try { tensor.dispose(); } catch (_e) {} }
+                    if (outputs && outputs[outputName] && typeof outputs[outputName].dispose === 'function') { try { outputs[outputName].dispose(); } catch (_e) {} }
+                }
             } finally {
                 onnxState.activeCalls = Math.max(0, onnxState.activeCalls - 1);
                 if (onnxState.activeCalls === 0 && (onnxState.workerPool || onnxState.session)) {
@@ -1331,13 +1350,19 @@
                 '    if (msg.type === "run") {',
                 '      var data = new Float32Array(msg.buffer);',
                 '      var tensor = new self.ort.Tensor("float32", data, [1, msg.stripHeight, msg.stripWidth, 1]);',
-                '      var feeds = {};',
-                '      feeds[self._inputName] = tensor;',
-                '      var outputs = await self._session.run(feeds, [self._outputName]);',
-                '      var outData = outputs[self._outputName].data;',
-                '      var result = new Float32Array(outData.length);',
-                '      result.set(outData);',
-                '      self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                '      var outputs = null;',
+                '      try {',
+                '        var feeds = {};',
+                '        feeds[self._inputName] = tensor;',
+                '        outputs = await self._session.run(feeds, [self._outputName]);',
+                '        var outData = outputs[self._outputName].data;',
+                '        var result = new Float32Array(outData.length);',
+                '        result.set(outData);',
+                '        self.postMessage({ type: "result", id: msg.id, buffer: result.buffer }, [result.buffer]);',
+                '      } finally {',
+                '        if (tensor && typeof tensor.dispose === "function") { try { tensor.dispose(); } catch (_e) {} }',
+                '        if (outputs && outputs[self._outputName] && typeof outputs[self._outputName].dispose === "function") { try { outputs[self._outputName].dispose(); } catch (_e) {} }',
+                '      }',
                 '    }',
                 '  } catch (err) {',
                 '    self.postMessage({ type: "error", id: msg && msg.id, message: err && err.message ? err.message : String(err) });',
@@ -1565,10 +1590,19 @@
                     rawOut = await resources.workerPool.runStrip(stripData, stripHeight, stripWidth);
                 } else {
                     var sess = resources.session;
-                    var feeds = {};
-                    feeds[sess.inputNames[0]] = new global.ort.Tensor('float32', stripData, [1, stripHeight, stripWidth, 1]);
-                    var outputs = await sess.run(feeds, [sess.outputNames[0]]);
-                    rawOut = outputs[sess.outputNames[0]].data;
+                    var inName = sess.inputNames[0];
+                    var outName = sess.outputNames[0];
+                    var inTensor = new global.ort.Tensor('float32', stripData, [1, stripHeight, stripWidth, 1]);
+                    var outputs = null;
+                    try {
+                        var feeds = {};
+                        feeds[inName] = inTensor;
+                        outputs = await sess.run(feeds, [outName]);
+                        return decodeFcnLogitsToProbsDx(outputs[outName].data, bins);
+                    } finally {
+                        if (inTensor && typeof inTensor.dispose === 'function') { try { inTensor.dispose(); } catch (_e) {} }
+                        if (outputs && outputs[outName] && typeof outputs[outName].dispose === 'function') { try { outputs[outName].dispose(); } catch (_e) {} }
+                    }
                 }
                 return decodeFcnLogitsToProbsDx(rawOut, bins);
             } finally {
@@ -1601,10 +1635,17 @@
                 for (var i = 0; i < strips.length; i++) {
                     var st = strips[i];
                     if (!st) { results[i] = null; continue; }
-                    var feeds = {};
-                    feeds[inName] = new global.ort.Tensor('float32', st.data, [1, st.height, st.width, 1]);
-                    var outputs = await sess.run(feeds, [outName]);
-                    results[i] = decodeFcnLogitsToProbsDx(outputs[outName].data, st.width >> 2);
+                    var inTensor = new global.ort.Tensor('float32', st.data, [1, st.height, st.width, 1]);
+                    var outputs = null;
+                    try {
+                        var feeds = {};
+                        feeds[inName] = inTensor;
+                        outputs = await sess.run(feeds, [outName]);
+                        results[i] = decodeFcnLogitsToProbsDx(outputs[outName].data, st.width >> 2);
+                    } finally {
+                        if (inTensor && typeof inTensor.dispose === 'function') { try { inTensor.dispose(); } catch (_e) {} }
+                        if (outputs && outputs[outName] && typeof outputs[outName].dispose === 'function') { try { outputs[outName].dispose(); } catch (_e) {} }
+                    }
                 }
                 return results;
             } finally {
