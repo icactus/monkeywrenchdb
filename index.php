@@ -125,7 +125,7 @@ if ($hasInitialRecordingTarget) {
     <link rel="stylesheet" href="assets/css/fonts.css?v=34" />
     <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=291" />
     <link rel="stylesheet" href="assets/css/homepage.css?v=25" />
-    <link rel="stylesheet" href="assets/css/player-pane.css?v=3" />
+    <link rel="stylesheet" href="assets/css/player-pane.css?v=4" />
     <link rel="stylesheet" href="assets/css/request-notifications.css?v=2" />
     <link rel="stylesheet" href="assets/css/leaderboard.css?v=1" />
     <link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon-32x32.png">
@@ -617,10 +617,10 @@ if ($hasInitialRecordingTarget) {
     <script src="js/part-jumps.js?v=12"></script>
     <script src="stripped-synpdf.js?v=370"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=299"></script>
+    <script src="stripped-synpdf-extras.js?v=300"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
     <script src="js/homepage.js?v=29"></script>
-    <script src="js/player-pane.js?v=3"></script>
+    <script src="js/player-pane.js?v=4"></script>
     <script>
         // Dark Mode: mobile menu toggle + desktop floating button, persisted in localStorage
         window.setDarkMode = function (isDark) {

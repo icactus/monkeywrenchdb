@@ -1,11 +1,12 @@
 // Player presentation: retain the real controls, selectors and their handlers.
 (() => {
     'use strict';
-    const displayOrder = ['fit', 'spread', 'zoom-out', 'zoom-in', 'favorite', 'share', 'fullscreen', 'annotations'];
-    function priorityFor(portrait, touch, width) {
+    const displayOrder = ['movements', 'fit', 'spread', 'zoom-out', 'zoom-in', 'favorite', 'share', 'fullscreen', 'annotations'];
+    function priorityFor(portrait, touch, width, showMovements = false) {
         const priority = portrait
             ? ['fullscreen', 'fit', 'favorite', 'share', 'spread']
             : ['fullscreen', 'fit', 'spread', 'favorite', 'share'];
+        if (showMovements) priority.unshift('movements');
         if (!touch || width >= 1025) priority.push('zoom-out', 'zoom-in');
         return priority;
     }
@@ -55,6 +56,7 @@
     let previousPortrait;
     const selectors = [];
     const icons = {
+        movements: '<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>',
         fit: '<path d="M4 4v16M20 4v16M4 12h16m-12-4-4 4 4 4m8-8 4 4-4 4"/>',
         spread: '<rect x="3" y="4" width="7" height="16" rx="1"/><rect x="14" y="4" width="7" height="16" rx="1"/><path d="M5 8h3M16 8h3M5 12h3M16 12h3"/>',
         'zoom-out': '<circle cx="10" cy="10" r="6"/><path d="m15 15 6 6M7 10h6"/>',
@@ -62,6 +64,7 @@
         fullscreen: '<path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/>',
         more: '<circle cx="12" cy="5" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="12" cy="19" r="1"/>'
     };
+    const isFullscreen = () => Boolean(document.fullscreenElement || document.webkitFullscreenElement);
     function svg(path) {
         return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + path + '</svg>';
     }
@@ -71,6 +74,19 @@
         pane.menu.hidden = true;
         pane.more.setAttribute('aria-expanded', 'false');
         if (restoreFocus && wasOpen && !pane.more.hidden) pane.more.focus();
+    }
+    function closeMovements(restoreFocus = false) {
+        if (!pane || !pane.movementsMenu || !pane.actions.movements) return;
+        const wasOpen = !pane.movementsMenu.hidden;
+        pane.movementsMenu.hidden = true;
+        pane.actions.movements.setAttribute('aria-expanded', 'false');
+        if (restoreFocus && wasOpen) {
+            if (!pane.actions.movements.hidden && pane.group.contains(pane.actions.movements)) {
+                pane.actions.movements.focus();
+            } else if (!pane.more.hidden) {
+                pane.more.focus();
+            }
+        }
     }
     function schedule() {
         if (!frame) frame = requestAnimationFrame(update);
@@ -116,7 +132,9 @@
         placeSelectors();
         updateState();
         const { row, group, menu, more, actions } = pane;
-        let priority = priorityFor(portrait.matches, touchDevice(), innerWidth)
+        const showMovements = Boolean(pane.hasMovements && (portrait.matches || landscape.matches || isFullscreen()));
+        if (!showMovements) closeMovements(false);
+        let priority = priorityFor(portrait.matches, touchDevice(), innerWidth, showMovements)
             .filter(name => actions[name] && actions[name].style.display !== 'none');
         if (actions.annotations && actions.annotations.style.display !== 'none') priority.push('annotations');
         const eligible = new Set(priority);
@@ -150,6 +168,9 @@
     }
     function disposePane() {
         if (!pane) return;
+        if (window.syncPlayerPaneMovements === pane.syncMovements) {
+            window.syncPlayerPaneMovements = null;
+        }
         for (const obs of pane.observers) {
             try { obs.disconnect(); } catch (_e) {}
         }
@@ -166,7 +187,17 @@
         const speed = row.querySelector('.toolbar-speed');
         const more = document.getElementById('more-tools-btn-mobile');
         if (!scroller || !play || !speed || !more) return;
+        const movementsBtn = document.createElement('button');
+        movementsBtn.id = 'movements-toolbar-btn';
+        movementsBtn.className = 'toolbar-btn';
+        movementsBtn.type = 'button';
+        movementsBtn.hidden = true;
+        movementsBtn.setAttribute('aria-haspopup', 'true');
+        movementsBtn.setAttribute('aria-expanded', 'false');
+        movementsBtn.setAttribute('aria-controls', 'player-pane-movements');
+        movementsBtn.title = 'Movements';
         const actions = {
+            movements: movementsBtn,
             fit: row.querySelector('button[onclick="resizePageFitToWidth()"]'),
             spread: document.getElementById('two-up-button'),
             'zoom-out': row.querySelector('.toolbar-zoom-out'),
@@ -178,7 +209,7 @@
         };
         if (!actions.fit || !actions.spread || !actions.fullscreen) return;
         const observers = [];
-        const labels = { fit: 'Fit to width', spread: 'Two-page view', 'zoom-out': 'Zoom out', 'zoom-in': 'Zoom in', favorite: 'Favorite', share: 'Share', fullscreen: 'Full screen', annotations: 'Edit markings' };
+        const labels = { movements: 'Movements', fit: 'Fit to width', spread: 'Two-page view', 'zoom-out': 'Zoom out', 'zoom-in': 'Zoom in', favorite: 'Favorite', share: 'Share', fullscreen: 'Full screen', annotations: 'Edit markings' };
         const header = document.createElement('div');
         header.id = 'player-pane-header';
         const selectorRow = document.createElement('div');
@@ -236,15 +267,113 @@
         more.setAttribute('aria-controls', menu.id);
         more.setAttribute('aria-expanded', 'false');
         group.append(more);
-        row.append(group, menu);
-        pane = { row, header, play, playLabel, speed, group, menu, more, actions, observers };
+        const movementsMenu = document.createElement('div');
+        movementsMenu.id = 'player-pane-movements';
+        movementsMenu.setAttribute('role', 'region');
+        movementsMenu.setAttribute('aria-label', 'Movements');
+        movementsMenu.hidden = true;
+        const movementsHeader = document.createElement('div');
+        movementsHeader.className = 'player-pane-movements-header';
+        const movementsTitle = document.createElement('span');
+        movementsTitle.textContent = 'Movements';
+        const movementsCount = document.createElement('span');
+        movementsCount.className = 'player-pane-movements-count';
+        movementsHeader.append(movementsTitle, movementsCount);
+        const movementsList = document.createElement('ul');
+        movementsList.id = 'player-pane-movements-list';
+        movementsList.className = 'movements-list';
+        movementsMenu.append(movementsHeader, movementsList);
+        row.append(group, menu, movementsMenu);
+        let movementsSignature = '';
+        let movementButtons = [];
+        function centerActiveMovement() {
+            const active = movementsList.querySelector('.movement-link.is-active');
+            if (!active) return;
+            movementsList.scrollTop = Math.max(0, active.offsetTop - (movementsList.clientHeight - active.clientHeight) / 2);
+        }
+        function syncMovements() {
+            if (!pane) return;
+            const state = typeof window.getMovementsSidebarState === 'function'
+                ? window.getMovementsSidebarState()
+                : { links: [], boundaries: [], activeBoundary: null };
+            const links = Array.isArray(state?.links) ? state.links : [];
+            const activeBoundary = typeof state?.activeBoundary === 'number' ? state.activeBoundary : -1;
+            const nextSignature = JSON.stringify(links);
+            if (nextSignature !== movementsSignature) {
+                movementsSignature = nextSignature;
+                movementButtons = [];
+                if (!links.length) {
+                    movementsList.replaceChildren();
+                } else {
+                    const fragment = document.createDocumentFragment();
+                    for (const item of links) {
+                        const li = document.createElement('li');
+                        const button = document.createElement('button');
+                        button.type = 'button';
+                        button.className = 'movement-link';
+                        button.textContent = item.name;
+                        button.dataset.movementMix = String(item.mix);
+                        button.addEventListener('click', event => {
+                            if (typeof window.seekToMovementMix$$module$synpdf === 'function') {
+                                window.seekToMovementMix$$module$synpdf(item.mix);
+                            }
+                            closeMovements(false);
+                            if (event.detail > 0) {
+                                scroller.focus({ preventScroll: true });
+                            }
+                        });
+                        li.appendChild(button);
+                        fragment.appendChild(li);
+                        movementButtons.push(button);
+                    }
+                    movementsList.replaceChildren(fragment);
+                }
+            }
+            let activeIndex = -1;
+            for (let i = 0; i < movementButtons.length; i++) {
+                const button = movementButtons[i];
+                const isActive = activeBoundary >= 0 && Number(button.dataset.movementMix) === activeBoundary;
+                button.classList.toggle('is-active', isActive);
+                if (isActive) {
+                    button.setAttribute('aria-current', 'true');
+                    if (activeIndex < 0) activeIndex = i;
+                } else {
+                    button.removeAttribute('aria-current');
+                }
+            }
+            movementsCount.textContent = links.length
+                ? (activeIndex >= 0 ? `${activeIndex + 1} / ${links.length}` : String(links.length))
+                : '';
+            const hadMovements = Boolean(pane.hasMovements);
+            pane.hasMovements = links.length > 0;
+            if (!pane.hasMovements) closeMovements(false);
+            if (hadMovements !== pane.hasMovements) schedule();
+        }
+        pane = { row, header, play, playLabel, speed, group, menu, more, movementsMenu, movementsList, actions, observers, hasMovements: false, syncMovements };
+        window.syncPlayerPaneMovements = syncMovements;
+        actions.movements.addEventListener('click', () => {
+            const open = movementsMenu.hidden;
+            if (open) {
+                closeMenu(false);
+                syncMovements();
+                if (!pane.hasMovements) return;
+                movementsMenu.hidden = false;
+                actions.movements.setAttribute('aria-expanded', 'true');
+                centerActiveMovement();
+            } else {
+                closeMovements(false);
+            }
+        });
         more.addEventListener('click', () => {
             const open = menu.hidden;
+            if (open) closeMovements(false);
             menu.hidden = !open;
             more.setAttribute('aria-expanded', String(open));
         });
         row.addEventListener('click', event => {
-            if (event.target.closest('[data-pane-action]')) closeMenu();
+            if (event.target.closest('[data-pane-action]') && !event.target.closest('#movements-toolbar-btn')) {
+                closeMenu();
+            }
         });
         const rowMutationObserver = new MutationObserver(schedule);
         rowMutationObserver.observe(row, { subtree: true, attributes: true, attributeFilter: ['style', 'class', 'disabled', 'title'] });
@@ -259,6 +388,7 @@
         });
         scrollerResizeObserver.observe(scroller);
         observers.push(scrollerResizeObserver);
+        syncMovements();
         update();
     }
     // #control-buttons-row is appended directly under #notation; avoid subtree: true
@@ -269,16 +399,23 @@
         if (event.target.matches('#instruments-dropdown, #recordings-dropdown')) schedule();
     });
     document.addEventListener('pointerdown', event => {
-        if (pane && !pane.menu.contains(event.target) && !pane.more.contains(event.target)) closeMenu();
+        if (!pane) return;
+        if (!pane.menu.contains(event.target) && !pane.more.contains(event.target)) closeMenu();
+        if (!pane.movementsMenu.contains(event.target) && !pane.actions.movements.contains(event.target)) closeMovements();
     }, { capture: true, passive: true });
     document.addEventListener('keydown', event => {
-        if (event.key === 'Escape' && pane && !pane.menu.hidden) {
+        if (event.key !== 'Escape' || !pane) return;
+        if (!pane.movementsMenu.hidden) {
+            closeMovements(true);
+            event.preventDefault();
+        } else if (!pane.menu.hidden) {
             closeMenu(true);
             event.preventDefault();
         }
     });
     for (const query of [portrait, landscape]) query.addEventListener('change', () => {
         closeMenu();
+        closeMovements();
         schedule();
         // Refit once after an actual orientation/layout transition. Ordinary
         // resizes and toolbar updates leave deliberate user zoom alone.
@@ -291,9 +428,9 @@
         }, 220);
     });
     coarse.addEventListener('change', schedule);
-    window.addEventListener('resize', () => { closeMenu(); schedule(); }, { passive: true });
-    document.addEventListener('fullscreenchange', () => { closeMenu(); schedule(); });
-    document.addEventListener('webkitfullscreenchange', () => { closeMenu(); schedule(); });
+    window.addEventListener('resize', () => { closeMenu(); closeMovements(); schedule(); }, { passive: true });
+    document.addEventListener('fullscreenchange', () => { closeMenu(); closeMovements(); schedule(); });
+    document.addEventListener('webkitfullscreenchange', () => { closeMenu(); closeMovements(); schedule(); });
     document.fonts?.ready.then(schedule);
     enhance();
 })();

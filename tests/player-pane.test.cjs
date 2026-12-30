@@ -1,7 +1,17 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { priorityFor, selectActions, reconcileActions } = require('../js/player-pane.js');
-const widths = Object.fromEntries(['fullscreen', 'fit', 'favorite', 'share', 'spread', 'zoom-out', 'zoom-in'].map(name => [name, 44]));
+const widths = Object.fromEntries(['movements', 'fullscreen', 'fit', 'favorite', 'share', 'spread', 'zoom-out', 'zoom-in'].map(name => [name, 44]));
+test('portrait retains movements and fullscreen first when movements exist', () => {
+    const result = selectActions(140, priorityFor(true, true, 390, true), widths, 4, 44);
+    assert.deepEqual(result.visible, ['movements', 'fullscreen']);
+    assert.deepEqual(result.overflow, ['fit', 'spread', 'favorite', 'share']);
+});
+test('landscape retains movements, fit, and fullscreen before spread, favorite, and share', () => {
+    const result = selectActions(188, priorityFor(false, true, 667, true), widths, 4, 44);
+    assert.deepEqual(result.visible, ['movements', 'fit', 'fullscreen']);
+    assert.deepEqual(result.overflow, ['spread', 'favorite', 'share']);
+});
 test('portrait retains fullscreen and fit first, but presents fit before fullscreen', () => {
     const result = selectActions(140, priorityFor(true, true, 390), widths, 4, 44);
     assert.deepEqual(result.visible, ['fit', 'fullscreen']);

@@ -1039,9 +1039,16 @@ async function sendVarToSynpdf(recordingFullData, partSeq = null, prepared = nul
 
 (function initMovementsSidebar() {
     let lastSignature = '';
+    let renderedLinks = [];
     let renderedBoundaries = [];
     let renderedButtons = [];
     let lastActiveBoundary = null;
+
+    function notifyPlayerPaneMovements() {
+        if (typeof window.syncPlayerPaneMovements === 'function') {
+            window.syncPlayerPaneMovements();
+        }
+    }
 
     function resolveMovementsForSidebar() {
         const api = window.SynpdfPartJumps;
@@ -1091,6 +1098,7 @@ async function sendVarToSynpdf(recordingFullData, partSeq = null, prepared = nul
             if (isActive) button.setAttribute('aria-current', 'true');
             else button.removeAttribute('aria-current');
         }
+        notifyPlayerPaneMovements();
     }
 
     function refreshMovementsSidebar() {
@@ -1101,12 +1109,14 @@ async function sendVarToSynpdf(recordingFullData, partSeq = null, prepared = nul
         const signature = JSON.stringify([links, boundaries]);
         if (signature !== lastSignature) {
             lastSignature = signature;
+            renderedLinks = links.map(item => ({ name: item.name, mix: item.mix }));
             renderedBoundaries = boundaries;
             renderedButtons = [];
             lastActiveBoundary = null;
             if (!links.length) {
                 section.hidden = true;
                 list.replaceChildren();
+                notifyPlayerPaneMovements();
                 return;
             }
             const fragment = document.createDocumentFragment();
@@ -1136,8 +1146,16 @@ async function sendVarToSynpdf(recordingFullData, partSeq = null, prepared = nul
             ? demix$$module$synpdf
             : (typeof window.demix$$module$synpdf === 'number' ? window.demix$$module$synpdf : -1);
         updateActiveMovementSidebar(currentMix);
+        notifyPlayerPaneMovements();
     }
 
+    window.getMovementsSidebarState = function () {
+        return {
+            links: renderedLinks.map(item => ({ name: item.name, mix: item.mix })),
+            boundaries: renderedBoundaries.slice(),
+            activeBoundary: lastActiveBoundary
+        };
+    };
     window.refreshMovementsSidebar = refreshMovementsSidebar;
     window.updateActiveMovementSidebar = updateActiveMovementSidebar;
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {

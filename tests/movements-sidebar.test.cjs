@@ -227,3 +227,54 @@ test('Movements sidebar uses piece-level fallback on other parts and tracks acti
     assert.equal(h.section.hidden, true);
     assert.equal(h.buttons().length, 0);
 });
+
+test('Movements sidebar publishes state and notifies mobile player-pane popover on load, active change, and clear', () => {
+    const h = createSidebarHarness();
+    let notifications = 0;
+    h.c.syncPlayerPaneMovements = () => { notifications++; };
+
+    h.c.MW.player.metricArrId = 200;
+    h.c.MW.player.pieceData = {
+        movements_metric_arr_id: 100,
+        movements: [
+            { name: '1. Allegro', mix: 0 },
+            { name: '2. Adagio', mix: 8 }
+        ],
+        movement_boundaries: [0, 8]
+    };
+    h.c.refreshMovementsSidebar();
+    assert.ok(notifications >= 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(h.c.getMovementsSidebarState())), {
+        links: [
+            { name: '1. Allegro', mix: 0 },
+            { name: '2. Adagio', mix: 8 }
+        ],
+        boundaries: [0, 8],
+        activeBoundary: 0
+    });
+
+    const prevCount = notifications;
+    h.c.updateActiveMovementSidebar(10);
+    assert.equal(notifications, prevCount + 1);
+    assert.equal(h.c.getMovementsSidebarState().activeBoundary, 8);
+
+    h.c.MW.player.metricArrId = 100;
+    h.c.refreshMovementsSidebar();
+    assert.deepEqual(JSON.parse(JSON.stringify(h.c.getMovementsSidebarState())), {
+        links: [],
+        boundaries: [],
+        activeBoundary: null
+    });
+
+    const paneCss = read('assets/css/player-pane.css');
+    assert.match(paneCss, /#notation #control-buttons-row #player-pane-movements\s*\{/);
+    assert.match(paneCss, /#player-pane-movements-list\s*\{[\s\S]*overflow-y:\s*auto;/);
+    assert.match(paneCss, /background:\s*linear-gradient\(180deg,\s*#f7d155 0%,\s*#f4c63a 100%\)/);
+    assert.match(paneCss, /#mobile-header-burger\s*\{[\s\S]*background:\s*transparent;\s*border:\s*0;/);
+
+    const indexPhp = read('index.php');
+    assert.match(indexPhp, /assets\/css\/player-pane\.css\?v=4/);
+    assert.match(indexPhp, /stripped-synpdf-extras\.js\?v=300/);
+    assert.match(indexPhp, /js\/player-pane\.js\?v=4/);
+    assert.match(read('preview-editor.php'), /stripped-synpdf-extras\.js\?v=300/);
+});
