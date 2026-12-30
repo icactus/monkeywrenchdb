@@ -366,6 +366,7 @@ function setupPinch() {
     const scroller = c.document.getElementById('notation-scroll');
     Object.assign(scroller, {
         style: {}, scrollLeft: 0, contains: () => true,
+        scrollTo({ left, top }) { this.scrollLeft = left; this.scrollTop = top; },
         getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 })
     });
     Object.assign(c.window, { innerWidth: 390, innerHeight: 844, devicePixelRatio: 3, __cssScale: 1 });

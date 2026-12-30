@@ -1707,12 +1707,12 @@ function getSynpdfPausedState() {
     };
 }
 
-// Remember a point on the PDF itself, so resizing earlier pages and centering
-// narrower pages cannot move the passage currently in the middle of the view.
+// Keep the PDF point under the fingers (or viewport center for toolbar zoom)
+// in place even when earlier pages resize or narrower pages are centered.
 function capturePdfZoomAnchor(scroller) {
     const viewport = scroller.getBoundingClientRect();
-    const centerX = viewport.left + scroller.clientLeft + scroller.clientWidth / 2;
-    const centerY = viewport.top + scroller.clientTop + scroller.clientHeight / 2;
+    const centerX = scroller.__pinchCenter?.x ?? (viewport.left + scroller.clientLeft + scroller.clientWidth / 2);
+    const centerY = scroller.__pinchCenter?.y ?? (viewport.top + scroller.clientTop + scroller.clientHeight / 2);
     let anchor = null;
     let nearestDistance = Infinity;
     for (const page of scroller.querySelectorAll('canvas[id^="canvas"]')) {
@@ -1742,11 +1742,7 @@ function restorePdfZoomAnchor(scroller, anchor) {
     const top = scroller.scrollTop + rect.top + anchor.y * rect.height
         - viewport.top - scroller.clientTop - anchor.viewportY;
     // Zoom and its scroll correction must happen together, without animation.
-    const behavior = scroller.style.scrollBehavior;
-    scroller.style.scrollBehavior = 'auto';
-    scroller.scrollLeft = left;
-    scroller.scrollTop = top;
-    scroller.style.scrollBehavior = behavior;
+    scroller.scrollTo({ left, top, behavior: 'instant' });
 }
 
 // RESIZE ALL CANVASES USING CSS
@@ -1781,7 +1777,9 @@ function resizeDematenAndCanvas(scaleAmount, preserveViewport = false) {
         var newNotationDivRect = notationDiv.getBoundingClientRect();
         deMaten$$module$synpdf = scaleNestedArray(deMaten$$module$synpdf, scaleAmount);
 
-        refreshCurrentMeasureHighlightAfterResize(isPaused || !!zoomAnchor);
+        // During a pinch the highlight redraw never scrolls. Only the anchor
+        // restoration below should move the viewport.
+        refreshCurrentMeasureHighlightAfterResize(!sc?.__pinchCenter && (isPaused || !!zoomAnchor));
         if (zoomAnchor) restorePdfZoomAnchor(sc, zoomAnchor);
     }
 }

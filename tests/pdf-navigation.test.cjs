@@ -451,3 +451,70 @@ test('Alt+H leaves PDF resolution and help alone while H still opens help', () =
     h.key('h');
     assert.deepEqual(changes, [['#help', 'showhlp'], ['#about', 'showabout']]);
 });
+
+test('playing through a mobile pinch redraws the highlight without following it until the next scroll', () => {
+    const h = setup();
+    const { context: c, cursor, scroller } = h;
+    const extras = fs.readFileSync(path.join(__dirname, '../stripped-synpdf-extras.js'), 'utf8');
+    // The PDF starts below a fixed gap which stays the same size as the canvas scales.
+    const canvas = {
+        style: { width: '1200px', height: '1600px' },
+        getBoundingClientRect() {
+            const left = -scroller.scrollLeft, top = 12 - scroller.scrollTop;
+            const width = parseFloat(this.style.width), height = parseFloat(this.style.height);
+            return { left, top, width, height, right: left + width, bottom: top + height };
+        }
+    };
+    Object.assign(scroller, {
+        clientLeft: 0, clientTop: 0, contains: () => true, querySelectorAll: () => [canvas],
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000, height: 500 })
+    });
+    const handlers = {};
+    const byId = c.document.getElementById;
+    Object.assign(c.document.body.classList, { add() {}, remove() {} });
+    Object.assign(c.document, {
+        getElementById: id => id === 'annotation-toolbar' ? null : id === 'notation' ? scroller : byId(id),
+        getElementsByTagName: () => [canvas],
+        addEventListener: (type, fn) => { handlers[type] = fn; }
+    });
+    c.window.MW = { player: { cssScale: 1, deMScale: 1 } };
+    c.window.msc_wz$$module$synpdf = cursor;
+    c.requestAnimationFrame = () => {};
+    vm.runInContext(section('Wijzer$$module$synpdf.prototype.setOffsetX =', 'Wijzer$$module$synpdf.prototype.time2x ='), c);
+    vm.runInContext(extras.slice(extras.indexOf('function refreshCurrentMeasureHighlightAfterResize('),
+        extras.indexOf('//DEBOUNCE FOR WINDOW RESIZE')), c);
+    vm.runInContext(source.slice(source.indexOf('(function initPinchZoom()')), c);
+
+    cursor.time2x(0);
+    h.finish();
+    scroller.scrollTo({ left: 60, top: 380, behavior: 'instant' });
+    const touches = distance => [-1, 1].map(sign => ({ clientX: 220 + sign * distance, clientY: 130 }));
+    handlers.touchstart({ touches: touches(45) });
+    h.calls.length = 0;
+    handlers.touchmove({ touches: touches(90) });
+    cursor.time2x(2, true);
+    assert.equal(h.highlight.style.left, '800px');
+    assert.equal(h.calls.length, 0, 'a measure change during the gesture must not pan the score');
+    handlers.touchend({ type: 'touchend' });
+    cursor.time2x(2.1, true);
+    h.finish();
+    assert.equal(h.highlight.style.left, '1600px', 'highlight scales while outside the pinch viewport');
+    assert.equal(h.calls.length, 1, 'only one correction around the fingers');
+    assert.equal(h.calls[0].behavior, 'instant');
+    assert.equal(scroller.scrollLeft, 340);
+    assert.ok(Math.abs(scroller.scrollTop - 878) < 0.01);
+    cursor.time2x(4, true);
+    h.finish();
+    assert.equal(scroller.scrollTop, 1550, 'the next system resumes normal vertical following');
+    assert.equal(scroller.scrollLeft, 0);
+
+    handlers.touchstart({ touches: touches(50) });
+    handlers.touchmove({ touches: touches(75) });
+    handlers.touchcancel({ type: 'touchcancel' });
+    assert.equal(scroller.style.transform, '');
+    assert.equal(canvas.style.width, '2400px', 'cancel does not commit the zoom');
+    cursor.time2x(6, true);
+    h.finish();
+    assert.ok(scroller.scrollLeft > 0, 'horizontal following resumes after cancellation');
+    assert.equal(scroller.scrollTop, 1550);
+});

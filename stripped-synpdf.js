@@ -1134,6 +1134,9 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
             }
 
             var notationEl = document.getElementById('notation-scroll');
+            // Keep the highlight and its system coordinates current, but leave
+            // the viewport to the fingers through the final scaled redraw.
+            if (notationEl.__pinchCenter) return;
             var viewportWidth = notationEl.clientWidth;
             var viewportHeight = notationEl.clientHeight;
             var currentScrollLeft = notationEl.scrollLeft;
@@ -4042,13 +4045,20 @@ function kliklang$$module$synpdf(startEvent) {
         $gestureTarget.on(touchDev$$module$synpdf ? "touchmove" : "mousemove",
             function (moveEvent) {
                 moveEvent.stopPropagation();
+                // A stationary finger left behind by a pinch is not a new tap.
+                if (touchDev$$module$synpdf && touch_moved$$module$synpdf) return;
                 var movePoint = touchDev$$module$synpdf ? moveEvent.originalEvent.changedTouches[0] : moveEvent;
                 touch_moved$$module$synpdf = 10 < Math.abs(movePoint.clientY - startClientY) + Math.abs(movePoint.clientX - startClientX);
             });
+        function clearGesture() {
+            $gestureTarget.off("mousemove touchmove mouseup touchend");
+            $gestureTarget.off("touchcancel", clearGesture);
+        }
+        if (touchDev$$module$synpdf) $gestureTarget.on("touchcancel", clearGesture);
         $gestureTarget.on(touchDev$$module$synpdf ? "touchend" : "mouseup", function (endEvent) {
             endEvent.stopPropagation();
             if (endEvent.cancelable) endEvent.preventDefault();
-            $gestureTarget.off("mousemove touchmove mouseup touchend");
+            clearGesture();
             if (!touch_moved$$module$synpdf) {
                 var endPoint = touchDev$$module$synpdf ? endEvent.originalEvent.changedTouches[0] : endEvent;
                 var longPress = 500 < (new Date).getTime() - touch_tb$$module$synpdf;
@@ -4753,9 +4763,6 @@ $(document).ready(function () {
 
         var startDist = 0;
         var lastDist = 0;
-        var isPinching = false;
-        var pinchCenterX = 0;
-        var pinchCenterY = 0;
 
         function getDistance(touches) {
             if (touches.length < 2) return 0;
@@ -4778,17 +4785,21 @@ $(document).ready(function () {
         // Use CAPTURE phase to intercept events before canvas handlers
         document.addEventListener('touchstart', function (touchEvent) {
             if (touchEvent.touches.length === 2 && isInNotationScroll(touchEvent.target)) {
-                isPinching = true;
+                // A first finger may already have started a tap on the canvas.
+                touch_moved$$module$synpdf = true;
+                // Stop any smooth playback scroll already in flight.
+                notationScroller.scrollTo({
+                    left: notationScroller.scrollLeft, top: notationScroller.scrollTop, behavior: 'instant'
+                });
                 startDist = getDistance(touchEvent.touches);
                 lastDist = startDist;
                 var center = getCenter(touchEvent.touches);
-                pinchCenterX = center.x;
-                pinchCenterY = center.y;
+                notationScroller.__pinchCenter = center;
 
                 // Set transform origin to the pinch center relative to the notation scroller.
                 var rect = notationScroller.getBoundingClientRect();
-                var originX = ((pinchCenterX - rect.left) / rect.width * 100) + '%';
-                var originY = ((pinchCenterY - rect.top) / rect.height * 100) + '%';
+                var originX = ((center.x - rect.left) / rect.width * 100) + '%';
+                var originY = ((center.y - rect.top) / rect.height * 100) + '%';
                 notationScroller.style.transformOrigin = originX + ' ' + originY;
 
                 // Hide annotation canvases during gesture using CSS class (has !important)
@@ -4797,7 +4808,7 @@ $(document).ready(function () {
         }, { passive: true, capture: true });
 
         document.addEventListener('touchmove', function (touchEvent) {
-            if (isPinching && touchEvent.touches.length === 2) {
+            if (notationScroller.__pinchCenter && startDist > 0 && touchEvent.touches.length === 2) {
                 lastDist = getDistance(touchEvent.touches);
 
                 // Calculate current scale ratio (no clamping - natural zoom)
@@ -4811,71 +4822,36 @@ $(document).ready(function () {
             }
         }, { passive: false, capture: true });
 
-        document.addEventListener('touchend', function (touchEvent) {
-            if (isPinching) {
-                // Remove transform preview
-                notationScroller.style.transform = '';
-                notationScroller.style.transformOrigin = '';
+        function finishPinch(event) {
+            if (!notationScroller.__pinchCenter) return;
+            notationScroller.style.transform = '';
+            notationScroller.style.transformOrigin = '';
+            document.body.classList.remove('annotations-hidden');
 
-                // Show annotation canvases again (remove the hiding class)
-                document.body.classList.remove('annotations-hidden');
+            try {
+                if (event.type === 'touchcancel' || !startDist || !lastDist) return;
+                const ratio = lastDist / startDist;
+                if (Math.abs(ratio - 1) <= 0.01 || typeof resizeDematenAndCanvas !== 'function') return;
 
-                if (startDist > 0 && lastDist > 0) {
-                    var ratio = lastDist / startDist;
-                    // No clamping - let zoom be completely natural
-
-                    // Only trigger if there's any meaningful change (> 1%)
-                    if (Math.abs(ratio - 1.0) > 0.01) {
-                        // Check if annotation toolbar is visible
-                        var toolbar = document.getElementById('annotation-toolbar');
-                        var inAnnotationMode = toolbar && toolbar.style.display !== 'none' && toolbar.offsetParent !== null;
-
-                        // Also check paused state
-                        var isPausedNow = window.msc_wz$$module$synpdf && window.msc_wz$$module$synpdf.paused;
-
-                        if (inAnnotationMode && isPausedNow) {
-                            // Hide measure highlight so it doesn't interfere with marking
-                            $('.demaat').hide();
-                            $('.linked-maatloper').hide();
-                        }
-
-                        // === SCROLL PRESERVATION ===
-                        // Calculate the content position under the pinch center BEFORE resize
-                        var elRect = notationScroller.getBoundingClientRect();
-                        // Position of pinch center relative to the scroller's viewport position
-                        var relX = pinchCenterX - elRect.left;
-                        var relY = pinchCenterY - elRect.top;
-                        // Content position under the pinch (scroll + relative offset)
-                        var contentX = notationScroller.scrollLeft + relX;
-                        var contentY = notationScroller.scrollTop + relY;
-
-                        // Do the actual resize
-                        if (typeof resizeDematenAndCanvas === 'function') {
-                            resizeDematenAndCanvas(ratio * 100);
-                        }
-
-                        // After resize, position the pinch center's content back to the same screen location
-                        // Content scaled by ratio, so new content position = old * ratio
-                        var newContentX = contentX * ratio;
-                        var newContentY = contentY * ratio;
-                        // Set scroll so that position is at the same relative screen location
-                        notationScroller.scrollLeft = newContentX - relX;
-                        notationScroller.scrollTop = newContentY - relY;
-
-                        // Let layout and intersection observers settle before
-                        // sharpening pages that stayed in view through the pinch.
-                        requestAnimationFrame(() => {
-                            if (!isPinching && !fastScrollActive) visiblePages.forEach(renderPageIfNotRendered);
-                        });
-                    }
+                const toolbar = document.getElementById('annotation-toolbar');
+                if (toolbar && toolbar.style.display !== 'none' && toolbar.offsetParent !== null &&
+                    window.msc_wz$$module$synpdf?.paused) {
+                    $('.demaat').hide();
+                    $('.linked-maatloper').hide();
                 }
 
-                // Reset state
-                isPinching = false;
-                startDist = 0;
-                lastDist = 0;
+                // Anchor the PDF itself, since page gaps and centering do not scale.
+                resizeDematenAndCanvas(ratio * 100, true);
+                requestAnimationFrame(() => {
+                    if (!notationScroller.__pinchCenter && !fastScrollActive) visiblePages.forEach(renderPageIfNotRendered);
+                });
+            } finally {
+                notationScroller.__pinchCenter = null;
+                startDist = lastDist = 0;
             }
-        }, { passive: true, capture: true });
+        }
+        document.addEventListener('touchend', finishPinch, { passive: true, capture: true });
+        document.addEventListener('touchcancel', finishPinch, { passive: true, capture: true });
 
         console.log('[PinchZoom] Capture-phase handler with visual feedback attached');
         return true;
