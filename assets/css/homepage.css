@@ -394,7 +394,18 @@ html.inverted body #header .nav-user-trigger { color: #edf4ee; background: #142c
  body #monkeywrench-logo-text h2 { font-size: 24px; }
 }
 @media (max-width: 767px), (max-height: 500px) and (orientation: landscape) {
- body #mobile-header-burger { position: static !important; width: 44px; height: 44px; margin: 0; padding: 0; background: #ffffffd9; border: 1px solid #ffffff80; border-radius: 8px; color: #173f49; flex: none; }
+ body #header { background: linear-gradient(180deg, #f7d155 0%, #f4c63a 100%); border-bottom: 1px solid rgba(0, 0, 0, 0.08); }
+ html.inverted body #header { background: #182326; border-bottom-color: var(--home-line); }
+ body:not(.recording-loaded):not(.initial-recording-target) #logo-bar-wrapper { width: 100%; padding: 8px 10px; gap: 8px; }
+ body #logo-link { width: 44px; align-items: center; justify-content: flex-start; }
+ body #logo-bar { flex: 1; min-width: 0; }
+ body #monkeywrench-logo-text { width: 100%; min-width: 0; color: #1e293b; }
+ body #monkeywrench-logo-text a { align-items: center; text-align: center; width: 100%; }
+ body #logotext-line2 { color: #3d5259; text-align: center; }
+ html.inverted body #monkeywrench-logo-text { color: #e7eeee; }
+ html.inverted body #logotext-line2 { color: #b7c8cc; }
+ body #mobile-header-burger { position: static !important; width: 44px; height: 44px; margin: 0; padding: 0; background: transparent; border: 0; border-radius: 8px; color: #1e293b; box-shadow: none; flex: none; }
+ body #mobile-header-burger:hover, body #mobile-header-burger:active { background: rgba(0, 0, 0, 0.08); }
  body #mobile-header-burger svg { box-sizing: border-box; width: 24px; height: 24px; padding: 0; background: none; box-shadow: none; color: inherit; }
  body #mobile-header-menu { top: calc(100% + 8px) !important; right: 0 !important; left: auto !important; position: absolute; width: min(280px, calc(100vw - 32px)); max-height: calc(100dvh - 125px); overflow-y: auto; background: var(--home-surface); border: 1px solid var(--home-line); }
  body #mobile-header-menu a { display: flex; align-items: center; min-height: 44px; font-size: 14px; color: var(--home-ink); }
@@ -408,11 +419,13 @@ html.inverted body #header .nav-user-trigger { color: #edf4ee; background: #142c
  html.inverted body #mobile-header-menu a { color: var(--home-ink); }
  html.inverted body #mobile-header-menu a:hover, html.inverted body #mobile-header-menu a:active { background: var(--home-soft); }
  html.inverted body #mobile-header-burger svg { color: inherit; background: none; box-shadow: none; }
- html.inverted body #mobile-header-burger { color: #edf4ee; background: #142c2bc9; border-color: #c1dbce40; }
+ html.inverted body #mobile-header-burger { color: #e7eeee; background: transparent; border: 0; }
+ html.inverted body #mobile-header-burger:hover, html.inverted body #mobile-header-burger:active { background: rgba(255, 255, 255, 0.1); }
 }
 @media (max-width: 540px) {
  body:not(.recording-loaded):not(.initial-recording-target) #header { min-height: 74px; }
- body:not(.recording-loaded):not(.initial-recording-target) #logo-bar-wrapper, .study-news-content { width: calc(100% - 32px); }
+ .study-news-content { width: calc(100% - 32px); }
+ body:not(.recording-loaded):not(.initial-recording-target) #logo-bar-wrapper { width: 100%; padding: 8px 10px; }
  body #logo-bar-wrapper { min-height: 74px; gap: 8px; padding-block: 12px; }
  body #monkey-logo { width: 36px; height: 36px; }
  body #header-content-column { gap: 8px; }

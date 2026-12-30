@@ -273,8 +273,18 @@ test('Movements sidebar publishes state and notifies mobile player-pane popover 
     assert.match(paneCss, /#mobile-header-burger\s*\{[\s\S]*background:\s*transparent;\s*border:\s*0;/);
 
     const indexPhp = read('index.php');
+    assert.match(indexPhp, /assets\/css\/homepage\.css\?v=26/);
     assert.match(indexPhp, /assets\/css\/player-pane\.css\?v=4/);
     assert.match(indexPhp, /stripped-synpdf-extras\.js\?v=301/);
     assert.match(indexPhp, /js\/player-pane\.js\?v=4/);
     assert.match(read('preview-editor.php'), /stripped-synpdf-extras\.js\?v=301/);
+
+    const homeCss = read('assets/css/homepage.css');
+    assert.match(homeCss, /@media \(max-width: 767px\)[\s\S]*body #header\s*\{\s*background:\s*linear-gradient\(180deg,\s*#f7d155 0%,\s*#f4c63a 100%\)/);
+    assert.match(homeCss, /body #mobile-header-burger\s*\{[\s\S]*background:\s*transparent;\s*border:\s*0;/);
+
+    const requestsCss = read('assets/css/requests.css');
+    assert.match(requestsCss, /@media\(max-width:767px\)[\s\S]*\.request-header\{[^}]*background:linear-gradient\(180deg,#f7d155 0%,#f4c63a 100%\)/);
+    assert.match(requestsCss, /@media\(max-width:767px\)[\s\S]*#mobile-header-burger\{[^}]*background:transparent;border:0;/);
+    assert.match(read('requests.php'), /assets\/css\/requests\.css\?v=7/);
 });
