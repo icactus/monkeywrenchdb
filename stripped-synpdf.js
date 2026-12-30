@@ -3719,101 +3719,113 @@ function handleIntersect(entries) {
     schedulePrioritizedPageRenders();
 }
 
-// Function to render a page if it hasn't been rendered yet
+// Keep speculative pages at normal resolution. Only visible pages need extra
+// pixels after a pinch. Use the rotated page aspect ratio to cap backing memory.
+function pageRasterWidth(pageIndex, geometry) {
+    const density = Math.min(window.devicePixelRatio || 1, phoneCheck ? 1.5 : 2);
+    const touch = phoneCheck || window.navigator?.maxTouchPoints > 0;
+    const zoom = touch && visiblePages.has(pageIndex) ? Math.max(1, window.__cssScale || 1) : 1;
+    const maxPixels = phoneCheck ? 2400000 : 6000000;
+    return Math.min(deMetriek$$module$synpdf[0] * density * zoom,
+        Math.sqrt(maxPixels * geometry.w / geometry.h));
+}
+
 function renderPageIfNotRendered(pageIndex) {
     const canvasId = `canvas${pageIndex}`;
     const canvas = document.getElementById(canvasId);
     if (!canvas) return;
 
-    // Already rendering or done
-    if (canvas.classList.contains('rendered')) {
-        // Refresh recency when revisiting a cached page.
+    const upgrading = canvas.classList.contains('rendered');
+    if (upgrading) {
         renderedCanvasesQueue.delete(canvasId);
         renderedCanvasesQueue.add(canvasId);
-        return;
+        // Keep sharper pixels when zooming out. A pixel of tolerance avoids
+        // repeated renders from rounding the fractional PDF.js viewport.
+        if (!visiblePages.has(pageIndex) || !pageView[pageIndex] ||
+            pageRasterWidth(pageIndex, pageView[pageIndex]) <= canvas.width + 1) return;
     }
     if (renderingStatus[pageIndex] === 'rendering' || renderingStatus[pageIndex] === 'queued') return;
     const pdf = pdfDoc$$module$synpdf;
     const cache = pageCache;
-    const isCurrent = () => pdfDoc$$module$synpdf === pdf &&
+    const isCurrent = () => pdfDoc$$module$synpdf === pdf && cache === pageCache &&
         document.getElementById(canvasId) === canvas;
-    const priority = () => isCurrent() ? (pageRenderPriorities.get(pageIndex) ?? Infinity) : Infinity;
-    const discard = () => {
-        if (isCurrent()) renderingStatus[pageIndex] = 'idle';
+    const priority = () => {
+        if (!isCurrent()) return Infinity;
+        // Fill empty visible pages first, then sharpen, then prefetch.
+        if (upgrading) return visiblePages.has(pageIndex) ? 1 : Infinity;
+        return pageRenderPriorities.get(pageIndex) ?? Infinity;
+    };
+    const syncStatus = () => {
+        if (isCurrent()) renderingStatus[pageIndex] = canvas.classList.contains('rendered') ? 'rendered' : 'idle';
     };
     renderingStatus[pageIndex] = 'queued';
 
-    // Enqueue the actual raster work (keeps concurrency under control)
-    renderingQueue.enqueue(() => {
-        if (!Number.isFinite(priority())) { discard(); return; }
+    renderingQueue.enqueue(async () => {
+        if (!Number.isFinite(priority())) { syncStatus(); return; }
         renderingStatus[pageIndex] = 'rendering';
-        const pagePromise = getPdfPage$$module$synpdf(pdf, pageIndex, cache);
-        let renderTask;
-        let loadedPage = null;
-
-        return pagePromise.then(function (page) {
-            loadedPage = page;
-            // A scroll or score switch may have happened while getPage awaited data.
-            if (!Number.isFinite(priority())) return false;
-            const devicePixelRatio = window.devicePixelRatio || 1;
-            const pageGeometry = pageView[pageIndex] || { w: page._pageInfo.view[2], h: page._pageInfo.view[3], rotation: page.rotate || 0 };
-            const baseScale = deMetriek$$module$synpdf[0] / pageGeometry.w; // logical page width / natural width
-            let enhancedScale = baseScale * Math.min(devicePixelRatio, (phoneCheck ? 1.5 : 2));
-            let viewport = page.getViewport({ scale: enhancedScale, rotation: pageGeometry.rotation || 0 });
-            // Cap canvas backing-store area (mobile ~2.4 MP = ~9.6 MB RGBA; desktop ~6 MP = ~24 MB RGBA)
-            // so tall, zoomed, or high-DPI full-score pages cannot blow up GPU memory.
-            const maxCanvasPixels = phoneCheck ? 2400000 : 6000000;
-            if (viewport.width * viewport.height > maxCanvasPixels) {
-                const clampFactor = Math.sqrt(maxCanvasPixels / (viewport.width * viewport.height));
-                enhancedScale *= clampFactor;
-                viewport = page.getViewport({ scale: enhancedScale, rotation: pageGeometry.rotation || 0 });
+        let renderTask, loadedPage, buffer;
+        let rendered = false;
+        try {
+            loadedPage = await getPdfPage$$module$synpdf(pdf, pageIndex, cache);
+            if (!Number.isFinite(priority())) return;
+            if (!pageView[pageIndex]) {
+                const natural = loadedPage.getViewport({ scale: 1 });
+                pageView[pageIndex] = { w: natural.width, h: natural.height, rotation: loadedPage.rotate || 0 };
             }
+            const geometry = pageView[pageIndex];
+            const width = pageRasterWidth(pageIndex, geometry);
+            if (upgrading && width <= canvas.width + 1) return;
+            const viewport = loadedPage.getViewport({ scale: width / geometry.w, rotation: geometry.rotation || 0 });
 
-            const context = canvas.getContext('2d');
-            canvas.width = Math.floor(viewport.width);
-            canvas.height = Math.floor(viewport.height);
+            // Never let PDF.js clear a page the reader can already see.
+            if (upgrading) buffer = document.createElement('canvas');
+            const target = buffer || canvas;
+            target.width = Math.floor(viewport.width);
+            target.height = Math.floor(viewport.height);
+            const context = target.getContext('2d');
+            if (!context) return;
             context.imageSmoothingEnabled = !phoneCheck;
-            // CSS size is already correct from shell build
 
-            // Cancel any pending render task for this page
-            if (activeRenderTasks[pageIndex]) {
-                activeRenderTasks[pageIndex].cancel();
-                delete activeRenderTasks[pageIndex];
-            }
-
-            // Start new render task
-            renderTask = page.render({ canvasContext: context, viewport: viewport });
+            renderTask = loadedPage.render({ canvasContext: context, viewport });
             activeRenderTasks[pageIndex] = renderTask;
-
-            return renderTask.promise.then(() => true);
-        }).then(rendered => {
-            if (!isCurrent()) { clearCanvas(canvas); return; }
-            if (!rendered) { clearCanvas(canvas); discard(); return; }
-            canvas.classList.add('rendered');
-            renderingStatus[pageIndex] = 'rendered';
-            manageRenderedCanvases(canvasId);
-        }).catch(err => {
-            if (!canvas.classList.contains('rendered')) clearCanvas(canvas);
-            discard();
-            if (err && err.name === 'RenderingCancelledException') {
-                // Ignore cancellation errors
-                return;
+            await renderTask.promise;
+            if (!isCurrent() || activeRenderTasks[pageIndex] !== renderTask) return;
+            if (upgrading) {
+                if (!visiblePages.has(pageIndex) || pageRasterWidth(pageIndex, geometry) <= canvas.width + 1) return;
+                // Resize and copy in the same turn, preserving the live element,
+                // CSS geometry, observers, click handlers and scroll position.
+                const live = canvas.getContext('2d');
+                if (!live || context.isContextLost?.() || live.isContextLost?.()) return;
+                canvas.width = buffer.width;
+                canvas.height = buffer.height;
+                live.drawImage(buffer, 0, 0);
+            } else {
+                canvas.classList.add('rendered');
+                manageRenderedCanvases(canvasId);
             }
-            console.error(`[PDF] Render failed for page ${pageIndex}: `, err);
-        }).finally(() => {
+            rendered = true;
+        } catch (err) {
+            if (err?.name !== 'RenderingCancelledException') {
+                console.error(`[PDF] Render failed for page ${pageIndex}: `, err);
+            }
+        } finally {
+            if (buffer) buffer.width = buffer.height = 0;
+            if (!upgrading && !rendered && !canvas.classList.contains('rendered')) clearCanvas(canvas);
             if (renderTask && activeRenderTasks[pageIndex] === renderTask) {
                 delete activeRenderTasks[pageIndex];
             }
-            // Release PDF.js decoded 4000px image bitmaps & operator lists once pixels
-            // are painted (or aborted) so fast scrolling never accumulates worker RAM.
+            syncStatus();
             if (loadedPage && typeof loadedPage.cleanup === 'function') {
                 try { loadedPage.cleanup(); } catch (e) {}
             }
             if (loadedPage && cache[pageIndex] === loadedPage && !visiblePages.has(pageIndex)) {
                 delete cache[pageIndex];
             }
-        });
-    }, priority, discard);
+            // A pinch can finish while the first paint or an earlier upgrade
+            // is running. Check the latest scale once, without retrying errors.
+            if (rendered && isCurrent() && visiblePages.has(pageIndex)) renderPageIfNotRendered(pageIndex);
+        }
+    }, priority, syncStatus);
 }
 
 // Function to manage the rendered canvases queue
@@ -4856,6 +4868,12 @@ $(document).ready(function () {
                         // Set scroll so that position is at the same relative screen location
                         notationScroller.scrollLeft = newContentX - relX;
                         notationScroller.scrollTop = newContentY - relY;
+
+                        // Let layout and intersection observers settle before
+                        // sharpening pages that stayed in view through the pinch.
+                        requestAnimationFrame(() => {
+                            if (!isPinching && !fastScrollActive) visiblePages.forEach(renderPageIfNotRendered);
+                        });
                     }
                 }
 

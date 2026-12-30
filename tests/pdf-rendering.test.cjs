@@ -358,3 +358,126 @@ test('fast scroll defers intermediate passing pages and renders destination clea
     await flush();
     assert.deepEqual(started, [20], 'programmatic jump renders immediately with zero settle delay');
 });
+
+function setupPinch() {
+    const h = setup();
+    const { context: c, run } = h;
+    const buffers = [], copies = [], handlers = {};
+    const scroller = c.document.getElementById('notation-scroll');
+    Object.assign(scroller, {
+        style: {}, scrollLeft: 0, contains: () => true,
+        getBoundingClientRect: () => ({ left: 0, top: 0, width: 390, height: 844 })
+    });
+    Object.assign(c.window, { innerWidth: 390, innerHeight: 844, devicePixelRatio: 3, __cssScale: 1 });
+    c.deMetriek$$module$synpdf[0] = 390;
+    run('phoneCheck = isPhone(); updateMaxRenderedPages()');
+    for (const [id, canvas] of h.canvases) {
+        const number = Number(id.slice(6));
+        canvas.style = { width: '390px', height: '507px' };
+        canvas.getContext = () => ({
+            drawImage(buffer) { copies.push([number, buffer.width, buffer.height]); }
+        });
+    }
+    c.document.createElement = tag => {
+        assert.equal(tag, 'canvas');
+        const buffer = { getContext: () => ({}) };
+        buffers.push(buffer);
+        return buffer;
+    };
+    c.document.body = { classList: { add() {}, remove() {} } };
+    c.document.addEventListener = (type, handler) => { handlers[type] = handler; };
+    c.requestAnimationFrame = fn => queueMicrotask(fn);
+    c.resizeDematenAndCanvas = percent => {
+        c.window.__cssScale *= percent / 100;
+        for (const canvas of h.canvases.values()) {
+            canvas.style.width = 390 * c.window.__cssScale + 'px';
+            canvas.style.height = 507 * c.window.__cssScale + 'px';
+        }
+    };
+    run(source.slice(source.indexOf('(function initPinchZoom()')));
+    const pinch = ratio => {
+        const touches = distance => [1, -1].map(sign => ({clientX: 180 + sign * distance, clientY: 200}));
+        handlers.touchstart({ touches: touches(50) });
+        handlers.touchmove({ touches: touches(50 * ratio) });
+        handlers.touchend({});
+    };
+    return { ...h, pinch, buffers, copies, scroller };
+}
+
+test('pinch keeps the current page visible until a sharper render completes, then upgrades newly visible pages', async () => {
+    const h = setupPinch();
+    h.intersect([1]);
+    await h.drain();
+    const page = h.canvases.get('canvas1');
+    h.pinch(2);
+    await flush();
+    assert.equal(page.width, 585);
+    assert.equal(page.style.width, '780px');
+    assert.ok(page.classList.contains('rendered'));
+    assert.equal(h.buffers[0].width, 1170);
+    assert.deepEqual(h.copies, []);
+    const scroll = [h.scroller.scrollLeft, h.scroller.scrollTop];
+    await h.drain();
+    assert.deepEqual(h.copies, [[1, 1170, 1521]]);
+    assert.equal(page.width, 1170);
+    assert.equal(h.buffers[0].width, 0);
+    assert.deepEqual([h.scroller.scrollLeft, h.scroller.scrollTop], scroll);
+    assert.equal(h.canvases.get('canvas2').width, 585);
+    h.intersect([2], [1], 1050);
+    await h.drain();
+    assert.equal(h.canvases.get('canvas2').width, 1170);
+    assert.equal(h.canvases.get('canvas3').width, 585);
+});
+
+test('a second pinch during rendering reaches the latest zoom within the mobile pixel cap', async () => {
+    const h = setupPinch();
+    h.intersect([1]);
+    await h.drain();
+    h.pinch(1.5);
+    await flush();
+    h.pinch(3);
+    await h.drain();
+    const page = h.canvases.get('canvas1');
+    assert.ok(page.width * page.height <= 2400000 && page.width > 1300);
+    assert.ok(h.buffers.every(b => b.width === 0 && b.height === 0));
+    const count = h.buffers.length;
+    h.pinch(2);
+    await h.drain();
+    assert.equal(h.buffers.length, count, 'zooming past the cap should not repeat the same render');
+});
+
+test('failed, cancelled and obsolete pinch renders leave the previous pixels intact', async () => {
+    for (const reason of ['failure', 'cancel', 'replacement', 'zoom out']) {
+        const h = setupPinch();
+        h.intersect([1]);
+        await h.drain();
+        const page = h.canvases.get('canvas1');
+        h.pinch(2);
+        await flush();
+        if (reason === 'failure') {
+            h.context.console = { error() {} };
+            h.pending[0].reject(new Error('decode failed'));
+        } else if (reason === 'cancel') h.intersect([20], [1], 20000);
+        else if (reason === 'replacement') h.canvases.set('canvas1', { ...page });
+        else h.pinch(0.5);
+        await flush();
+        if (reason !== 'cancel') await h.drain();
+        assert.equal(page.width, 585, reason);
+        assert.ok(page.classList.contains('rendered'), reason);
+        assert.equal(h.copies.length, 0, reason);
+        assert.equal(h.buffers[0].width, 0, reason);
+    }
+});
+
+test('a pinch during initial paint sharpens the result without another intersection event', async () => {
+    const h = setupPinch();
+    h.intersect([1]);
+    await flush();
+    h.pinch(2);
+    await flush();
+    assert.equal(h.pending.length, 1);
+    assert.equal(h.buffers.length, 0);
+    await h.drain();
+    assert.deepEqual(h.copies, [[1, 1170, 1521]]);
+    assert.equal(h.run('renderingStatus[1]'), 'rendered');
+});
