@@ -1668,14 +1668,18 @@ Wijzer$$module$synpdf.prototype.changeOffset = function (offsetDelta) {
 Wijzer$$module$synpdf.prototype.setTmargin = function () {
     const scroller = document.getElementById('notation-scroll');
     const measureBox = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
-    if (!scroller || !measureBox) return;
-    var notationTop = $("#notation-scroll").offset().top,
-        guideTop = $("#rollijn").offset().top;
-    guideTop < notationTop && (guideTop = notationTop + 15, $("#rollijn").css("top", guideTop + "px"));
-    guideTop > measureBox.y + notationTop && (guideTop = notationTop + measureBox.y - dottedHeight$$module$synpdf, $("#rollijn").css("top", guideTop + "px"));
-    var notationHeight = $("#notation-scroll").height();
-    guideTop + 2 * dottedHeight$$module$synpdf > notationTop + notationHeight && (guideTop = notationTop + notationHeight - 2 * dottedHeight$$module$synpdf, $("#rollijn").css("top", guideTop + "px"));
-    this.tmargin = dottedHeight$$module$synpdf + guideTop - notationTop;
+    const guide = document.getElementById('rollijn');
+    if (!scroller || !measureBox || !guide) return;
+
+    // The fixed guide uses viewport coordinates. Document offsets include the
+    // window scroll and must not be written back as a fixed CSS top.
+    const notationTop = scroller.getBoundingClientRect().top;
+    const guideTop = guide.getBoundingClientRect().top;
+    const height = dottedHeight$$module$synpdf;
+    const preferred = guideTop < notationTop ? 15 : guideTop - notationTop;
+    const inset = Math.max(0, Math.min(preferred, measureBox.y - height, scroller.clientHeight - 2 * height));
+    if (guideTop !== notationTop + inset) guide.style.top = (notationTop + inset) + 'px';
+    this.tmargin = height + inset;
     const bottomTarget = updateSystemAlignment(measureBox, scroller);
     if (bottomTarget !== null) {
         doeRol$$module$synpdf(bottomTarget, 1);
@@ -1748,23 +1752,12 @@ function setPagenum$$module$synpdf(pageEvent) {
 }
 
 function doeRol$$module$synpdf(scrollTop, instantScroll) {
-    if (0 > scrollTop) {
-        var measureBox = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
-        deNot$$module$synpdf.scrollTop = 0;
-        $("#rollijn").css("top", measureBox.y + $("#notation-scroll").offset().top - dottedHeight$$module$synpdf - 1);
-        msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin();
-    } else {
-        scrollTop = Math.round(scrollTop);
-        if (deNot$$module$synpdf.scrollTop != scrollTop) {
-            if (scrollFlag === 1) {
-                deNot$$module$synpdf.style["scroll-behavior"] = "auto";
-                deNot$$module$synpdf.scrollTop = scrollTop;
-            }
-            else {
-                deNot$$module$synpdf.style["scroll-behavior"] = instantScroll ? "auto" : "smooth";
-                deNot$$module$synpdf.scrollTop = scrollTop;
-            }
-        }
+    // The first system may start above the guide even at its highest
+    // position. Stop at the top without re-entering setTmargin.
+    const target = Math.max(0, Math.round(scrollTop));
+    if (deNot$$module$synpdf.scrollTop !== target) {
+        deNot$$module$synpdf.style["scroll-behavior"] = scrollFlag === 1 || instantScroll ? "auto" : "smooth";
+        deNot$$module$synpdf.scrollTop = target;
     }
 }
 
@@ -3062,7 +3055,7 @@ function shouldRetryPdfLoad$$module$synpdf(loadParams, error) {
         /^(?:blob|data):/i.test(loadParams.pdfData)) return false;
     if (error && (error.missing || ['MissingPDFException', 'PasswordException',
         'RenderingCancelledException', 'AbortException', 'AbortError',
-        'TypeError', 'ReferenceError', 'SyntaxError'].includes(error.name))) return false;
+        'TypeError', 'ReferenceError', 'SyntaxError', 'RangeError'].includes(error.name))) return false;
     const status = Number(error && error.status);
     return !(status >= 400 && status < 500 && status !== 408 && status !== 429);
 }

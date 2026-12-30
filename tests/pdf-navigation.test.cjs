@@ -21,6 +21,7 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
     const timers = new Set();
     const scroller = {
         style: {}, clientWidth: 1000, clientHeight: 500,
+        getBoundingClientRect: () => ({ top: 0 }),
         classList: {
             contains: value => classes.has(value),
             add: value => classes.add(value),
@@ -42,7 +43,7 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
         }
     };
     const highlight = { style: {} };
-    const guide = { style: {} };
+    const guide = { style: {}, getBoundingClientRect: () => ({ top: parseFloat(guide.style.top) || 0 }) };
     const checkbox = {
         checked: false,
         addEventListener(event, handler) { this[event] = handler; }
@@ -191,6 +192,35 @@ test('YouTube buffering during a seek preserves the original 500ms preview', asy
     assert.ok(h.scroller.classList.contains('score-playing'));
     await c.onPlayerStateChange({ data: states.PAUSED });
     assert.equal(h.scroller.classList.contains('score-playing'), false);
+});
+
+test('a first system above the guide stops at zero without recursively adjusting the margin', () => {
+    const h = setup();
+    h.context.demix$$module$synpdf = 0;
+    h.context.deMaten$$module$synpdf[0].y = 28.84;
+    h.scroller.getBoundingClientRect = () => ({ top: 347 });
+    h.guide.style.top = '260px';
+    h.cursor.setTmargin();
+    h.cursor.setTmargin();
+    assert.equal(h.guide.style.top, '347px');
+    assert.equal(h.scroller.scrollTop, 0);
+    assert.equal(h.calls.length, 1);
+    assert.equal(h.cursor.tmargin, 30);
+});
+
+test('a scrolled window keeps a fractional first system aligned in viewport coordinates', () => {
+    const h = setup();
+    h.context.demix$$module$synpdf = 0;
+    h.context.deMaten$$module$synpdf[0].y = 44.24;
+    h.scroller.getBoundingClientRect = () => ({ top: 347 });
+    h.context.window.scrollY = 8;
+    h.guide.style.top = '368px';
+    h.cursor.setTmargin();
+    assert.equal(h.guide.style.top, '361.24px');
+    assert.equal(h.scroller.scrollTop, 0);
+    h.context.demix$$module$synpdf = 2;
+    h.cursor.setTmargin();
+    assert.equal(h.scroller.scrollTop, 756);
 });
 
 function bottomGap({ scroller, context }) {

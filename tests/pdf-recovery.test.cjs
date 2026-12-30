@@ -152,7 +152,7 @@ test('a late page-building failure cannot show an error or retry over a newer sc
 
 for (const error of [
     { name: 'MissingPDFException' }, { status: 404 }, { status: 403 }, { status: 410 },
-    { name: 'ResponseException', missing: true }, { name: 'PasswordException' }, { name: 'TypeError' }
+    { name: 'ResponseException', missing: true }, { name: 'PasswordException' }, { name: 'TypeError' }, { name: 'RangeError' }
 ]) {
     test(`a permanent PDF failure does not automatically retry: ${JSON.stringify(error)}`, async () => {
         const h = setup(); await h.open('/pdfs/A.pdf');
