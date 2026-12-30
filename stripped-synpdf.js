@@ -4492,13 +4492,9 @@ function keyDown$$module$synpdf(keyEvent) {
             $("#btns").click();
             break;
         case "h":
-            if (keyEvent.altKey) {
-                toggleHiResPdfs();
-                keyEvent.preventDefault();
-            } else {
-                $("#help").toggleClass("showhlp");
-                $("#about").toggleClass("showabout", !1);
-            }
+            if (keyEvent.altKey) break;
+            $("#help").toggleClass("showhlp");
+            $("#about").toggleClass("showabout", !1);
             break;
         case "l":
             $("#lncsr").click();

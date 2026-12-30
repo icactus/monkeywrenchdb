@@ -4205,23 +4205,29 @@ var module$synpdf = {
 module$synpdf.keyDown = keyDown$$module$synpdf;
 module$synpdf.tick = tick$$module$synpdf;
 
-// Helper for manual barline detection (W mode)
-// snap = true means shift was held, enable ±3px snapping optimization
+// W mode samples across the full width, but findBarLines only looks two
+// staff spaces above and below the selection. Snapping can shift it 3 px
+// and grow its height (including the lower margin) by 10%.
+function readStaffStrip(canvas, y1, y2, snap) {
+    if (!canvas || !canvas.width || !canvas.height) return null;
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    const height = Math.abs(y2 - y1);
+    const snapMargin = snap ? 3 + Math.ceil(0.1 * (height + height / 2)) : 0;
+    const padding = Math.ceil(height / 2) + snapMargin + 2; // rounding and adjacent pixels
+    const top = Math.max(0, Math.floor(Math.min(y1, y2)) - padding);
+    const bottom = Math.min(canvas.height, Math.ceil(Math.max(y1, y2)) + padding);
+    if (bottom <= top) return null;
+    return {
+        top, width: canvas.width, stride: canvas.width * 4,
+        pixelData: ctx.getImageData(0, top, canvas.width, bottom - top).data
+    };
+}
+
+// Keep staff coordinates in page space and translate only pixel lookups.
 window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
-    var d = window.synpdfLastPageData;
-    if (!d && typeof document !== "undefined") {
-        var cvs = document.querySelector("#notation canvas");
-        if (cvs && cvs.width > 0 && cvs.height > 0) {
-            var ctx = cvs.getContext("2d", { willReadFrequently: true });
-            if (ctx) {
-                d = { pixelData: ctx.getImageData(0, 0, cvs.width, cvs.height).data, stride: cvs.width * 4, width: cvs.width };
-            }
-        }
-    }
-    if (!d) {
-        console.error("synpdfLastPageData is MISSING (probably lost on refresh/render).");
-        return [];
-    }
+    const d = readStaffStrip(document.querySelector("#notation canvas"), y1, y2, snap);
+    if (!d) return [];
     var pixelData = d.pixelData;
     var b = d.stride; // stride
     var spatium = (y2 - y1) / 4;
@@ -4241,11 +4247,11 @@ window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
             var width = d.width;
             var stride = d.stride;
             // Sample 20 points across the width to be fast
-            var step = Math.floor(width / 20);
+            var step = Math.max(1, Math.floor(width / 20));
             for (var x = step; x < width; x += step) {
                 var colOffset = x * 4;
                 for (var i = 0; i < lines.length; i++) {
-                    var y = Math.round(lines[i]);
+                    var y = Math.round(lines[i]) - d.top;
                     if (y < 0 || y >= pixelData.length / stride) continue;
 
                     // Check 3 vertical pixels for max blackness (robustness)
@@ -4298,7 +4304,7 @@ window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
 
     // Update system to use optimized lines
     var sys = {
-        cs: bestConfig,
+        cs: bestConfig.map(y => y - d.top),
         xs: { x1: x1, x2: x2 }
     };
 
@@ -4306,8 +4312,8 @@ window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
     spatium = (bestConfig[4] - bestConfig[0]) / 4;
 
     // Calculate whiteness threshold for this system (logic from countVsys)
-    var n = Math.round(bestConfig[0]);
-    var l = Math.round(bestConfig[4]);
+    var n = Math.round(sys.cs[0]);
+    var l = Math.round(sys.cs[4]);
     var h = [];
     var c = pixelData;
 

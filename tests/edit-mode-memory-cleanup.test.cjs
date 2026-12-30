@@ -598,3 +598,33 @@ test('countPix does not pin 86 MB synpdfLastPageData globally, and part-pdf-queu
     const queueSource = fs.readFileSync(path.join(folder, 'part-pdf-queue.js'), 'utf8');
     assert.match(queueSource, /window\.deMetriek\$\$module\$synpdf\s*:\s*window\.MetricStore\?\.getMetricData\(\)/);
 });
+
+test('W mode reads a bounded full-width strip with room for snapping at page edges', () => {
+    const start = coreSource.indexOf('function readStaffStrip(');
+    assert.ok(start >= 0);
+    const context = vm.createContext({});
+    vm.runInContext(coreSource.slice(start, coreSource.indexOf('\n}', start) + 2), context);
+    const canvas = {
+        width: 4000, height: 5500,
+        getContext: () => ({
+            getImageData(x, y, width, height) {
+                assert.equal(x, 0);
+                assert.equal(width, canvas.width);
+                assert.ok(y >= 0 && y + height <= canvas.height);
+                assert.ok(height <= 200, 'an 80px staff should not copy a full scan');
+                return { data: new Uint8ClampedArray(width * height * 4) };
+            }
+        })
+    };
+    for (const top of [0, 1000, 5420]) {
+        for (const snap of [false, true]) {
+            const strip = context.readStaffStrip(canvas, top, top + 80, snap);
+            assert.equal(strip.stride, canvas.width * 4);
+            const bottom = strip.top + strip.pixelData.length / strip.stride;
+            // Two extra staff spaces, plus up to 3px shift and 10% expansion.
+            assert.ok(strip.top <= Math.max(0, top - (snap ? 47 : 40)));
+            assert.ok(bottom >= Math.min(canvas.height, top + (snap ? 135 : 120)));
+        }
+    }
+    assert.equal(context.readStaffStrip(null, 0, 80, false), null);
+});

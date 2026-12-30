@@ -410,3 +410,14 @@ test('playback follows a page change even when two-up systems have identical ver
     h.finish();
     h.visible();
 });
+
+test('Alt+H leaves PDF resolution and help alone while H still opens help', () => {
+    const h = setup();
+    const changes = [];
+    h.context.toggleHiResPdfs = () => assert.fail('unexpected high-resolution toggle');
+    h.context.$ = selector => ({ toggleClass(name) { changes.push([selector, name]); } });
+    assert.equal(h.key('h', { altKey: true }), false);
+    assert.deepEqual(changes, []);
+    h.key('h');
+    assert.deepEqual(changes, [['#help', 'showhlp'], ['#about', 'showabout']]);
+});
