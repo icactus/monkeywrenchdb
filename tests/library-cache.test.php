@@ -328,6 +328,9 @@ try {
         }
     }
     checkLibrary($editorOk, 'Edit Mode renders combined orchestral labels and PDF filenames with production IDs.');
+    $db->query("INSERT IGNORE INTO instrument_group (instrument_group_id, instrument_group_name, instrument_group_order) VALUES (6, 'Voice', 6)");
+    $db->query("INSERT IGNORE INTO instruments (instrument_id, instrument_name, instrument_group_id) VALUES (75, 'Soprano Solo', 6), (83, 'Manuscript', NULL), (97, 'Basso Continuo', NULL)");
+    $db->query("INSERT INTO metric_arr (metric_arr_id, piece_id, instrument_id) VALUES (490, 6, 75), (491, 6, 83), (492, 6, 97)");
     $planetsCatalog = mwLibraryBuildCatalog($db);
     checkLibrary(in_array('Flute', $planetsCatalog['instruments'], true)
         && in_array('Oboe', $planetsCatalog['instruments'], true)
@@ -336,10 +339,21 @@ try {
         && in_array('French Horn', $planetsCatalog['instruments'], true)
         && in_array('Trumpet', $planetsCatalog['instruments'], true)
         && in_array('Trombone', $planetsCatalog['instruments'], true)
-        && in_array('Tenor Tuba', $planetsCatalog['instruments'], true)
+        && in_array('Tuba', $planetsCatalog['instruments'], true)
+        && !in_array('Tenor Tuba', $planetsCatalog['instruments'], true)
+        && !in_array('Soprano Solo', $planetsCatalog['instruments'], true)
+        && !in_array('Manuscript', $planetsCatalog['instruments'], true)
+        && !in_array('Basso Continuo', $planetsCatalog['instruments'], true)
         && !in_array('Flute 1/2', $planetsCatalog['instruments'], true)
         && !in_array('French Horn 5/6', $planetsCatalog['instruments'], true),
-        'Combined orchestral parts group under their base instrument names in the catalog.');
+        'Catalog excludes voices, Manuscript, Basso Continuo, and folds Tenor Tuba into Tuba.');
+    $planetsCatalogPiece = array_values(array_filter($planetsCatalog['pieces'], static fn(array $p): bool => $p['piece_id'] === 6))[0] ?? null;
+    $planetsCatalogPartNames = array_column($planetsCatalogPiece['parts'] ?? [], 'instrument_name');
+    checkLibrary(in_array('Tenor Tuba', $planetsCatalogPartNames, true)
+        && in_array('Soprano Solo', $planetsCatalogPartNames, true)
+        && in_array('Manuscript', $planetsCatalogPartNames, true)
+        && in_array('Basso Continuo', $planetsCatalogPartNames, true),
+        'Excluded or folded instruments remain present inside piece parts.');
 
     // Movement links: unnamed-only marks omit piece.movements; named marks publish in creation order with jumps/score priority.
     checkLibrary(!isset($planetsPiece['movements']) && !isset($planetsPiece['movements_metric_arr_id']),

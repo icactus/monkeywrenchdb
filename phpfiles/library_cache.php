@@ -88,6 +88,17 @@ function mwLibraryPdfBytes(?string $root, int $pieceId, int $instrumentId, ?stri
     return ($size !== false && $size > 0) ? (int) $size : null;
 }
 
+function mwLibraryCatalogFilterInstrument(string $instrumentName, ?string $groupName, bool $isScore): ?string
+{
+    if ($isScore || $groupName === 'Voice' || in_array($instrumentName, ['Manuscript', 'Basso Continuo'], true)) {
+        return null;
+    }
+    if ($instrumentName === 'Tenor Tuba') {
+        return 'Tuba';
+    }
+    return $instrumentName;
+}
+
 function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
 {
     require_once __DIR__ . '/metric-arr-functions.php';
@@ -145,7 +156,8 @@ function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
             ];
         }
         $pieces[$id]['parts'][] = $part;
-        if (!$isScore) $instruments[$r['instrument_name']] = true;
+        $filterInstrument = mwLibraryCatalogFilterInstrument($r['instrument_name'], $r['instrument_group_name'], $isScore);
+        if ($filterInstrument !== null) $instruments[$filterInstrument] = true;
     }
     foreach ($pieces as $id => $piece) {
         $pieces[$id]['parts'] = array_map(static function (array $part): array {

@@ -81,6 +81,7 @@
     const SHARED_PART_INSTRUMENTS = {
         'Cello': ['Basso Continuo'],
         'Double Bass': ['Basso Continuo'],
+        'Tuba': ['Tenor Tuba'],
     };
     function partMatchesInstrument(part, selectedInstrument) {
         if (!selectedInstrument) return true;

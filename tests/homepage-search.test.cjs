@@ -604,3 +604,50 @@ test('basso continuo parts appear when filtering by Cello or Double Bass', async
     h.buildContext();
     await h.settled();
 });
+
+test('Tuba filter includes Tenor Tuba parts and prefers Tuba when both exist', async () => {
+    const part = (id, instrumentId, name, number = null) => ({
+        metric_arr_id: id, instrument_id: instrumentId, instrument_name: name,
+        part_number: number, instrument_key: '', edition_label: null, is_score: false,
+    });
+    const score = id => ({
+        metric_arr_id: id, instrument_id: 39, instrument_name: 'Orchestra Full Score',
+        part_number: null, instrument_key: '', edition_label: null, is_score: true,
+    });
+    const work = (id, title, parts) => ({
+        piece_id: id, piece_name: title, composer_first: 'Gustav', composer_last: 'Holst',
+        category_name: 'Orchestra', solo_instrument_id: 0, recording_count: 1, parts,
+    });
+    const catalog = [
+        work(86, 'The Planets', [
+            part(1068, 31, 'Tuba'),
+            part(1069, 120, 'Tenor Tuba'),
+            part(1070, 27, 'Trombone', '1'),
+            score(1071),
+        ]),
+        work(401, 'Tenor Tuba Study', [
+            part(1100, 120, 'Tenor Tuba'),
+            score(1101),
+        ]),
+    ];
+    h.buildContext(undefined, { pieces: catalog });
+    await h.settled();
+
+    h.chooseInstrument('Tuba');
+    assert.deepEqual(h.titles(), ['Tenor Tuba Study', 'The Planets']);
+    assert.deepEqual(h.findByClass(h.els()['study-results'], 'study-material-note'), []);
+
+    await h.fire(h.titleButton('The Planets'), 'click');
+    const planetsChooser = h.ctx().document.getElementById('study-chooser-86');
+    const pressed = h.findByClass(planetsChooser, 'study-open').find(b => b.getAttribute('aria-pressed') === 'true');
+    assert.equal(pressed.textContent, 'Tuba');
+
+    await h.fire(h.titleButton('Tenor Tuba Study'), 'click');
+    assert.equal(h.findByClass(h.ctx().document.getElementById('study-chooser-401'), 'study-selected-part')[0].textContent, 'Tenor Tuba');
+
+    h.chooseInstrument('Trombone');
+    assert.deepEqual(h.titles(), ['The Planets']);
+
+    h.buildContext();
+    await h.settled();
+});
