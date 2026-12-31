@@ -121,6 +121,13 @@ body > section2 { flex: 1; min-height: 60vh; height: auto; }
 #yubsync-guide-eyebrow, .yubsync-completion-eyebrow { color: var(--home-muted); font-size: 10px; font-weight: 700; letter-spacing: .12em; }
 #yubsync-guide #yubsync-guide-keys { margin-top: 14px; font-size: 11px; color: var(--home-muted); }
 #yubsync-guide-keys span { margin: 0 5px; }
+.yubsync-tip-choice {
+    display: flex; align-items: center; gap: 8px; width: fit-content; min-height: 28px;
+    margin-top: 10px; font-size: 13px; cursor: pointer; pointer-events: auto;
+}
+.yubsync-tip-choice input[type=checkbox] {
+    width: 16px; height: 16px; margin: 0; cursor: pointer; accent-color: var(--home-teal);
+}
 #yubsync-completion {
     position: absolute; z-index: 4; inset: 0; display: flex; align-items: center; justify-content: center;
     padding: 20px; box-sizing: border-box; overflow-y: auto; background: color-mix(in srgb, var(--home-page) 85%, transparent);

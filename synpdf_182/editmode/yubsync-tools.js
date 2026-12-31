@@ -740,6 +740,13 @@ document.getElementById('notation').addEventListener('wheel', scrollSyncScore, {
     const submit = form.querySelector('[type="submit"]');
     let loadingScore = false, loadingVideo = false, submitted = false;
     const dismissedGuideStages = new Set();
+    const hideTips = byId('yubsync-hide-tips');
+    const showTips = byId('yubsync-show-tips');
+    const tipsKey = 'yubsyncHideTips';
+    let tipsHidden = false;
+    try { tipsHidden = localStorage.getItem(tipsKey) === '1'; } catch (error) { /* Storage may be disabled. */ }
+    if (hideTips) hideTips.checked = tipsHidden;
+    if (showTips) showTips.checked = !tipsHidden;
     let completionDismissed = false;
     let context = null, video = null;
 
@@ -791,7 +798,7 @@ document.getElementById('notation').addEventListener('wheel', scrollSyncScore, {
         text('yubsync-offset-value', s.recorded ? timestamp : '—');
 
         const stage = !s.scoreReady || s.complete ? '' : !s.videoReady ? 'video' : !s.recorded ? 'ready' : s.finishing ? 'finish' : '';
-        guide.hidden = !stage || dismissedGuideStages.has(stage);
+        guide.hidden = tipsHidden || !stage || dismissedGuideStages.has(stage);
         guide.dataset.stage = stage;
         text('yubsync-guide-eyebrow', stage === 'finish' ? 'LAST MEASURE' : 'GET STARTED');
         text('yubsync-guide-title', stage === 'video' ? 'Score loaded' : stage === 'finish' ? 'Almost finished' : 'Ready to sync');
@@ -816,6 +823,25 @@ document.getElementById('notation').addEventListener('wheel', scrollSyncScore, {
             'Fill in the recording information and submit. Leave unknown details blank.');
         window.YubSyncTutorial?.update(s);
     }
+    function setTipsHidden(hidden) {
+        tipsHidden = hidden;
+        try { localStorage.setItem(tipsKey, hidden ? '1' : '0'); } catch (error) { /* Keep the session choice. */ }
+        if (hideTips) hideTips.checked = hidden;
+        if (showTips) showTips.checked = !hidden;
+        if (!hidden) dismissedGuideStages.clear();
+        update();
+    }
+    for (const checkbox of [hideTips, showTips]) {
+        checkbox?.addEventListener('keydown', event => {
+            // Space activates the focused checkbox without also pausing playback.
+            if (event.key === ' ' || event.key === 'Spacebar') event.stopPropagation();
+        });
+    }
+    hideTips?.addEventListener('change', () => {
+        setTipsHidden(hideTips.checked);
+        byId('notation')?.focus?.({ preventScroll: true });
+    });
+    showTips?.addEventListener('change', () => setTipsHidden(!showTips.checked));
     byId('yubsync-guide-close')?.addEventListener('click', () => {
         dismissedGuideStages.add(guide.dataset.stage);
         update();

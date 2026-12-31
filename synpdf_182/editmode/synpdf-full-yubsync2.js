@@ -1041,12 +1041,35 @@ function setPagenum$$module$synpdf(a) {
 
 
 
-function systemScrollTarget$$module$synpdf(measure, topMargin) {
-    let preferBottom = false;
+let sessionBottomAlignment = null;
+function prefersBottom$$module$synpdf() {
+    if (sessionBottomAlignment !== null) return sessionBottomAlignment;
     try {
-        preferBottom = localStorage.getItem('alignTallSystemsBottom') === '1';
-    } catch (error) { /* Keep the top guide when storage is unavailable. */ }
+        return localStorage.getItem('alignTallSystemsBottom') === '1';
+    } catch (error) { return false; }
+}
 
+function toggleSystemAlignment$$module$synpdf() {
+    const cursor = msc_wz$$module$synpdf;
+    const measure = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
+    if (!cursor || !measure) return;
+    const bottom = !prefersBottom$$module$synpdf();
+    try {
+        localStorage.setItem('alignTallSystemsBottom', bottom ? '1' : '0');
+        sessionBottomAlignment = null;
+    } catch (error) { sessionBottomAlignment = bottom; }
+
+    // Keep manual scrolling on fitting systems. On tall ones, move the viewport
+    // immediately without seeking or waiting for playback to change systems.
+    const height = deNot$$module$synpdf.clientHeight;
+    if (!height || measure.h * getPdfViewScale$$module$synpdf() <= height) return;
+    cancelAnimationFrame(cursor.__stm_raf || 0);
+    const target = systemScrollTarget$$module$synpdf(measure, cursor.tmargin);
+    doeRol$$module$synpdf(Math.max(0, target), 1);
+}
+
+function systemScrollTarget$$module$synpdf(measure, topMargin) {
+    const preferBottom = prefersBottom$$module$synpdf();
     // YubSync stores measure geometry in score units. doeRol scales the target
     // once, so convert the viewport and the viewer's 100px clearance here.
     const scale = getPdfViewScale$$module$synpdf();
@@ -2458,6 +2481,12 @@ function keyDown$$module$synpdf(a) {
     if (a.target?.closest?.('input:not([type="button"]):not([type="submit"]):not([type="checkbox"]), textarea, select, [contenteditable]:not([contenteditable="false"])')) return;
     var b = a.key,
         c = 1;
+    if (b === 't' || b === 'T') {
+        if (a.ctrlKey || a.altKey || a.metaKey || a.shiftKey || a.repeat || a.originalEvent?.repeat ||
+            a.isComposing || a.originalEvent?.isComposing) return;
+        toggleSystemAlignment$$module$synpdf();
+        return;
+    }
     if (b === "Delete" && !a.altKey && !a.ctrlKey && !a.shiftKey && !a.metaKey &&
         opt$$module$synpdf.synbox && msc_wz$$module$synpdf?.selectedRepeat) {
         a.preventDefault && a.preventDefault();

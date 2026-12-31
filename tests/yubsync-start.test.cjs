@@ -23,7 +23,7 @@ function setup({ sync = true, pending = false, confirm = true } = {}) {
         }),
         Wijzer$$module$synpdf: function () {},
         document: { getElementById() { return null; } }, localStorage: { getItem() { return null; } },
-        deNot$$module$synpdf: { clientHeight: 500 },
+        deNot$$module$synpdf: { clientHeight: 500 }, sessionBottomAlignment: null,
         opt$$module$synpdf: { synbox: +sync, lastSynced: -1 },
         startSyncOnLoad$$module$synpdf: pending, rendering$$module$synpdf: 0,
         deTijden$$module$synpdf: [], deMaten$$module$synpdf: [], Cs$$module$synpdf: [],
@@ -43,7 +43,7 @@ function setup({ sync = true, pending = false, confirm = true } = {}) {
         },
         alert(message) { throw new Error(message); }
     });
-    for (const name of ['knip', 'addDummySys', 'syncChk', 'initGlobals', 'resetSyncVideo', 'getPdfViewScale', 'systemScrollTarget']) {
+    for (const name of ['knip', 'addDummySys', 'syncChk', 'initGlobals', 'resetSyncVideo', 'getPdfViewScale', 'prefersBottom', 'systemScrollTarget']) {
         vm.runInContext(definition(name + '$$module$synpdf'), c);
     }
     for (const name of ['startSync', 'keySync', 'time2x', 'endSyncHere', 'changeOffset', 'changeTimesKeyb', 'setTmargin']) {
@@ -232,6 +232,37 @@ test('sync follows the saved bottom preference at zoom, preserving manual scroll
     c.localStorage.getItem = () => '0';
     cursor.time2x(4);
     assert.equal(score.scrollTop, Math.round((700 - cursor.tmargin) * 1.25));
+});
+
+test('T realigns the playing system at zoom without changing the timeline or seeking', () => {
+    const { c, calls } = setup();
+    for (const name of ['keyDown', 'toggleSystemAlignment']) vm.runInContext(definition(name + '$$module$synpdf'), c);
+    const stored = new Map();
+    c.localStorage = { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value) };
+    c.window.YubSyncViewZoom = { scale: 1.25 };
+    c.cancelAnimationFrame = () => {};
+    c.deMaten$$module$synpdf = [{ y: 100, h: 120 }, { y: 700, h: 480 }];
+    c.demix$$module$synpdf = c.detix$$module$synpdf = 1;
+    c.deTijden$$module$synpdf = [{ mix: 0, t: 0 }, { mix: 1, t: 3 }];
+    const before = clone(c.deTijden$$module$synpdf);
+    const press = options => c.keyDown$$module$synpdf({ key: 't', ...options });
+    press();
+    assert.equal(stored.get('alignTallSystemsBottom'), '1');
+    assert.deepEqual(calls, [['scroll', 860, 1]]);
+    for (const options of [{ repeat: true }, { originalEvent: { repeat: true } }, { ctrlKey: true },
+        { metaKey: true }, { altKey: true }, { isComposing: true }, { target: { closest: () => true } }]) press(options);
+    c.opt$$module$synpdf.synbox = 0;
+    press();
+    assert.equal(stored.get('alignTallSystemsBottom'), '0');
+    assert.deepEqual(calls, [['scroll', 860, 1], ['scroll', 670, 1]]);
+    assert.equal(c.msc_wz$$module$synpdf.paused, false);
+    assert.equal(c.detix$$module$synpdf, 1);
+    assert.deepEqual(clone(c.deTijden$$module$synpdf), before);
+    c.demix$$module$synpdf = -1;
+    c.localStorage.setItem = () => { throw new Error('Storage blocked'); };
+    press();
+    assert.equal(calls.length, 2, 'keep fitting systems in place before the first marker');
+    assert.equal(c.prefersBottom$$module$synpdf(), true);
 });
 
 test('layout changes retain bottom alignment and fall back to the top guide if storage is blocked', () => {
@@ -438,6 +469,44 @@ function bindGuidance(c) {
     vm.runInContext(tools.slice(tools.indexOf('(function bindYubSyncGuidance()')), c);
     return { element, events };
 }
+
+test('one tip opt-out persists across guide stages and reloads, with a reset in Help', () => {
+    const stored = new Map();
+    function open() {
+        const { c } = setup();
+        renderPage(c); c.addDummySys$$module$synpdf();
+        c.localStorage = { getItem: key => stored.get(key), setItem: (key, value) => stored.set(key, value) };
+        const { element } = bindGuidance(c);
+        return { c, element, guide: element('yubsync-guide') };
+    }
+    const { c, element, guide } = open();
+    assert.equal(guide.dataset.stage, 'ready');
+    assert.equal(guide.hidden, false);
+    const hide = element('yubsync-hide-tips');
+    hide.checked = true;
+    hide.listeners.change();
+    assert.equal(guide.hidden, true);
+    assert.equal(element('yubsync-show-tips').checked, false);
+    c.yubsyncLoadedVideoId = null;
+    c.YubSyncGuidance.update();
+    assert.equal(guide.dataset.stage, 'video');
+    assert.equal(guide.hidden, true);
+    const next = open();
+    assert.equal(next.guide.hidden, true);
+    next.c.deTijden$$module$synpdf = [{ t: 0, mix: 0 }, { t: 2, mix: 1 }];
+    next.c.lastSynced$$module$synpdf = 1;
+    next.c.YubSyncGuidance.update();
+    assert.equal(next.guide.dataset.stage, 'finish');
+    assert.equal(next.guide.hidden, true);
+    next.c.deTijden$$module$synpdf.push({ t: 4, mix: 2 });
+    next.c.lastSynced$$module$synpdf = 2;
+    next.c.YubSyncGuidance.update();
+    assert.equal(next.element('yubsync-completion').hidden, false);
+    const show = next.element('yubsync-show-tips');
+    show.checked = true;
+    show.listeners.change();
+    assert.equal(open().guide.hidden, false);
+});
 
 test('Resume syncing discards only the final B after rewind, saves the draft and enables Backspace', () => {
     const { c, calls } = setup();

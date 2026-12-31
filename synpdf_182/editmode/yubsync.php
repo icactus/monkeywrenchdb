@@ -59,7 +59,7 @@ if ($yubsyncTutorial) {
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
     <script src="/js/part-jumps.js?v=12"></script>
-    <script src="synpdf-full-yubsync2.js?v=86"></script>
+    <script src="synpdf-full-yubsync2.js?v=87"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>
     <style>
@@ -804,7 +804,7 @@ if ($yubsyncTutorial) {
             gap: 10px;
         }
     </style>
-    <link rel="stylesheet" href="yubsync-live-edit.css?v=17" />
+    <link rel="stylesheet" href="yubsync-live-edit.css?v=18" />
     <?php if ($yubsyncTutorial): ?>
     <link rel="stylesheet" href="yubsync-tutorial.css?v=15" />
     <?php endif; ?>
@@ -1061,6 +1061,7 @@ if ($yubsyncTutorial) {
                 <h2 id="yubsync-guide-title">Ready to sync</h2>
                 <p id="yubsync-guide-copy"></p>
                 <p id="yubsync-guide-keys"><kbd>Space</kbd> Pause / resume <span>·</span> <kbd>Backspace</kbd> Redo a measure</p>
+                <label class="yubsync-tip-choice"><input id="yubsync-hide-tips" type="checkbox"> Do not show again</label>
             </aside>
             <div id="yubsync-completion" role="region" aria-labelledby="yubsync-completion-title" hidden>
                 <div class="yubsync-completion-card">
@@ -1164,6 +1165,9 @@ if ($yubsyncTutorial) {
                 Refreshing this page starts a new attempt.</li>
         </ol>
         <?php else: ?>
+        <?php if ($canSync): ?>
+        <label class="yubsync-tip-choice"><input id="yubsync-show-tips" type="checkbox" checked> Show syncing tips</label>
+        <?php endif; ?>
         <ol>
             <li><b>Load the score.</b> In Step 1, choose the piece and part, then click <b>Load</b>.
                 A full score or piano score usually works best.</li>
@@ -1203,6 +1207,10 @@ if ($yubsyncTutorial) {
             <tr>
                 <td><b>+</b> / <b>&minus;</b></td>
                 <td>Increase or decrease playback speed.</td>
+            </tr>
+            <tr>
+                <td><b>T</b></td>
+                <td>Switch between following the top and bottom staff when a system is taller than the score window.</td>
             </tr>
             <tr>
                 <td><b>H</b></td>
@@ -1245,7 +1253,7 @@ if ($yubsyncTutorial) {
     <?php if ($canSync): ?>
     <div id="yubsync-split-popup" role="status" aria-live="polite" hidden></div>
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
-    <script src="yubsync-tools.js?v=98"></script>
+    <script src="yubsync-tools.js?v=99"></script>
     <?php if (!$yubsyncTutorial): ?>
     <script src="yubsync-live-edit.js?v=19"></script>
     <script src="yubsync-progress.js?v=5"></script>
