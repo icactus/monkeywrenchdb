@@ -1878,6 +1878,7 @@
             solveCountConstrainedPosteriors,
             shouldLogConfirmHardCase,
             buildExceptionQueue,
+            computeStripDisplayLayout,
             chooseNextQueueIndex,
             addBarlineToMetrics,
             removeBarlineFromMetrics,
@@ -2237,8 +2238,9 @@
                 const pw = Math.max(42, Math.ceil(tw + 22));
                 const r = ph / 2;
                 const cx = 0.5 * (toX(item.x0) + toX(item.x1));
-                const topClearY = toY(bounds.top - item.spatium * 2.1);
-                const botClearY = toY(bounds.bottom + item.spatium * 2.1);
+                // Keep the badge outside the printed numeral zones used by the rest detector.
+                const topClearY = toY(bounds.top - item.spatium * 4.2);
+                const botClearY = toY(bounds.bottom + item.spatium * 4);
                 let px, py, pointerDir = null;
                 if (topClearY >= ph + 10) {
                     px = Math.max(6, Math.min(stripCanvas.width - pw - 6, cx - pw / 2));
@@ -2251,9 +2253,13 @@
                 } else {
                     const rightX = toX(item.x1) + 10;
                     const leftX = toX(item.x0) - pw - 10;
-                    px = (rightX + pw + 6 <= stripCanvas.width)
-                        ? rightX
-                        : Math.max(6, Math.min(stripCanvas.width - pw - 6, leftX));
+                    if (rightX + pw + 6 <= stripCanvas.width) px = rightX;
+                    else if (leftX >= 6) px = leftX;
+                    else {
+                        // The actions still show the count when neither side has room.
+                        ctx.restore();
+                        return;
+                    }
                     py = Math.max(6, Math.min(stripCanvas.height - ph - 6, 0.5 * (lineTop + lineBot) - ph / 2));
                 }
 
@@ -2416,7 +2422,7 @@
         return bestIdx;
     }
 
-    function computeStripDisplayLayout(sw, sh, item, system, sig) {
+    function computeStripDisplayLayout(sw, sh, item, system, sig, fitRest = MMR_KINDS.has(item?.kind)) {
         const maxDisplayW = 980;
         const singleMaxH = 340;
         const maxCanvasDim = 4096;
@@ -2425,7 +2431,9 @@
         const isTallSystem = isFullScoreCnnSystem(system, sig) || naturalH > singleMaxH * 1.15;
 
         let destScale;
-        if (!isTallSystem) {
+        // Rest counts can be above, between or below the staves. Fit all three
+        // regions together even when other checks on this system need scrolling.
+        if (fitRest || !isTallSystem) {
             destScale = Math.min(maxDisplayW / Math.max(1, sw), singleMaxH / Math.max(1, sh), 1.35);
         } else {
             const sp = Math.max(4, Number(item?.spatium) || 10);
@@ -2439,7 +2447,7 @@
 
         const dw = Math.max(1, Math.round(sw * destScale));
         const dh = Math.max(1, Math.round(sh * destScale));
-        const scrollable = isTallSystem && (dh > singleMaxH + 20 || dw > maxDisplayW + 4);
+        const scrollable = !fitRest && isTallSystem && (dh > singleMaxH + 20 || dw > maxDisplayW + 4);
         return { destScale, dw, dh, scrollable, isTallSystem };
     }
 
@@ -2458,8 +2466,9 @@
             const pageCanvas = await renderPdfPageOffscreen(item.page, metricWidth);
             if (seq !== state.renderSeq || !pageCanvas) return;
             const bounds = getSystemVerticalBounds(system, item.spatium);
-            const padTop = MMR_KINDS.has(item.kind) ? Math.max(52, item.spatium * 4.8) : Math.max(36, item.spatium * 4.2);
-            const padBot = MMR_KINDS.has(item.kind) ? Math.max(52, item.spatium * 4.5) : Math.max(36, item.spatium * 3.8);
+            const fitRest = state.restMarkMode || MMR_KINDS.has(item.kind);
+            const padTop = fitRest ? Math.max(52, item.spatium * 4.8) : Math.max(36, item.spatium * 4.2);
+            const padBot = fitRest ? Math.max(52, item.spatium * 4.5) : Math.max(36, item.spatium * 3.8);
             const reason = item.uncertainReason || sig?.uncertainReason || system?.autoFullScore?.uncertainReason || '';
             let cropTop = bounds.top - padTop;
             let cropBot = bounds.bottom + padBot;
@@ -2501,7 +2510,7 @@
             }
             const sw = Math.max(40, ex - sx);
 
-            const layout = computeStripDisplayLayout(sw, sh, item, system, sig);
+            const layout = computeStripDisplayLayout(sw, sh, item, system, sig, fitRest);
             const { destScale, dw, dh, scrollable } = layout;
 
             stripCanvas.width = dw;
@@ -2517,6 +2526,7 @@
             const frame = stripCanvas.parentElement;
             if (frame && frame.classList) {
                 frame.classList.toggle('is-scrollable', scrollable);
+                frame.classList.toggle('is-rest-review', fitRest);
                 if (scrollable) {
                     const targetX = item.kind === 'nms_conflict' && Number.isFinite(item.altX)
                         ? 0.5 * (item.x + item.altX)
@@ -4118,7 +4128,8 @@
                             : `Only removals logged as CNN hard cases (${countHardCases(metrics)} saved).`)
                         : 'Click directly on the staff strip to toggle a barline at any position.')));
         const isTallScoreCard = isFullScoreCnnSystem(metrics?.[item.page]?.cxs?.[item.systemIndex], metrics?.[item.page]?.reviewSignals?.[item.systemIndex]);
-        const scrollNote = isTallScoreCard ? 'Scroll preview (wheel or ↑/↓) to inspect all staves · ' : '';
+        const scrollNote = isTallScoreCard && !state.restMarkMode && !MMR_KINDS.has(item.kind)
+            ? 'Scroll preview (wheel or ↑/↓) to inspect all staves · ' : '';
         canvasHint.innerHTML = `<span>${scrollNote}${hcNote}</span><span>Blue = existing · Amber = flagged barline · Pink = candidate</span>`;
         buildActionButtons(item);
         renderCurrentCardCanvas(item);

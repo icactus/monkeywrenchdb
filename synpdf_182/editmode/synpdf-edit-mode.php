@@ -31,7 +31,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Edit Mode</title>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
-    <link rel="stylesheet" href="exception-review.css?v=6">
+    <link rel="stylesheet" href="exception-review.css?v=7">
     <script src="part-pdf-queue.js?v=26" defer></script>
     <script src="auto-barline-detection.js?v=14" defer></script>
     <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
@@ -126,7 +126,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=10" defer></script>
     <script src="part-count-check.js?v=10" defer></script>
-    <script src="exception-review.js?v=37" defer></script>
+    <script src="exception-review.js?v=38" defer></script>
     <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>

@@ -436,6 +436,24 @@ test('multimeasure rest signals: auto-split suppression of narrow_measure, TACET
     assert.deepEqual(metrics[1].cxs[0].restSplitXs.filter(x => x > 420 && x < 900), [540, 660, 780]);
 });
 
+test('rest review fits the entire padded strip for two or more staves', () => {
+    const layout = review.computeStripDisplayLayout;
+    const pair = { cs: [200, 216, 232, 248, 264, 530, 546, 562, 578, 594] };
+    const fullScore = { autoFullScore: { cnn: true } };
+    for (const kind of ['mmr_verify', 'mmr_suggest', 'mmr_tacet']) {
+        const item = { kind, spatium: 16 };
+        for (const [width, height, system] of [[656, 543, pair], [740, 833, fullScore], [2150, 450, fullScore]]) {
+            const result = layout(width, height, item, system, null);
+            assert.equal(result.scrollable, false);
+            assert.equal(result.destScale, Math.min(980 / width, 340 / height));
+            assert.ok(result.dw <= 980 && result.dh <= 340);
+        }
+    }
+    const bar = { kind: 'low_accept', spatium: 16 };
+    assert.equal(layout(656, 543, bar, pair, null).scrollable, true);
+    assert.equal(layout(656, 543, bar, pair, null, true).dh, 340, 'manual Set rest also fits');
+});
+
 test('focused rest count accepts X or a single bar without saving a false detection', () => {
     const src = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/exception-review.js'), 'utf8');
     const metrics = [1000, {

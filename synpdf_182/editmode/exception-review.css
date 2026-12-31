@@ -290,6 +290,25 @@
     cursor: crosshair;
 }
 
+/* Let the whole rest preview shrink with the dialog on short screens. */
+.er-canvas-frame.is-rest-review {
+    display: grid;
+    grid-template: minmax(0, 1fr) / minmax(0, 1fr);
+    justify-items: center;
+    min-height: 140px;
+}
+
+.er-canvas-frame.is-rest-review #er-strip-canvas {
+    max-height: 100%;
+}
+
+@media (max-height: 620px) {
+    .er-body:has(.is-rest-review) {
+        padding-block: 6px;
+        gap: 6px;
+    }
+}
+
 #er-strip-canvas.is-split-mode {
     cursor: row-resize;
     outline: 2px dashed #7c3aed;
