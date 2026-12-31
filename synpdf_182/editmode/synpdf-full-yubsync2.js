@@ -320,6 +320,9 @@ var msc_VERSION$$module$synpdf = 182,
     Cs$$module$synpdf = [],
     times$$module$synpdf, tixlb$$module$synpdf, lbtix$$module$synpdf, ybplayer$$module$synpdf, yubchk$$module$synpdf = 0,
     pbrates$$module$synpdf = [],
+    yubsyncSpeedBridgeOrigin$$module$synpdf = "",
+    yubsyncMaxSpeed$$module$synpdf = 2,
+    yubsyncBridgeClock$$module$synpdf = null,
     bodyWidth$$module$synpdf, opt_url$$module$synpdf = {},
     offset$$module$synpdf = 0,
     rendering$$module$synpdf = 0,
@@ -699,7 +702,7 @@ Wijzer$$module$synpdf.prototype.keySync = function (keyType) {
     if (window.YubSyncLiveEdit?.busy) return;
     if (window.YubSyncTutorial?.beforeStamp(keyType) === false) return;
     if (opt$$module$synpdf.synbox) {
-        let currentTime = (yubchk$$module$synpdf ? elmed$$module$synpdf.getCurrentTime() : elmed$$module$synpdf.currentTime) - offset$$module$synpdf - .2;
+        let currentTime = (yubchk$$module$synpdf ? (typeof getYouTubeCurrentTime$$module$synpdf === "function" ? getYouTubeCurrentTime$$module$synpdf() : elmed$$module$synpdf.getCurrentTime()) : elmed$$module$synpdf.currentTime) - offset$$module$synpdf - .2;
         currentTime = Math.round(1E3 * currentTime) / 1E3;
         var detix = detix$$module$synpdf + 1;
         var demix = demix$$module$synpdf + 1;
@@ -1627,7 +1630,7 @@ function goJpeg$$module$synpdf(a) {   //allows loading of jpeg sheet music
 function tick$$module$synpdf(a) {
     if (window.YubSyncLiveEdit?.busy) return;
     if (elmed$$module$synpdf && msc_wz$$module$synpdf && (!yubchk$$module$synpdf || elmed$$module$synpdf == ybplayer$$module$synpdf)) {
-        var b = (yubchk$$module$synpdf ? elmed$$module$synpdf.getCurrentTime() : elmed$$module$synpdf.currentTime) - offset$$module$synpdf;
+        var b = (yubchk$$module$synpdf ? (typeof getYouTubeCurrentTime$$module$synpdf === "function" ? getYouTubeCurrentTime$$module$synpdf() : elmed$$module$synpdf.getCurrentTime()) : elmed$$module$synpdf.currentTime) - offset$$module$synpdf;
         var c = b;
         opt$$module$synpdf.loop && (b > lpRec$$module$synpdf.loopEnd && (b = lpRec$$module$synpdf.loopStart), b < lpRec$$module$synpdf.loopStart && (b =
             lpRec$$module$synpdf.loopStart + TOFF$$module$synpdf), b != c && (yubchk$$module$synpdf ? elmed$$module$synpdf.seekTo(b + offset$$module$synpdf, !0) : elmed$$module$synpdf.currentTime = b + offset$$module$synpdf));
@@ -2184,7 +2187,121 @@ function readMediaYub$$module$synpdf() {
 }
 
 function initPbRates$$module$synpdf(a, b, c) {
-    for (pbrates$$module$synpdf = []; a <= b + .001; a += c) a = Math.round(100 * a) / 100, pbrates$$module$synpdf.push(a)
+    var baseMax = Math.min(b, 2);
+    for (pbrates$$module$synpdf = []; a <= baseMax + .001; a += c) {
+        a = Math.round(100 * a) / 100;
+        pbrates$$module$synpdf.push(a);
+    }
+    if (b > 2) {
+        for (var fast = 2.25; fast <= b + .001; fast += .25) {
+            fast = Math.round(100 * fast) / 100;
+            pbrates$$module$synpdf.push(fast);
+        }
+    }
+}
+
+function getYouTubeIframe$$module$synpdf() {
+    if (elmed$$module$synpdf && typeof elmed$$module$synpdf.getIframe === "function") {
+        return elmed$$module$synpdf.getIframe();
+    }
+    if (ybplayer$$module$synpdf && typeof ybplayer$$module$synpdf.getIframe === "function") {
+        return ybplayer$$module$synpdf.getIframe();
+    }
+    if (typeof document !== "undefined") {
+        var el = document.getElementById("vidyub");
+        if (el && el.tagName === "IFRAME") return el;
+    }
+    return null;
+}
+
+function getYouTubeIframeOrigin$$module$synpdf(iframe) {
+    try {
+        var src = iframe && iframe.src ? iframe.src : "";
+        if (!src) return "";
+        var origin = new URL(src, typeof location !== "undefined" ? location.href : "https://monkeywrenchdb.org").origin;
+        return (origin === "https://www.youtube.com" || origin === "https://www.youtube-nocookie.com") ? origin : "";
+    } catch (_e) {
+        return "";
+    }
+}
+
+function pingYouTubeSpeedBridge$$module$synpdf() {
+    var iframe = getYouTubeIframe$$module$synpdf();
+    var origin = getYouTubeIframeOrigin$$module$synpdf(iframe);
+    if (!iframe || !iframe.contentWindow || !origin) return;
+    try {
+        iframe.contentWindow.postMessage({ type: "mw-yubsync-speed-ping" }, origin);
+    } catch (_e) {}
+}
+
+function postYouTubeSpeed$$module$synpdf(rate) {
+    var iframe = getYouTubeIframe$$module$synpdf();
+    var origin = yubsyncSpeedBridgeOrigin$$module$synpdf || getYouTubeIframeOrigin$$module$synpdf(iframe);
+    if (!iframe || !iframe.contentWindow || !origin) return false;
+    try {
+        iframe.contentWindow.postMessage({ type: "mw-yubsync-set-rate", rate: rate }, origin);
+        return true;
+    } catch (_e) {
+        return false;
+    }
+}
+
+function getYouTubeClockNow$$module$synpdf() {
+    return typeof performance !== "undefined" && typeof performance.now === "function"
+        ? performance.now()
+        : Date.now();
+}
+
+function getYouTubeCurrentTime$$module$synpdf() {
+    var clock = yubsyncBridgeClock$$module$synpdf;
+    if (clock && yubsyncSpeedBridgeOrigin$$module$synpdf && opt$$module$synpdf && opt$$module$synpdf.speed > 2) {
+        var ageMs = getYouTubeClockNow$$module$synpdf() - clock.receivedAt;
+        if (ageMs >= 0 && ageMs < 1000) {
+            return clock.currentTime + (clock.playing ? (ageMs / 1000) * clock.playbackRate : 0);
+        }
+    }
+    return elmed$$module$synpdf.getCurrentTime();
+}
+
+function handleYouTubeSpeedBridgeMessage$$module$synpdf(event) {
+    var data = event && event.data;
+    if (!data || typeof data !== "object") return false;
+    if (data.type !== "mw-yubsync-speed-ready" && data.type !== "mw-yubsync-clock") return false;
+    if (event.origin !== "https://www.youtube.com" && event.origin !== "https://www.youtube-nocookie.com") return false;
+    var iframe = getYouTubeIframe$$module$synpdf();
+    if (!iframe || !iframe.contentWindow || event.source !== iframe.contentWindow) return false;
+    if (data.type === "mw-yubsync-clock") {
+        var ct = Number(data.currentTime);
+        var pr = Number(data.playbackRate);
+        if (Number.isFinite(ct) && ct >= 0 && Number.isFinite(pr) && pr > 0) {
+            yubsyncBridgeClock$$module$synpdf = {
+                currentTime: ct,
+                playbackRate: pr,
+                playing: !!data.playing,
+                receivedAt: getYouTubeClockNow$$module$synpdf()
+            };
+        }
+        return true;
+    }
+    var parsedMax = Number(data.maxRate);
+    var maxRate = Number.isFinite(parsedMax) ? Math.max(2, Math.min(4, parsedMax)) : 2;
+    yubsyncSpeedBridgeOrigin$$module$synpdf = event.origin;
+    yubsyncMaxSpeed$$module$synpdf = maxRate;
+    initPbRates$$module$synpdf(.1, maxRate, .05);
+    if (typeof $ === "function") {
+        $("#speed").attr({
+            max: maxRate.toFixed(1),
+            title: "0.1 <= float <= " + maxRate.toFixed(1)
+        });
+    }
+    if (opt$$module$synpdf && yubchk$$module$synpdf && elmed$$module$synpdf && opt$$module$synpdf.speed > 2) {
+        postYouTubeSpeed$$module$synpdf(opt$$module$synpdf.speed);
+    }
+    return true;
+}
+
+if (typeof window !== "undefined") {
+    window.__mwYubSyncNativeSpeedBridge = true;
 }
 
 // We don't need this anymore
@@ -2204,6 +2321,7 @@ function yubApiReady$$module$synpdf() {
                 $("#yubuse").prop("checked", !0);
                 // Not needed
                 //medbtnSwitch$$module$synpdf();
+                if (typeof pingYouTubeSpeedBridge$$module$synpdf === "function") pingYouTubeSpeedBridge$$module$synpdf();
                 yubload$$module$synpdf()
             },
             onStateChange: function (a) {
@@ -2231,6 +2349,7 @@ function resetSyncVideo$$module$synpdf() {
     opt$$module$synpdf.yubvid = '';
     delete opt_url$$module$synpdf.yubvid;
     window.yubsyncLoadedVideoId = null;
+    if (typeof yubsyncBridgeClock$$module$synpdf !== "undefined") yubsyncBridgeClock$$module$synpdf = null;
     // An iframe API request from the previous recording may still be pending.
     onYouTubeAPIContinue$$module$synpdf = function () {};
     yubchk$$module$synpdf = 0;
@@ -2299,10 +2418,12 @@ function setPlayer$$module$synpdf(a, b) {
         /// pbrates$$module$synpdf = elmed$$module$synpdf.getAvailablePlaybackRates();     ///COMMENTING OUT ALLOWS YOUTUBE RATES AT 0.05 SPEED INCREMENT
         setSpeed$$module$synpdf(0);
         setNotationHeight$$module$synpdf();
+        if (typeof yubsyncBridgeClock$$module$synpdf !== "undefined") yubsyncBridgeClock$$module$synpdf = null;
         elmed$$module$synpdf.cueVideoById({
             videoId: opt$$module$synpdf.yubvid,
             startSeconds: c
         });
+        if (typeof pingYouTubeSpeedBridge$$module$synpdf === "function") pingYouTubeSpeedBridge$$module$synpdf();
         window.yubsyncLoadedVideoId = opt$$module$synpdf.yubvid;
         window.dispatchEvent(new CustomEvent('yubsync:video-ready'));
     })
@@ -2361,9 +2482,13 @@ function lijn_shift$$module$synpdf(a) {
 
 function setSpeed$$module$synpdf(a) {
     if (2 == a) {
-        a = $("#speed").val();
-        var b = a - opt$$module$synpdf.speed;
-        .06 >= Math.abs(b) ? a = 0 < b ? 1 : -1 : (opt$$module$synpdf.speed = a, a = 0)
+        var parsed = parseFloat($("#speed").val());
+        if (!Number.isFinite(parsed)) {
+            a = 0;
+        } else {
+            var b = parsed - opt$$module$synpdf.speed;
+            0 === b ? a = 0 : .06 >= Math.abs(b) ? a = 0 < b ? 1 : -1 : (opt$$module$synpdf.speed = parsed, a = 0)
+        }
     }
     b = pbrates$$module$synpdf.map(function (a, b) {
         return {
@@ -2377,7 +2502,16 @@ function setSpeed$$module$synpdf(a) {
     0 == a && (opt$$module$synpdf.speed = pbrates$$module$synpdf[b]);
     $("#speed").val(opt$$module$synpdf.speed.toFixed(2));
     elmed$$module$synpdf && !yubchk$$module$synpdf && (elmed$$module$synpdf.playbackRate = opt$$module$synpdf.speed);
-    elmed$$module$synpdf && yubchk$$module$synpdf && elmed$$module$synpdf.setPlaybackRate(opt$$module$synpdf.speed)
+    if (elmed$$module$synpdf && yubchk$$module$synpdf) {
+        if (opt$$module$synpdf.speed > 2 && yubsyncSpeedBridgeOrigin$$module$synpdf) {
+            postYouTubeSpeed$$module$synpdf(opt$$module$synpdf.speed);
+        } else {
+            if (yubsyncSpeedBridgeOrigin$$module$synpdf) {
+                postYouTubeSpeed$$module$synpdf(opt$$module$synpdf.speed);
+            }
+            elmed$$module$synpdf.setPlaybackRate(opt$$module$synpdf.speed);
+        }
+    }
 }
 
 function setLoop$$module$synpdf() {
@@ -2419,7 +2553,10 @@ function playPause$$module$synpdf(a, b) {
         c = "true" == c[2];
         var f = yubchk$$module$synpdf ? elmed$$module$synpdf.getPlayerState() : 0,
             g = yubchk$$module$synpdf ? 1 != f : elmed$$module$synpdf.paused;
-        yubchk$$module$synpdf ? 5 != f && elmed$$module$synpdf.seekTo(e, !0) : elmed$$module$synpdf.currentTime = e;
+        if (yubchk$$module$synpdf) {
+            if (typeof yubsyncBridgeClock$$module$synpdf !== "undefined") yubsyncBridgeClock$$module$synpdf = null;
+            5 != f && elmed$$module$synpdf.seekTo(e, !0);
+        } else elmed$$module$synpdf.currentTime = e;
         msc_wz$$module$synpdf && msc_wz$$module$synpdf.time2x(e - offset$$module$synpdf);
         if (d) {
             if (g) {
@@ -2525,7 +2662,7 @@ function keyDown$$module$synpdf(a) {
             a.preventDefault &&
                 a.preventDefault();
             if (!elmed$$module$synpdf) break;
-            var d = yubchk$$module$synpdf ? elmed$$module$synpdf.getCurrentTime() : elmed$$module$synpdf.currentTime;
+            var d = yubchk$$module$synpdf ? (typeof getYouTubeCurrentTime$$module$synpdf === "function" ? getYouTubeCurrentTime$$module$synpdf() : elmed$$module$synpdf.getCurrentTime()) : elmed$$module$synpdf.currentTime;
             playPause2$$module$synpdf(!0, d);
             break;
         // case "f":
@@ -3330,6 +3467,11 @@ $(document).ready(function () {
         });
         $(this).blur()
     });
+    $("#spdlbl").submit(function (a) {
+        a.preventDefault();
+        setSpeed$$module$synpdf(2);
+        $("#speed").blur();
+    });
     $("#speed").change(function () {
         setSpeed$$module$synpdf(2)
     });
@@ -3361,6 +3503,7 @@ $(document).ready(function () {
         !play_list$$module$synpdf || playLstIx$$module$synpdf >= play_list$$module$synpdf.length || (msc_preload$$module$synpdf(play_list$$module$synpdf[playLstIx$$module$synpdf]), playLstIx$$module$synpdf += 1)
     });
     window.addEventListener("message", function (a) {
+        if (handleYouTubeSpeedBridgeMessage$$module$synpdf(a)) return;
         if (typeof a.data !== 'string') return;
         "play" == a.data && keyDown$$module$synpdf({
             key: " "
