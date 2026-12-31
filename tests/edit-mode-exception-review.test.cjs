@@ -1588,3 +1588,100 @@ test('virtual restSplitXs and MMR spans never trigger low_accept, borderline_rej
     assert.equal(strayMetrics[1].bxs[0].length, 19);
     assert.equal(strayMetrics[1].cxs[0].restSplitXs.length, 16);
 });
+
+function reviewRenderHarness() {
+    const src = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/exception-review.js'), 'utf8');
+    const tasks = [], canvases = [];
+    const pdf = {
+        async getPage(number) {
+            return {
+                getViewport: ({ scale }) => ({ width: 1000 * scale, height: 1300 * scale }),
+                render() {
+                    const task = { number };
+                    task.promise = new Promise((resolve, reject) => {
+                        task.resolve = resolve;
+                        task.reject = reject;
+                        task.cancel = () => { task.cancelled = true; reject(new Error('cancelled')); };
+                    });
+                    tasks.push(task);
+                    return task;
+                },
+                cleanup() {}
+            };
+        }
+    };
+    const context = {
+        window: { pdfDoc$$module$synpdf: pdf, deMetriek$$module$synpdf: [4000] },
+        document: {
+            addEventListener() {},
+            createElement() {
+                const canvas = { getContext: () => ({ fillRect() {} }) };
+                canvases.push(canvas);
+                return canvas;
+            }
+        }
+    };
+    vm.runInNewContext(src.replace('window.SynpdfExceptionReview = {',
+        'window.SynpdfExceptionReview = { state, renderPdfPageOffscreen, clearPageCache, reviewVisibilityChanged,'), context);
+    const api = context.window.SynpdfExceptionReview;
+    api.state.open = true;
+    return { ...api, tasks, canvases, pdf, document: context.document,
+        render: (n, preview = true) => api.renderPdfPageOffscreen(n, 4000, preview) };
+}
+
+test('review shares a pending preview and cancels it when navigating or closing before the next frame', async () => {
+    const h = reviewRenderHarness();
+    const first = h.render(1), duplicate = h.render(1);
+    await new Promise(setImmediate);
+    assert.equal(h.tasks.length, 1);
+    const next = h.render(2);
+    assert.equal(await first, null);
+    assert.equal(await duplicate, null);
+    assert.ok(h.tasks[0].cancelled);
+    assert.equal(h.canvases[0].width, 0);
+    h.clearPageCache();
+    assert.equal(await next, null);
+    assert.ok(h.tasks[1].cancelled);
+    assert.equal(h.canvases[1].height, 0);
+    assert.equal(h.state.pendingPages.size, 0);
+    assert.equal(h.state.pageCache.size, 0);
+});
+
+test('hiding review cancels previews but keeps a shared render needed by a bar edit', async () => {
+    const h = reviewRenderHarness();
+    const preview = h.render(1), edit = h.render(1, false);
+    const other = h.render(2);
+    await new Promise(setImmediate);
+    h.document.hidden = true;
+    h.reviewVisibilityChanged();
+    assert.equal(await other, null);
+    assert.equal(h.tasks.length, 2);
+    assert.ok(!h.tasks[0].cancelled);
+    h.tasks[0].resolve();
+    assert.equal(await preview, await edit);
+    assert.equal((await edit).width, 4000);
+    assert.equal(h.state.pendingPages.size, 0);
+});
+
+test('a stale page lookup cannot replace a reopened preview, and errors release canvas memory', async () => {
+    const h = reviewRenderHarness();
+    const getPage = h.pdf.getPage;
+    let deliver;
+    h.pdf.getPage = () => new Promise(resolve => { deliver = resolve; });
+    const stale = h.render(1);
+    h.clearPageCache();
+    h.pdf.getPage = getPage;
+    const retry = h.render(1);
+    deliver(await getPage(1));
+    assert.equal(await stale, null);
+    assert.equal(h.tasks.length, 1);
+    assert.equal(h.state.pendingPages.size, 1);
+    h.tasks[0].reject(new Error('failed render'));
+    await assert.rejects(retry, /failed render/);
+    assert.equal(h.canvases[0].width, 0);
+    assert.equal(h.state.pendingPages.size, 0);
+    const success = h.render(1);
+    await new Promise(setImmediate);
+    h.tasks[1].resolve();
+    assert.equal(await success, await h.render(1));
+});

@@ -1924,6 +1924,8 @@
         stats: { confirmed: 0, added: 0, removed: 0, swapped: 0 },
         documentKey: '',
         pageCache: new Map(), // key `${page}:${width}` -> HTMLCanvasElement
+        pendingPages: new Map(),
+        previewDeferred: false,
         lastCropInfo: null,
         fullScoreSplitMode: false,
         splitHoverGapIndex: -1,
@@ -1958,11 +1960,39 @@
         return state.pinnedItem || state.queue[state.index] || null;
     }
 
+    function cancelPageRender(key, job) {
+        state.pendingPages.delete(key);
+        job.task?.cancel();
+    }
+
     function clearPageCache() {
+        state.renderSeq++;
+        state.previewDeferred = false;
+        for (const [key, job] of state.pendingPages) cancelPageRender(key, job);
         for (const canvas of state.pageCache.values()) {
             disposeCanvas(canvas);
         }
         state.pageCache.clear();
+    }
+
+    function reviewVisibilityChanged() {
+        if (!state.open) return;
+        const item = getActiveItem();
+        const key = item && `${item.page}:${Math.round(getMetrics()?.[0] || 1000)}`;
+        if (!document.hidden) {
+            if (item && (state.previewDeferred || !state.pageCache.has(key))) renderCurrentCardCanvas(item);
+            return;
+        }
+        // Keep the displayed strip and its source for overlay edits. Do not
+        // interrupt an edit that still needs pixels from a different page.
+        for (const [pendingKey, job] of state.pendingPages) {
+            if (job.preview) cancelPageRender(pendingKey, job);
+        }
+        for (const [cachedKey, canvas] of state.pageCache) {
+            if (cachedKey === key) continue;
+            state.pageCache.delete(cachedKey);
+            disposeCanvas(canvas);
+        }
     }
 
     function resetSessionIfDocChanged() {
@@ -2056,36 +2086,67 @@
         }
     }
 
-    async function renderPdfPageOffscreen(pageNumber, targetWidth) {
+    async function renderPdfPageOffscreen(pageNumber, targetWidth, preview = false) {
         const cacheKey = `${pageNumber}:${Math.round(targetWidth)}`;
+        const pdf = window.pdfDoc$$module$synpdf;
+        // The LRU only bounds completed pages. A hidden tab can leave PDF.js
+        // waiting for a frame with an entire high-resolution canvas per request.
+        for (const [key, job] of state.pendingPages) {
+            if (job.pdf !== pdf || (preview && job.preview && key !== cacheKey)) {
+                cancelPageRender(key, job);
+            }
+        }
+        if (!state.open || !pdf || typeof pdf.getPage !== 'function') return null;
         if (state.pageCache.has(cacheKey)) {
             const cached = state.pageCache.get(cacheKey);
             state.pageCache.delete(cacheKey);
             state.pageCache.set(cacheKey, cached);
             return cached;
         }
-        const pdf = window.pdfDoc$$module$synpdf;
-        if (!pdf || typeof pdf.getPage !== 'function') return null;
-        const page = await pdf.getPage(pageNumber);
-        const baseViewport = page.getViewport({ scale: 1 });
-        const scale = targetWidth / baseViewport.width;
-        const viewport = page.getViewport({ scale });
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        const ctx = canvas.getContext('2d', { alpha: false });
-        ctx.fillStyle = '#ffffff';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: ctx, viewport }).promise;
-        try { page.cleanup?.(); } catch (_err) { /* ignore */ }
-        if (!state.open) {
-            disposeCanvas(canvas);
-            return null;
+        const existing = state.pendingPages.get(cacheKey);
+        if (existing) {
+            // A bar edit or staff split can need the same page as the preview.
+            if (!preview) existing.preview = false;
+            return existing.promise;
+        }
+        const job = { pdf, preview, task: null };
+        state.pendingPages.set(cacheKey, job);
+        job.promise = renderReviewPage(job, cacheKey, pageNumber, targetWidth);
+        return job.promise;
+    }
+
+    async function renderReviewPage(job, cacheKey, pageNumber, targetWidth) {
+        const current = () => state.pendingPages.get(cacheKey) === job &&
+            state.open && window.pdfDoc$$module$synpdf === job.pdf;
+        let page, canvas;
+        try {
+            page = await job.pdf.getPage(pageNumber);
+            if (!current()) return null;
+            const baseViewport = page.getViewport({ scale: 1 });
+            const viewport = page.getViewport({ scale: targetWidth / baseViewport.width });
+            canvas = document.createElement('canvas');
+            canvas.width = Math.max(1, Math.round(viewport.width));
+            canvas.height = Math.max(1, Math.round(viewport.height));
+            const ctx = canvas.getContext('2d', { alpha: false });
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            job.task = page.render({ canvasContext: ctx, viewport });
+            await job.task.promise;
+            if (!current()) return null;
+            state.pageCache.set(cacheKey, canvas);
+        } catch (err) {
+            if (!current()) return null;
+            throw err;
+        } finally {
+            if (state.pendingPages.get(cacheKey) === job) state.pendingPages.delete(cacheKey);
+            if (canvas && state.pageCache.get(cacheKey) !== canvas) disposeCanvas(canvas);
+            if (page) {
+                try { page.cleanup?.(); } catch (_err) { /* ignore */ }
+            }
         }
 
         // Keep an LRU cache bounded to 2 pages at >=3000px (4 pages below) and zero evicted backing stores
         const maxEntries = getMaxPageCacheEntries(targetWidth);
-        state.pageCache.set(cacheKey, canvas);
         while (state.pageCache.size > maxEntries) {
             const oldestKey = state.pageCache.keys().next().value;
             const oldestCanvas = state.pageCache.get(oldestKey);
@@ -2453,7 +2514,8 @@
 
     async function renderCurrentCardCanvas(item) {
         const seq = ++state.renderSeq;
-        if (!stripCanvas) return;
+        state.previewDeferred = document.hidden;
+        if (!stripCanvas || state.previewDeferred) return;
         const metrics = getMetrics();
         const metricWidth = metrics?.[0] || 1000;
         const page = metrics?.[item.page];
@@ -2463,7 +2525,7 @@
 
         loadingEl.hidden = false;
         try {
-            const pageCanvas = await renderPdfPageOffscreen(item.page, metricWidth);
+            const pageCanvas = await renderPdfPageOffscreen(item.page, metricWidth, true);
             if (seq !== state.renderSeq || !pageCanvas) return;
             const bounds = getSystemVerticalBounds(system, item.spatium);
             const fitRest = state.restMarkMode || MMR_KINDS.has(item.kind);
@@ -4513,6 +4575,7 @@
         triggerBtn = document.getElementById('exception-review-btn');
         triggerBtn?.addEventListener('click', openDialog);
         document.addEventListener('keydown', handleKeydown, true);
+        document.addEventListener('visibilitychange', reviewVisibilityChanged);
 
         const observer = new MutationObserver(scheduleButtonRefresh);
         const notation = document.getElementById('notation');
