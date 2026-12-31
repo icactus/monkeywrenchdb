@@ -59,7 +59,8 @@ if ($yubsyncTutorial) {
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
     <script src="/js/part-jumps.js?v=12"></script>
-    <script src="synpdf-full-yubsync2.js?v=87"></script>
+    <script src="/js/system-alignment.js?v=1"></script>
+    <script src="synpdf-full-yubsync2.js?v=88"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>
     <style>
@@ -804,7 +805,7 @@ if ($yubsyncTutorial) {
             gap: 10px;
         }
     </style>
-    <link rel="stylesheet" href="yubsync-live-edit.css?v=18" />
+    <link rel="stylesheet" href="yubsync-live-edit.css?v=19" />
     <?php if ($yubsyncTutorial): ?>
     <link rel="stylesheet" href="yubsync-tutorial.css?v=15" />
     <?php endif; ?>
@@ -922,8 +923,12 @@ if ($yubsyncTutorial) {
                         <div>
                             <h2>1. Piece</h2>
                         </div>
-                        <div>
+                        <div class="sync-piece-picker">
                             <label for="piece_id1">1) Select Piece to Sync</label>
+                            <input id="sync-piece-search" type="search" role="combobox" autocomplete="off" spellcheck="false"
+                                aria-autocomplete="list" aria-expanded="false" aria-controls="sync-piece-results"
+                                placeholder="Search composer, piece or ID" hidden>
+                            <div id="sync-piece-results" role="listbox" aria-label="Pieces" hidden></div>
                             <select class="dropdown-menu" id="piece_id1">
                                 <option value="">Select piece...</option>
                                 <?php foreach ($piecesArray as $pieceId => $pieceName): ?>
@@ -1210,7 +1215,7 @@ if ($yubsyncTutorial) {
             </tr>
             <tr>
                 <td><b>T</b></td>
-                <td>Switch between following the top and bottom staff when a system is taller than the score window.</td>
+                <td>Cycle through Top, Middle, and Bottom alignment for systems taller than the score window.</td>
             </tr>
             <tr>
                 <td><b>H</b></td>
@@ -1253,8 +1258,9 @@ if ($yubsyncTutorial) {
     <?php if ($canSync): ?>
     <div id="yubsync-split-popup" role="status" aria-live="polite" hidden></div>
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
-    <script src="yubsync-tools.js?v=99"></script>
+    <script src="yubsync-tools.js?v=100"></script>
     <?php if (!$yubsyncTutorial): ?>
+    <script src="/js/yubsync-piece-search.js?v=1"></script>
     <script src="yubsync-live-edit.js?v=19"></script>
     <script src="yubsync-progress.js?v=5"></script>
     <?php endif; ?>

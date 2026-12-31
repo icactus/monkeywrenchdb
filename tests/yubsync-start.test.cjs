@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const folder = path.join(__dirname, '../synpdf_182/editmode');
 const core = fs.readFileSync(path.join(folder, 'synpdf-full-yubsync2.js'), 'utf8');
+const alignmentSource = fs.readFileSync(path.join(folder, '../../js/system-alignment.js'), 'utf8');
 const tools = fs.readFileSync(path.join(folder, 'yubsync-tools.js'), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
 function definition(name, source = core) {
@@ -23,7 +24,7 @@ function setup({ sync = true, pending = false, confirm = true } = {}) {
         }),
         Wijzer$$module$synpdf: function () {},
         document: { getElementById() { return null; } }, localStorage: { getItem() { return null; } },
-        deNot$$module$synpdf: { clientHeight: 500 }, sessionBottomAlignment: null,
+        deNot$$module$synpdf: { clientHeight: 500 },
         opt$$module$synpdf: { synbox: +sync, lastSynced: -1 },
         startSyncOnLoad$$module$synpdf: pending, rendering$$module$synpdf: 0,
         deTijden$$module$synpdf: [], deMaten$$module$synpdf: [], Cs$$module$synpdf: [],
@@ -43,7 +44,8 @@ function setup({ sync = true, pending = false, confirm = true } = {}) {
         },
         alert(message) { throw new Error(message); }
     });
-    for (const name of ['knip', 'addDummySys', 'syncChk', 'initGlobals', 'resetSyncVideo', 'getPdfViewScale', 'prefersBottom', 'systemScrollTarget']) {
+    vm.runInContext(alignmentSource, c);
+    for (const name of ['knip', 'addDummySys', 'syncChk', 'initGlobals', 'resetSyncVideo', 'getPdfViewScale', 'systemScrollTarget']) {
         vm.runInContext(definition(name + '$$module$synpdf'), c);
     }
     for (const name of ['startSync', 'keySync', 'time2x', 'endSyncHere', 'changeOffset', 'changeTimesKeyb', 'setTmargin']) {
@@ -247,22 +249,24 @@ test('T realigns the playing system at zoom without changing the timeline or see
     const before = clone(c.deTijden$$module$synpdf);
     const press = options => c.keyDown$$module$synpdf({ key: 't', ...options });
     press();
-    assert.equal(stored.get('alignTallSystemsBottom'), '1');
-    assert.deepEqual(calls, [['scroll', 860, 1]]);
+    assert.equal(stored.get('systemAlignment'), 'middle');
+    assert.deepEqual(calls, [['scroll', 740, 1]]);
     for (const options of [{ repeat: true }, { originalEvent: { repeat: true } }, { ctrlKey: true },
         { metaKey: true }, { altKey: true }, { isComposing: true }, { target: { closest: () => true } }]) press(options);
     c.opt$$module$synpdf.synbox = 0;
     press();
-    assert.equal(stored.get('alignTallSystemsBottom'), '0');
-    assert.deepEqual(calls, [['scroll', 860, 1], ['scroll', 670, 1]]);
+    assert.equal(stored.get('systemAlignment'), 'bottom');
+    press();
+    assert.equal(stored.get('systemAlignment'), 'top');
+    assert.deepEqual(calls, [['scroll', 740, 1], ['scroll', 860, 1], ['scroll', 670, 1]]);
     assert.equal(c.msc_wz$$module$synpdf.paused, false);
     assert.equal(c.detix$$module$synpdf, 1);
     assert.deepEqual(clone(c.deTijden$$module$synpdf), before);
     c.demix$$module$synpdf = -1;
     c.localStorage.setItem = () => { throw new Error('Storage blocked'); };
     press();
-    assert.equal(calls.length, 2, 'keep fitting systems in place before the first marker');
-    assert.equal(c.prefersBottom$$module$synpdf(), true);
+    assert.equal(calls.length, 3, 'keep fitting systems in place before the first marker');
+    assert.equal(vm.runInContext('SystemAlignment.get()', c), 'middle');
 });
 
 test('layout changes retain bottom alignment and fall back to the top guide if storage is blocked', () => {

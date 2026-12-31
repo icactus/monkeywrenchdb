@@ -1181,8 +1181,8 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
             // Keep the whole shaded box in view when it fits. Only override
             // the guide and the top-edge clamp for oversized systems.
             if (followVertically) {
-                const bottomTarget = updateSystemAlignment(measureBox, notationEl);
-                targetScrollTop = bottomTarget ?? Math.max(0, Math.min(measureY,
+                const alignedTop = updateSystemAlignment(measureBox, notationEl);
+                targetScrollTop = alignedTop ?? Math.max(0, Math.min(measureY,
                     Math.max(targetScrollTop, measureY + Math.min(measureHeight, viewportHeight) - viewportHeight)));
             }
             if (measureLeft < targetScrollLeft + marginX) {
@@ -1199,15 +1199,12 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
     }
 };
 
-// The draggable guide only applies when the score isn't following the bottom staff.
+// The preview editor has no alignment settings and keeps the normal top guide.
 function updateSystemAlignment(measureBox, scroller) {
-    const viewportHeight = scroller.clientHeight;
-    const alignBottom = viewportHeight > 0 && measureBox.h > viewportHeight &&
-        document.getElementById('align-tall-systems-bottom')?.checked;
-    setRollijnVisible(!scroller.classList.contains('two-up') && !alignBottom);
-    if (!alignBottom) return null;
-    const padding = 100;
-    return measureBox.y + measureBox.h - viewportHeight + padding;
+    const target = document.getElementById('system-alignment')
+        ? SystemAlignment.target(SystemAlignment.get(), measureBox, scroller.clientHeight) : null;
+    setRollijnVisible(!scroller.classList.contains('two-up') && target === null);
+    return target;
 }
 
 function setRollijnVisible(show) {
@@ -1234,14 +1231,27 @@ function bindScoreCheckbox(id, storageKey, apply) {
 }
 
 function initScoreSettings() {
-    bindScoreCheckbox('align-tall-systems-bottom', 'alignTallSystemsBottom', () => {
+    const alignment = document.getElementById('system-alignment');
+    function applyAlignment() {
+        const mode = SystemAlignment.get();
+        for (const radio of alignment.elements) radio.checked = radio.value === mode;
         // Apply immediately, even when paused on an already highlighted measure.
         const scroller = deNot$$module$synpdf;
         const measure = deMaten$$module$synpdf[demix$$module$synpdf];
         if (!msc_wz$$module$synpdf || !scroller || !measure || measure.h <= scroller.clientHeight) return;
-        const bottomTarget = updateSystemAlignment(measure, scroller);
-        scrollNotationTo$$module$synpdf(bottomTarget ?? measure.y, scroller.scrollLeft, true);
-    });
+        const alignedTop = updateSystemAlignment(measure, scroller);
+        scrollNotationTo$$module$synpdf(alignedTop ?? measure.y, scroller.scrollLeft, true);
+    }
+    if (alignment) {
+        applyAlignment();
+        alignment.addEventListener('change', event => {
+            SystemAlignment.set(event.target.value);
+            applyAlignment();
+        });
+        window.addEventListener('storage', event => {
+            if (event.key === SystemAlignment.key || event.key === null) applyAlignment();
+        });
+    }
     bindScoreCheckbox('hide-shader-playing', 'hideShaderPlaying', hide => {
         deNot$$module$synpdf.classList.toggle('hide-playback-shader', hide);
     });
@@ -1683,9 +1693,9 @@ Wijzer$$module$synpdf.prototype.setTmargin = function () {
     const inset = Math.max(0, Math.min(preferred, measureBox.y - height, scroller.clientHeight - 2 * height));
     if (guideTop !== notationTop + inset) guide.style.top = (notationTop + inset) + 'px';
     this.tmargin = height + inset;
-    const bottomTarget = updateSystemAlignment(measureBox, scroller);
-    if (bottomTarget !== null) {
-        doeRol$$module$synpdf(bottomTarget, 1);
+    const alignedTop = updateSystemAlignment(measureBox, scroller);
+    if (alignedTop !== null) {
+        doeRol$$module$synpdf(alignedTop, 1);
     } else if (!scroller.classList.contains('two-up')) {
         doeRol$$module$synpdf(measureBox.y - this.tmargin, 1);
     }

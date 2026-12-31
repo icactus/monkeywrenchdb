@@ -25,6 +25,21 @@ body.yubsync-editor :is(a, button, input, select):focus-visible { outline: 3px s
     box-shadow: 0 3px 14px #203c2912;
 }
 .yubsync-editor :is(.inputform, .stepbox) h2 { color: var(--home-ink); font-family: inherit; }
+.sync-piece-picker { position: relative; min-width: 0; }
+#sync-piece-search, #sync-piece-results {
+    box-sizing: border-box; width: 100%; padding: 8px; border: 1px solid var(--home-strong-line);
+    border-radius: 5px; color: var(--home-ink); background: var(--home-surface);
+}
+#sync-piece-search { text-overflow: ellipsis; }
+#sync-piece-results {
+    position: absolute; z-index: 5; margin-top: 4px; max-height: min(36vh, 320px);
+    overflow: auto; overscroll-behavior: contain; box-shadow: 0 4px 14px #16223726; font-size: 14px;
+}
+#sync-piece-results [role=option] {
+    padding: 8px; border-radius: 4px; cursor: pointer; overflow-wrap: anywhere;
+}
+#sync-piece-results [role=option]:hover { background: var(--home-teal-soft); }
+#sync-piece-results [aria-selected=true] { background: var(--home-teal); color: var(--home-on-teal); }
 .yubsync-editor #help .helptbl td { border-color: var(--home-line); }
 .yubsync-editor .helptbl tr:nth-child(even) { background: var(--home-soft); }
 .yubsync-editor #notation-loader { background: var(--home-surface); color: var(--home-ink); }

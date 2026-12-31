@@ -340,8 +340,12 @@ html.inverted #study-home a.study-request-link:any-link { color: var(--home-teal
 #score-settings h3, #score-settings .modal-content { color: inherit; }
 #score-settings label { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; }
 #score-settings input { margin: 0; width: 18px; height: 18px; flex: none; accent-color: var(--home-teal); cursor: pointer; }
-#score-settings p { margin: 0 0 0 28px; font-size: 14px; color: var(--home-muted); }
-#score-settings p + label { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--home-line); }
+#system-alignment { margin: 0; padding: 0; border: 0; min-width: 0; }
+#system-alignment legend { padding: 0; font-weight: 600; }
+#system-alignment > div { display: flex; flex-wrap: wrap; gap: 0 20px; }
+#score-settings #system-alignment label { gap: 6px; font-weight: 400; }
+#score-settings p { margin: 0; font-size: 14px; color: var(--home-muted); }
+#score-settings fieldset + label { margin-top: 16px; padding-top: 10px; border-top: 1px solid var(--home-line); }
 /* Keep highlight geometry and page-loading visibility independent of playback. */
 #notation-scroll.hide-playback-shader.score-playing:not(.show-clicked-measure) .demaat { visibility: hidden; }
 

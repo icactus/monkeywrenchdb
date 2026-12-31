@@ -273,7 +273,7 @@ test('Movements sidebar publishes state and notifies mobile player-pane popover 
     assert.match(paneCss, /#mobile-header-burger\s*\{[\s\S]*background:\s*transparent;\s*border:\s*0;/);
 
     const indexPhp = read('index.php');
-    assert.match(indexPhp, /assets\/css\/homepage\.css\?v=26/);
+    assert.match(indexPhp, /assets\/css\/homepage\.css\?v=27/);
     assert.match(indexPhp, /assets\/css\/player-pane\.css\?v=4/);
     assert.match(indexPhp, /stripped-synpdf-extras\.js\?v=301/);
     assert.match(indexPhp, /js\/player-pane\.js\?v=4/);

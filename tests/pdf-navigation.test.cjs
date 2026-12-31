@@ -5,6 +5,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const source = fs.readFileSync(path.join(__dirname, '../stripped-synpdf.js'), 'utf8');
+const alignmentSource = fs.readFileSync(path.join(__dirname, '../js/system-alignment.js'), 'utf8');
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 
 function setup({ twoUp = false, paused = false, measures, storage = new Map() } = {}) {
@@ -44,17 +45,19 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
     };
     const highlight = { style: {} };
     const guide = { style: {}, getBoundingClientRect: () => ({ top: parseFloat(guide.style.top) || 0 }) };
-    const checkbox = {
-        checked: false,
+    const alignment = {
+        elements: ['top', 'middle', 'bottom'].map(value => ({ value })),
+        get selected() { return this.elements.find(option => option.checked)?.value; },
+        choose(value) { this.change({ target: { value } }); },
         addEventListener(event, handler) { this[event] = handler; }
     };
-    const shaderCheckbox = { ...checkbox };
+    const shaderCheckbox = { checked: false, addEventListener: alignment.addEventListener };
     const jquery = {
         remove() {}, hide() {}, show() {}, val() {}, css() {}, prop() { return false; },
         offset: () => ({ top: 0 }), height: () => scroller.clientHeight
     };
     const context = vm.createContext({
-        console, window: {},
+        console, window: { addEventListener: alignment.addEventListener },
         setTimeout(fn) { timers.add(fn); return fn; },
         clearTimeout(fn) { timers.delete(fn); },
         localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
@@ -64,7 +67,7 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
             getElementById(id) {
                 if (id === 'notation-scroll') return scroller;
                 if (id === 'rollijn') return guide;
-                if (id === 'align-tall-systems-bottom') return checkbox;
+                if (id === 'system-alignment') return alignment;
                 if (id === 'hide-shader-playing') return shaderCheckbox;
                 return { offsetTop: 0 };
             }
@@ -93,6 +96,7 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
     vm.runInContext(section('Wijzer$$module$synpdf.prototype.time2x =', 'Wijzer$$module$synpdf.prototype.changeTimesKeyb ='), context);
     vm.runInContext(section('Wijzer$$module$synpdf.prototype.setTmargin =', 'Wijzer$$module$synpdf.prototype.compCountIn ='), context);
     vm.runInContext(section('function doeRol$$module$synpdf(', 'function knip$$module$synpdf('), context);
+    vm.runInContext(alignmentSource, context);
     context.initScoreSettings();
     vm.runInContext(section('function playPause$$module$synpdf(', 'function pauseer$$module$synpdf('), context);
     vm.runInContext(section('function keyDown$$module$synpdf(', 'function msc_check_preload$$module$synpdf('), context);
@@ -114,7 +118,7 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
         assert.ok(measure.y + measure.h <= top + scroller.clientHeight, 'measure below viewport');
         assert.ok(x >= left && x + measure.w <= left + scroller.clientWidth, 'measure outside horizontal viewport');
     };
-    return { context, cursor, scroller, highlight, calls, key, finish, visible, checkbox, guide, shaderCheckbox, timers };
+    return { context, cursor, scroller, highlight, calls, key, finish, visible, alignment, guide, shaderCheckbox, timers };
 }
 
 test('shader preference applies immediately, persists and keeps the cursor following playback', () => {
@@ -235,25 +239,41 @@ for (const twoUp of [false, true]) {
         const measures = h.context.deMaten$$module$synpdf;
         measures[0].h = 700;
         h.cursor.time2x(0);
-        assert.equal(h.checkbox.checked, false);
+        assert.equal(h.alignment.selected, 'top');
         assert.equal(h.scroller.scrollTop, 500);
         const left = h.scroller.scrollLeft;
-        h.checkbox.checked = true;
-        h.checkbox.change();
+        h.alignment.choose('middle');
+        assert.equal(h.scroller.scrollTop, 600);
+        assert.equal(h.guide.style.visibility, 'hidden');
+        assert.equal(setup({ storage }).alignment.selected, 'middle');
+        h.scroller.clientHeight = 400;
+        h.cursor.setTmargin();
+        assert.equal(h.scroller.scrollTop, 650);
+        h.alignment.choose('bottom');
         assert.equal(bottomGap(h), 100);
         assert.equal(h.scroller.scrollLeft, left);
         assert.equal(h.guide.style.visibility, 'hidden');
-        assert.equal(setup({ storage }).checkbox.checked, true);
-        h.scroller.clientHeight = 400;
+        assert.equal(setup({ storage }).alignment.selected, 'bottom');
+        h.scroller.clientHeight = 450;
         h.cursor.setTmargin();
         assert.equal(bottomGap(h), 100);
-        h.checkbox.checked = false;
-        h.checkbox.change();
+        h.alignment.choose('top');
         assert.equal(h.scroller.scrollTop, 500);
         assert.equal(h.guide.style.visibility, twoUp ? 'hidden' : 'visible');
-        assert.equal(setup({ storage }).checkbox.checked, false);
+        assert.equal(setup({ storage }).alignment.selected, 'top');
     });
 }
+
+test('legacy bottom preference is honored until a new alignment is chosen', () => {
+    const storage = new Map([['alignTallSystemsBottom', '1']]);
+    const h = setup({ storage });
+    assert.equal(h.alignment.selected, 'bottom');
+    storage.set('systemAlignment', 'middle');
+    h.context.window.storage({ key: 'systemAlignment' });
+    assert.equal(h.alignment.selected, 'middle');
+    h.alignment.choose('top');
+    assert.equal(setup({ storage }).alignment.selected, 'top');
+});
 
 test('bottom alignment follows new systems, preserves manual scrolling and leaves fitting rows alone', () => {
     const h = setup({ measures: [
@@ -264,8 +284,7 @@ test('bottom alignment follows new systems, preserves manual scrolling and leave
         { x: 100, y: 2600, w: 300, h: 100 },
         { x: 100, y: 2800, w: 300, h: 100 }
     ] });
-    h.checkbox.checked = true;
-    h.checkbox.change();
+    h.alignment.choose('bottom');
     assert.equal(h.calls.length, 0, 'changing the setting on a fitting row keeps its position');
     h.cursor.time2x(0);
     h.finish();

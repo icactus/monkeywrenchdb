@@ -124,7 +124,7 @@ if ($hasInitialRecordingTarget) {
     <link rel="apple-touch-icon" href="/assets/img/pwa-icon-192-v3.png" />
     <link rel="stylesheet" href="assets/css/fonts.css?v=34" />
     <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=291" />
-    <link rel="stylesheet" href="assets/css/homepage.css?v=26" />
+    <link rel="stylesheet" href="assets/css/homepage.css?v=27" />
     <link rel="stylesheet" href="assets/css/player-pane.css?v=4" />
     <link rel="stylesheet" href="assets/css/request-notifications.css?v=2" />
     <link rel="stylesheet" href="assets/css/leaderboard.css?v=1" />
@@ -246,11 +246,15 @@ if ($hasInitialRecordingTarget) {
             <button class="modal-close" aria-label="Close settings">&times;</button>
         </form>
         <div class="modal-content">
-            <label>
-                <input type="checkbox" id="align-tall-systems-bottom" aria-describedby="score-alignment-help">
-                Align tall systems to the bottom
-            </label>
-            <p id="score-alignment-help">When a system is taller than the score window, keep the bottom staff in view. Leave unchecked to follow the top staff.</p>
+            <fieldset id="system-alignment" aria-describedby="score-alignment-help">
+                <legend>Align systems</legend>
+                <div>
+                    <label><input type="radio" name="system-alignment" value="top" checked> Top</label>
+                    <label><input type="radio" name="system-alignment" value="middle"> Middle</label>
+                    <label><input type="radio" name="system-alignment" value="bottom"> Bottom</label>
+                </div>
+                <p id="score-alignment-help">Choose which part stays in view when a system is taller than the score window.</p>
+            </fieldset>
             <label>
                 <input type="checkbox" id="hide-shader-playing">
                 Hide the shader during playback
@@ -615,7 +619,8 @@ if ($hasInitialRecordingTarget) {
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=12"></script>
-    <script src="stripped-synpdf.js?v=372"></script>
+    <script src="js/system-alignment.js?v=1"></script>
+    <script src="stripped-synpdf.js?v=373"></script>
     <script src="js/library-data.js?v=2"></script>
     <script src="stripped-synpdf-extras.js?v=301"></script>
     <script src="js/player-page-scroll.js?v=1"></script>

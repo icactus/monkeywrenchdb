@@ -623,10 +623,14 @@ document.addEventListener('DOMContentLoaded', function() {
             return;
         }
 
+        partSelect.disabled = true;
+        partSelect.replaceChildren(new Option('Loading parts…', ''));
         try {
             const parts = await fetchPartsForPiece(pieceId);
+            if (pieceSelect.value !== pieceId) return;
             populateSyncPartDropdown(parts, pieceId);
         } catch (err) {
+            if (pieceSelect.value !== pieceId) return;
             console.error(err);
             if (partSelect) {
                 partSelect.innerHTML = '<option value=\"\">(Error loading parts)</option>';

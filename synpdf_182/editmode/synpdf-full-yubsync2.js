@@ -1041,23 +1041,11 @@ function setPagenum$$module$synpdf(a) {
 
 
 
-let sessionBottomAlignment = null;
-function prefersBottom$$module$synpdf() {
-    if (sessionBottomAlignment !== null) return sessionBottomAlignment;
-    try {
-        return localStorage.getItem('alignTallSystemsBottom') === '1';
-    } catch (error) { return false; }
-}
-
 function toggleSystemAlignment$$module$synpdf() {
     const cursor = msc_wz$$module$synpdf;
     const measure = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
     if (!cursor || !measure) return;
-    const bottom = !prefersBottom$$module$synpdf();
-    try {
-        localStorage.setItem('alignTallSystemsBottom', bottom ? '1' : '0');
-        sessionBottomAlignment = null;
-    } catch (error) { sessionBottomAlignment = bottom; }
+    SystemAlignment.cycle();
 
     // Keep manual scrolling on fitting systems. On tall ones, move the viewport
     // immediately without seeking or waiting for playback to change systems.
@@ -1069,18 +1057,16 @@ function toggleSystemAlignment$$module$synpdf() {
 }
 
 function systemScrollTarget$$module$synpdf(measure, topMargin) {
-    const preferBottom = prefersBottom$$module$synpdf();
-    // YubSync stores measure geometry in score units. doeRol scales the target
-    // once, so convert the viewport and the viewer's 100px clearance here.
+    const mode = SystemAlignment.get();
     const scale = getPdfViewScale$$module$synpdf();
-    const height = deNot$$module$synpdf.clientHeight / scale;
-    const followBottom = preferBottom && height > 0 && measure.h > height;
+    const viewportHeight = deNot$$module$synpdf.clientHeight;
+    const target = SystemAlignment.target(mode, measure, viewportHeight, scale);
     const guide = document.getElementById('rollijn');
-    if (guide) guide.style.visibility = followBottom ? 'hidden' : 'visible';
-    if (followBottom) return measure.y + measure.h - height + 100 / scale;
+    if (guide) guide.style.visibility = target === null ? 'visible' : 'hidden';
+    if (target !== null) return target;
 
     // Preserve the guide position unless it would push a fitting system out of view.
-    if (preferBottom && height > 0) topMargin = Math.min(topMargin, height - measure.h);
+    if (mode !== 'top' && viewportHeight > 0) topMargin = Math.min(topMargin, viewportHeight / scale - measure.h);
     return measure.y - topMargin;
 }
 
