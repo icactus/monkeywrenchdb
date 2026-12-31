@@ -597,7 +597,9 @@ Wijzer$$module$synpdf.prototype.time2x = function (a) {
                 b.top = c.y + "px";
                 b.width = d + "px";
                 b.height = c.h + "px";
-                c.y != ycurprev$$module$synpdf && doeRol$$module$synpdf(c.y - this.tmargin, 0);
+                if (c.y != ycurprev$$module$synpdf) {
+                    doeRol$$module$synpdf(systemScrollTarget$$module$synpdf(c, this.tmargin), 0);
+                }
                 ycurprev$$module$synpdf = c.y;
                 this.showSyncInfo();
                 break
@@ -869,7 +871,8 @@ Wijzer$$module$synpdf.prototype.startSync = function () {
         ycurprev$$module$synpdf = -1;
         offset$$module$synpdf = 0;
         if (!window.YubSyncTutorial?.resetStart()) playPause2$$module$synpdf(!1, 0);
-        doeRol$$module$synpdf(Math.max(0, deMaten$$module$synpdf[0].y - this.tmargin), 1);
+        const firstTarget = systemScrollTarget$$module$synpdf(deMaten$$module$synpdf[0], this.tmargin);
+        doeRol$$module$synpdf(Math.max(0, firstTarget), 1);
     } else {
         var a = deTijden$$module$synpdf[lastSynced$$module$synpdf];
         detix$$module$synpdf = lastSynced$$module$synpdf;
@@ -889,13 +892,14 @@ Wijzer$$module$synpdf.prototype.setTmargin = function () {
     var d = $("#notation").height();
     b + 2 * dottedHeight$$module$synpdf > a + d && (b = a + d - 2 * dottedHeight$$module$synpdf, $("#rollijn").css("top", b + "px"));
     this.tmargin = (dottedHeight$$module$synpdf + b - a) / viewScale;
-    // --- anti-recursion + stability at fractional zooms:
-    var target = Math.max(0, Math.round(c.y - this.tmargin));   // never negative
+    var target = Math.max(0, systemScrollTarget$$module$synpdf(c, this.tmargin));
     var cur = (deNot$$module$synpdf && deNot$$module$synpdf.scrollTop) || 0;
-    if (Math.round(target * viewScale) === cur) return;       // no-op -> avoid loop
     cancelAnimationFrame(this.__stm_raf || 0);
+    if (Math.round(target * viewScale) === cur) return;
     this.__stm_raf = requestAnimationFrame(function () {
-        doeRol$$module$synpdf(target, 1);                          // run after layout settles
+        // Playback may have reached another system while layout settled.
+        const current = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
+        if (current?.y === c.y) doeRol$$module$synpdf(target, 1);
     });
 };
 
@@ -1036,6 +1040,26 @@ function setPagenum$$module$synpdf(a) {
 }
 
 
+
+function systemScrollTarget$$module$synpdf(measure, topMargin) {
+    let preferBottom = false;
+    try {
+        preferBottom = localStorage.getItem('alignTallSystemsBottom') === '1';
+    } catch (error) { /* Keep the top guide when storage is unavailable. */ }
+
+    // YubSync stores measure geometry in score units. doeRol scales the target
+    // once, so convert the viewport and the viewer's 100px clearance here.
+    const scale = getPdfViewScale$$module$synpdf();
+    const height = deNot$$module$synpdf.clientHeight / scale;
+    const followBottom = preferBottom && height > 0 && measure.h > height;
+    const guide = document.getElementById('rollijn');
+    if (guide) guide.style.visibility = followBottom ? 'hidden' : 'visible';
+    if (followBottom) return measure.y + measure.h - height + 100 / scale;
+
+    // Preserve the guide position unless it would push a fitting system out of view.
+    if (preferBottom && height > 0) topMargin = Math.min(topMargin, height - measure.h);
+    return measure.y - topMargin;
+}
 
 function doeRol$$module$synpdf(a, b) {
     if (disableScrollingCheck === 1) return;

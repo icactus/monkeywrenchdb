@@ -22,6 +22,8 @@ function setup({ sync = true, pending = false, confirm = true } = {}) {
             val(value) { calls.push(['value', selector, value]); return this; }
         }),
         Wijzer$$module$synpdf: function () {},
+        document: { getElementById() { return null; } }, localStorage: { getItem() { return null; } },
+        deNot$$module$synpdf: { clientHeight: 500 },
         opt$$module$synpdf: { synbox: +sync, lastSynced: -1 },
         startSyncOnLoad$$module$synpdf: pending, rendering$$module$synpdf: 0,
         deTijden$$module$synpdf: [], deMaten$$module$synpdf: [], Cs$$module$synpdf: [],
@@ -41,10 +43,10 @@ function setup({ sync = true, pending = false, confirm = true } = {}) {
         },
         alert(message) { throw new Error(message); }
     });
-    for (const name of ['knip', 'addDummySys', 'syncChk', 'initGlobals', 'resetSyncVideo']) {
+    for (const name of ['knip', 'addDummySys', 'syncChk', 'initGlobals', 'resetSyncVideo', 'getPdfViewScale', 'systemScrollTarget']) {
         vm.runInContext(definition(name + '$$module$synpdf'), c);
     }
-    for (const name of ['startSync', 'keySync', 'time2x', 'endSyncHere', 'changeOffset', 'changeTimesKeyb']) {
+    for (const name of ['startSync', 'keySync', 'time2x', 'endSyncHere', 'changeOffset', 'changeTimesKeyb', 'setTmargin']) {
         const start = core.indexOf('Wijzer$$module$synpdf.prototype.' + name + ' =');
         vm.runInContext(core.slice(start, core.indexOf('\n};', start) + 3), c);
     }
@@ -193,6 +195,60 @@ test('Start Sync resets preview navigation without inventing recorded measures',
     assert.equal(c.detix$$module$synpdf, -1, 'Play cannot advance an unrecorded score');
     c.msc_wz$$module$synpdf.startSync();
     assert.equal(c.detix$$module$synpdf, -1, 'toggling Start Sync twice stays before the first barline');
+});
+
+test('sync follows the saved bottom preference at zoom, preserving manual scroll within a system', () => {
+    const { c } = setup();
+    const score = c.deNot$$module$synpdf, cursor = c.msc_wz$$module$synpdf;
+    const guide = { style: {} };
+    c.document.getElementById = id => id === 'rollijn' ? guide : null;
+    c.localStorage.getItem = key => key === 'alignTallSystemsBottom' ? '1' : null;
+    c.window.YubSyncViewZoom = { scale: 1.25 };
+    Object.assign(c, { disableScrollingCheck: 0, hasSmooth$$module$synpdf: true });
+    score.style = {};
+    vm.runInContext(definition('doeRol$$module$synpdf'), c);
+    c.deMaten$$module$synpdf = [
+        { x: 10, y: 100, w: 200, h: 480 },
+        { x: 210, y: 100, w: 200, h: 480 },
+        { x: 10, y: 700, w: 200, h: 600 },
+        { x: 10, y: 1400, w: 200, h: 400 },
+        { x: 10, y: 1900, w: 200, h: 100 }
+    ];
+    cursor.startSync();
+    assert.equal(score.scrollTop, 325, 'first system leaves 100 screen pixels below the bottom staff');
+    assert.equal(guide.style.visibility, 'hidden');
+    c.deTijden$$module$synpdf = c.deMaten$$module$synpdf.map((_, mix) => ({ t: mix * 2, mix }));
+    cursor.time2x(0);
+    score.scrollTop = 180;
+    cursor.time2x(2);
+    assert.equal(score.scrollTop, 180);
+    cursor.time2x(4);
+    assert.equal(score.scrollTop, 1225);
+    cursor.time2x(6);
+    assert.equal(score.scrollTop, 1750, 'an exact fit uses the full viewport');
+    assert.equal(guide.style.visibility, 'visible');
+    cursor.time2x(8);
+    assert.equal(score.scrollTop, Math.round((1900 - cursor.tmargin) * 1.25));
+    c.localStorage.getItem = () => '0';
+    cursor.time2x(4);
+    assert.equal(score.scrollTop, Math.round((700 - cursor.tmargin) * 1.25));
+});
+
+test('layout changes retain bottom alignment and fall back to the top guide if storage is blocked', () => {
+    const { c, calls } = setup();
+    const cursor = c.msc_wz$$module$synpdf;
+    delete cursor.setTmargin;
+    c.deMaten$$module$synpdf = [{ y: 1000, h: 650 }];
+    c.localStorage.getItem = () => '1';
+    c.dottedHeight$$module$synpdf = 30;
+    c.$ = () => ({ offset: () => ({ top: 0 }), height: () => 500 });
+    c.cancelAnimationFrame = () => {};
+    c.requestAnimationFrame = callback => callback();
+    cursor.setTmargin();
+    assert.deepEqual(calls.at(-1), ['scroll', 1250, 1]);
+    c.localStorage.getItem = () => { throw new Error('Storage blocked'); };
+    cursor.setTmargin();
+    assert.deepEqual(calls.at(-1), ['scroll', 970, 1]);
 });
 
 test('the first two B presses record measures zero and one with their actual times', () => {
@@ -360,7 +416,7 @@ function bindGuidance(c) {
     const elements = new Map();
     function element(id) {
         if (!elements.has(id)) elements.set(id, {
-            textContent: '', hidden: false, disabled: false, dataset: {}, listeners: {},
+            textContent: '', hidden: false, disabled: false, dataset: {}, listeners: {}, style: {},
             classList: { toggle() {} }, getAttribute() { return null; },
             addEventListener(type, handler) { this.listeners[type] = handler; },
             querySelector() { return element('submit'); }
