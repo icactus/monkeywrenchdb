@@ -17,7 +17,7 @@ function setup({ paused = true, twoUp = false, scale = 1 } = {}) {
     });
     const notation = element();
     const scroller = { scrollTop: 0, scrollLeft: 100, clientWidth: 1000, clientHeight: 600,
-        appendChild() {},
+        clientTop: 0, getBoundingClientRect: () => ({ top: 100 }), appendChild() {},
         style: { 'scroll-behavior': 'smooth' },
         classList: { contains: cls => cls === 'two-up' && twoUp },
         scrollTo(options) {
@@ -94,6 +94,8 @@ function setup({ paused = true, twoUp = false, scale = 1 } = {}) {
         }
     });
     context.window = context;
+    context.innerHeight = 800;
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '../js/system-alignment.js'), 'utf8'), context);
     vm.runInContext(section('function knip$$module$synpdf(', 'function readPdfdoc$$module$synpdf('), context);
     vm.runInContext(section('Wijzer$$module$synpdf.prototype.time2x =', 'Wijzer$$module$synpdf.prototype.x2time ='), context);
     vm.runInContext(section('function refreshMetricGeometry$$module$synpdf(', 'function compPage$$module$synpdf('), context);

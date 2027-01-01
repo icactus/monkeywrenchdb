@@ -393,7 +393,6 @@ var opt$$module$synpdf, times_arr$$module$synpdf, offset_js$$module$synpdf, pdf_
     touch_tb$$module$synpdf,
     touch_moved$$module$synpdf = 0,
     touchDev$$module$synpdf = void 0,
-    dottedHeight$$module$synpdf = 30,
     m1_timer$$module$synpdf, spatium$$module$synpdf, deMaten$$module$synpdf = [],
     deTijden$$module$synpdf = [],
     demix$$module$synpdf, detix$$module$synpdf, lastSynced$$module$synpdf = -1,
@@ -1178,12 +1177,9 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
                 window.__twoUpPrevPage = curPage;
             }
 
-            // Keep the whole shaded box in view when it fits. Only override
-            // the guide and the top-edge clamp for oversized systems.
             if (followVertically) {
-                const alignedTop = updateSystemAlignment(measureBox, notationEl);
-                targetScrollTop = alignedTop ?? Math.max(0, Math.min(measureY,
-                    Math.max(targetScrollTop, measureY + Math.min(measureHeight, viewportHeight) - viewportHeight)));
+                const layout = updateSystemAlignment(measureBox, notationEl, measureScrollY - targetScrollTop);
+                targetScrollTop = layout.target;
             }
             if (measureLeft < targetScrollLeft + marginX) {
                 targetScrollLeft = Math.max(0, measureLeft - marginX);
@@ -1200,11 +1196,11 @@ Wijzer$$module$synpdf.prototype.time2x = function (scoreTime, isPlaybackUpdate) 
 };
 
 // The preview editor has no alignment settings and keeps the normal top guide.
-function updateSystemAlignment(measureBox, scroller) {
-    const target = document.getElementById('system-alignment')
-        ? SystemAlignment.target(SystemAlignment.get(), measureBox, scroller.clientHeight) : null;
-    setRollijnVisible(!scroller.classList.contains('two-up') && target === null);
-    return target;
+function updateSystemAlignment(measureBox, scroller, margin) {
+    const mode = document.getElementById('system-alignment') ? SystemAlignment.get() : 'top';
+    const layout = SystemAlignment.position(scroller, measureBox, margin, 1, mode);
+    setRollijnVisible(!scroller.classList.contains('two-up') && layout.showGuide);
+    return layout;
 }
 
 function setRollijnVisible(show) {
@@ -1238,9 +1234,9 @@ function initScoreSettings() {
         // Apply immediately, even when paused on an already highlighted measure.
         const scroller = deNot$$module$synpdf;
         const measure = deMaten$$module$synpdf[demix$$module$synpdf];
-        if (!msc_wz$$module$synpdf || !scroller || !measure || measure.h <= scroller.clientHeight) return;
-        const alignedTop = updateSystemAlignment(measure, scroller);
-        scrollNotationTo$$module$synpdf(alignedTop ?? measure.y, scroller.scrollLeft, true);
+        if (!msc_wz$$module$synpdf || !scroller || !measure || (measure.scrollH ?? measure.h) <= SystemAlignment.viewport(scroller).height) return;
+        const layout = updateSystemAlignment(measure, scroller, msc_wz$$module$synpdf.tmargin);
+        scrollNotationTo$$module$synpdf(layout.target, scroller.scrollLeft, true);
     }
     if (alignment) {
         applyAlignment();
@@ -1678,26 +1674,14 @@ Wijzer$$module$synpdf.prototype.changeOffset = function (offsetDelta) {
     }
 };
 
-Wijzer$$module$synpdf.prototype.setTmargin = function () {
+Wijzer$$module$synpdf.prototype.setTmargin = function (pointerY, preserveScroll = false) {
     const scroller = document.getElementById('notation-scroll');
-    const measureBox = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
-    const guide = document.getElementById('rollijn');
-    if (!scroller || !measureBox || !guide) return;
-
-    // The fixed guide uses viewport coordinates. Document offsets include the
-    // window scroll and must not be written back as a fixed CSS top.
-    const notationTop = scroller.getBoundingClientRect().top;
-    const guideTop = guide.getBoundingClientRect().top;
-    const height = dottedHeight$$module$synpdf;
-    const preferred = guideTop < notationTop ? 15 : guideTop - notationTop;
-    const inset = Math.max(0, Math.min(preferred, measureBox.y - height, scroller.clientHeight - 2 * height));
-    if (guideTop !== notationTop + inset) guide.style.top = (notationTop + inset) + 'px';
-    this.tmargin = height + inset;
-    const alignedTop = updateSystemAlignment(measureBox, scroller);
-    if (alignedTop !== null) {
-        doeRol$$module$synpdf(alignedTop, 1);
-    } else if (!scroller.classList.contains('two-up')) {
-        doeRol$$module$synpdf(measureBox.y - this.tmargin, 1);
+    const measure = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
+    if (!scroller || !measure) return;
+    this.tmargin = SystemAlignment.margin(scroller, measure, this.tmargin, 1, pointerY);
+    const layout = updateSystemAlignment(measure, scroller, this.tmargin);
+    if (!preserveScroll && (layout.tall || !scroller.classList.contains('two-up'))) {
+        doeRol$$module$synpdf(layout.target, 1);
     }
 };
 
@@ -1840,8 +1824,8 @@ function knip$$module$synpdf(canvas, pageMetricArray, cumulativeHeight, pageNum)
         let system = parsedPageMetricArr[systemIndex];
         let edgeLines = getSystemEdgeLines(system);
         let staff = edgeLines.cs;
-        var staffTopLine = staff[0];
-        var staffBottomLine = staff[staff.length - 1];
+        var staffTopLine = Math.min(edgeLines.left[0], edgeLines.right[0]);
+        var staffBottomLine = Math.max(edgeLines.left.at(-1), edgeLines.right.at(-1));
         var staffBarlineArr = pageBarlineArray[systemIndex];
         for (let barlineIndex = 0; barlineIndex < staffBarlineArr.length - 1; ++barlineIndex) {
             // Use absolute values for coordinates (negative = split marker)
@@ -1870,6 +1854,7 @@ function knip$$module$synpdf(canvas, pageMetricArray, cumulativeHeight, pageNum)
                     x: (measureLeftBarline * geometryScale),
                     y: (boxTop * geometryScale),
                     scrollY: (staffTopLine * geometryScale),
+                    scrollH: (staffBottomLine - staffTopLine) * geometryScale,
                     relativeY: ((boxTop - cumulativeHeight) * geometryScale),
                     w: ((measureRightBarline - measureLeftBarline) * geometryScale),
                     h: ((boxBottom - boxTop) * geometryScale),
@@ -1889,6 +1874,7 @@ function knip$$module$synpdf(canvas, pageMetricArray, cumulativeHeight, pageNum)
                 x: (measureLeftBarline * geometryScale),
                 y: (boxTop * geometryScale),
                 scrollY: (staffTopLine * geometryScale),
+                scrollH: (staffBottomLine - staffTopLine) * geometryScale,
                 relativeY: ((boxTop - cumulativeHeight) * geometryScale),
                 w: ((measureRightBarline - measureLeftBarline) * geometryScale),
                 h: ((boxBottom - boxTop) * geometryScale),
@@ -1931,6 +1917,7 @@ function addDummySys$$module$synpdf(geometryOnly) {
         x: lastMeasure.x + lastMeasure.w,
         y: lastMeasure.y,
         scrollY: (typeof lastMeasure.scrollY === "number") ? lastMeasure.scrollY : lastMeasure.y,
+        scrollH: lastMeasure.scrollH,
         w: 2,
         h: lastMeasure.h,
         page: lastMeasure.page   // <-- keep the dummy on the correct page
@@ -1945,7 +1932,7 @@ function addDummySys$$module$synpdf(geometryOnly) {
         t: deTijden$$module$synpdf[timelineIndex - 1].t + 2,
         mix: timelineIndex
     });
-    $("#notation-scroll").append('<div id="leeg" style="height:' + bottomSpace$$module$synpdf +
+    $("#notation-scroll").append('<div id="leeg" style="grid-column:1/-1;height:' + bottomSpace$$module$synpdf +
         'px">&nbsp;</div>');
     msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin()
 }
@@ -2011,6 +1998,7 @@ function readPdfdoc$$module$synpdf(loadParams, attempt) {
             try { resizePageFitToHeight(); } finally { window.__TwoUpAllowScaleOnce = prev; }
         } else if (!window.twoUpMode && !window.__didInitialOneUpFit && typeof resizePageFitToWidth === 'function') {
             resizePageFitToWidth();
+            msc_wz$$module$synpdf?.setTmargin();
             window.__didInitialOneUpFit = true;
         }
         // Snap immediately to any deferred seek / mid-piece part switch target
@@ -3949,6 +3937,7 @@ function compPage$$module$synpdf(canvas, pageNum, cumulativeHeight) {
     if (!window.twoUpMode && pageNum === 1 && !window.__didInitialOneUpFit && !deferJump) {
         requestAnimationFrame(() => {
             resizePageFitToWidth();         // now measures scroller.clientWidth
+            msc_wz$$module$synpdf?.setTmargin();
             window.__didInitialOneUpFit = true;
         });
     }
@@ -4104,7 +4093,6 @@ function startIntf$$module$synpdf(canvas) {
     $("#rollijn")
         .off("mousedown.synpdfRollijn touchstart.synpdfRollijn")
         .on("mousedown.synpdfRollijn touchstart.synpdfRollijn", lijn_shift$$module$synpdf);
-    opt$$module$synpdf.offrol && $("#rollijn").css("top", opt$$module$synpdf.offrol);
     doresize$$module$synpdf = 0;
 
     // Show favorite and annotation buttons now that toolbar is created
@@ -4377,10 +4365,7 @@ function lijn_shift$$module$synpdf(startEvent) {
     $("#rollijn").toggleClass("rolgroen");
     var dragTarget = isTouch ? $("#rollijn") : $("body");
     dragTarget.on(isTouch ? "touchmove" : "mousemove", function (moveEvent) {
-        $("#notation-scroll").offset();
-        opt$$module$synpdf.offrol = (100 * ((isTouch ? moveEvent.originalEvent.touches[0].clientY : moveEvent.clientY) - dottedHeight$$module$synpdf / 2) / document.body.clientHeight).toFixed(2) + "%";
-        $("#rollijn").css("top", opt$$module$synpdf.offrol);
-        msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin()
+        msc_wz$$module$synpdf?.setTmargin(isTouch ? moveEvent.originalEvent.touches[0].clientY : moveEvent.clientY);
     });
     dragTarget.on(isTouch ? "touchend" : "mouseup", function (endEvent) {
         dragTarget.off("mousemove touchmove mouseup touchend");
@@ -4712,6 +4697,7 @@ function toggleTwoUpMode(on = !window.twoUpMode) {
 $(document).ready(function () {
     deNot$$module$synpdf = document.getElementById("notation-scroll");
     initScoreSettings();
+    SystemAlignment.watch(deNot$$module$synpdf, preserve => msc_wz$$module$synpdf?.setTmargin(null, preserve));
     bodyWidth$$module$synpdf = $("body").prop("clientWidth");
     initPreload$$module$synpdf()
     phoneCheck = isPhone();

@@ -59,8 +59,8 @@ if ($yubsyncTutorial) {
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
     <script src="/js/part-jumps.js?v=12"></script>
-    <script src="/js/system-alignment.js?v=1"></script>
-    <script src="synpdf-full-yubsync2.js?v=89"></script>
+    <script src="/js/system-alignment.js?v=2"></script>
+    <script src="synpdf-full-yubsync2.js?v=90"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>
     <style>
@@ -251,13 +251,20 @@ if ($yubsyncTutorial) {
             opacity: 1;
         }
 
+        /* The scroll extension is in screen pixels, outside the zoomed PDF. */
+        #notation::after {
+            content: "";
+            display: block;
+            height: var(--score-tail-space, 0px);
+        }
+
         #rollijn {
             /* Score line cursor - keep */
             position: fixed;
             height: 0px;
             width: 1%;
             z-index: 1;
-            top: 50%;
+            top: 0;
         }
 
         /*can't do hidden position because needed for calcs*/
@@ -1262,7 +1269,7 @@ if ($yubsyncTutorial) {
     <?php if (!$yubsyncTutorial): ?>
     <script src="/js/yubsync-piece-search.js?v=1"></script>
     <script src="yubsync-live-edit.js?v=19"></script>
-    <script src="yubsync-progress.js?v=5"></script>
+    <script src="yubsync-progress.js?v=6"></script>
     <?php endif; ?>
     <?php endif; ?>
     <?php $siteInformationIncludeHelp = false; require $yubsyncSiteRoot . '/site-information.php'; ?>

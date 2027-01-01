@@ -328,12 +328,11 @@ var msc_VERSION$$module$synpdf = 182,
     rendering$$module$synpdf = 0,
     doresize$$module$synpdf = 0,
     resizeTimer$$module$synpdf = -1,
-    gFac$$module$synpdf, mediaFnm$$module$synpdf, pdfFnm$$module$synpdf, scoreFnm$$module$synpdf, tixlb_score$$module$synpdf, bottomSpace$$module$synpdf = 500,
+    gFac$$module$synpdf, mediaFnm$$module$synpdf, pdfFnm$$module$synpdf, scoreFnm$$module$synpdf, tixlb_score$$module$synpdf,
     annot_fontpx$$module$synpdf = 32,
     touch_tb$$module$synpdf,
     touch_moved$$module$synpdf = 0,
     touchDev$$module$synpdf = void 0,
-    dottedHeight$$module$synpdf = 30,
     m1_timer$$module$synpdf, spatium$$module$synpdf, deMaten$$module$synpdf = [],
     deTijden$$module$synpdf = [],
     demix$$module$synpdf, detix$$module$synpdf, lastSynced$$module$synpdf = -1,
@@ -458,6 +457,7 @@ function Wijzer$$module$synpdf(a, b, c, d) {
     this.width = b.width;
     this.$cvs = $(b);
     $("#notation").empty();
+    deNot$$module$synpdf.style.removeProperty('--score-tail-space');
     this.atag = $('<div id="atag" style="display:none; position:absolute; color:red; margin-top:-1.5em; font-size:1.5em;"></div>');
     $("#notation").append(this.atag);
     this.btag = $('<div id="btag" style="display:none; position:absolute; color:red; margin-top:-1.5em; font-size:1.5em;"></div>');
@@ -590,7 +590,8 @@ Wijzer$$module$synpdf.prototype.time2x = function (a) {
             if (c = deMaten$$module$synpdf[demix$$module$synpdf]) {
                 opt$$module$synpdf.lncsr &&
                     b < deTijden$$module$synpdf.length - 1 ? (b = deTijden$$module$synpdf[b + 1], a = c.x + c.w * (a - d.t) / (b.t - d.t), d = 6) : (a = c.x, d = c.w);
-                if (a == xcurprev$$module$synpdf && c.y == ycurprev$$module$synpdf) break;
+                const systemY = c.scrollY ?? c.y;
+                if (a == xcurprev$$module$synpdf && systemY == ycurprev$$module$synpdf) break;
                 xcurprev$$module$synpdf = a;
                 //Removing from simple UI version
                 // document.getElementById('detix-box').innerHTML = `<h3>detix: ${detix$$module$synpdf}</h3>`;
@@ -600,10 +601,10 @@ Wijzer$$module$synpdf.prototype.time2x = function (a) {
                 b.top = c.y + "px";
                 b.width = d + "px";
                 b.height = c.h + "px";
-                if (c.y != ycurprev$$module$synpdf) {
+                if (systemY != ycurprev$$module$synpdf) {
                     doeRol$$module$synpdf(systemScrollTarget$$module$synpdf(c, this.tmargin), 0);
                 }
-                ycurprev$$module$synpdf = c.y;
+                ycurprev$$module$synpdf = systemY;
                 this.showSyncInfo();
                 break
             }
@@ -883,26 +884,19 @@ Wijzer$$module$synpdf.prototype.startSync = function () {
         a.mix < deMaten$$module$synpdf.length - 1 && playPause2$$module$synpdf(!1, a.t + TOFF$$module$synpdf + offset$$module$synpdf);
     }
 };
-Wijzer$$module$synpdf.prototype.setTmargin = function () {
+Wijzer$$module$synpdf.prototype.setTmargin = function (pointerY, preserveScroll = false) {
     if (window.YubSyncLiveEdit?.active) return;
-    var a = $("#notation").offset().top,
-        b = $("#rollijn").offset().top;
-    b < a && (b = a + 15, $("#rollijn").css("top", b + "px"));
-    var c = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
-    if (!c) { this.tmargin = 0; return; }
-    var viewScale = getPdfViewScale$$module$synpdf();
-    b > c.y * viewScale + a && (b = a + c.y * viewScale - dottedHeight$$module$synpdf, $("#rollijn").css("top", b + "px"));
-    var d = $("#notation").height();
-    b + 2 * dottedHeight$$module$synpdf > a + d && (b = a + d - 2 * dottedHeight$$module$synpdf, $("#rollijn").css("top", b + "px"));
-    this.tmargin = (dottedHeight$$module$synpdf + b - a) / viewScale;
-    var target = Math.max(0, systemScrollTarget$$module$synpdf(c, this.tmargin));
-    var cur = (deNot$$module$synpdf && deNot$$module$synpdf.scrollTop) || 0;
+    const measure = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
+    if (!measure) return;
+    const scale = getPdfViewScale$$module$synpdf();
+    this.tmargin = SystemAlignment.margin(deNot$$module$synpdf, measure, this.tmargin, scale, pointerY);
+    const target = systemScrollTarget$$module$synpdf(measure, this.tmargin);
     cancelAnimationFrame(this.__stm_raf || 0);
-    if (Math.round(target * viewScale) === cur) return;
+    if (preserveScroll || Math.round(target * scale) === deNot$$module$synpdf.scrollTop) return;
     this.__stm_raf = requestAnimationFrame(function () {
         // Playback may have reached another system while layout settled.
         const current = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
-        if (current?.y === c.y) doeRol$$module$synpdf(target, 1);
+        if (current === measure) doeRol$$module$synpdf(target, 1);
     });
 };
 
@@ -1052,53 +1046,44 @@ function toggleSystemAlignment$$module$synpdf() {
 
     // Keep manual scrolling on fitting systems. On tall ones, move the viewport
     // immediately without seeking or waiting for playback to change systems.
-    const height = deNot$$module$synpdf.clientHeight;
-    if (!height || measure.h * getPdfViewScale$$module$synpdf() <= height) return;
+    const { height } = SystemAlignment.viewport(deNot$$module$synpdf);
+    if (!height || (measure.scrollH ?? measure.h) * getPdfViewScale$$module$synpdf() <= height) return;
     cancelAnimationFrame(cursor.__stm_raf || 0);
     const target = systemScrollTarget$$module$synpdf(measure, cursor.tmargin);
     doeRol$$module$synpdf(Math.max(0, target), 1);
 }
 
 function systemScrollTarget$$module$synpdf(measure, topMargin) {
-    const mode = SystemAlignment.get();
+    const scroller = deNot$$module$synpdf;
     const scale = getPdfViewScale$$module$synpdf();
-    const viewportHeight = deNot$$module$synpdf.clientHeight;
-    const target = SystemAlignment.target(mode, measure, viewportHeight, scale);
+    const layout = SystemAlignment.position(scroller, measure, topMargin, scale);
+    // At the end of a short PDF the browser can clamp even a fitting system
+    // below the guide. Extend the scroll range only by the missing distance.
+    const lastPage = scroller.querySelector('canvas:last-of-type');
+    if (lastPage && !window.YubSyncTutorial) {
+        const pageEnd = lastPage.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top
+            - scroller.clientTop + scroller.scrollTop;
+        const extra = Math.max(0, Math.ceil(layout.target * scale + scroller.clientHeight - pageEnd));
+        scroller.style.setProperty('--score-tail-space', extra + 'px');
+    }
     const guide = document.getElementById('rollijn');
-    if (guide) guide.style.visibility = target === null ? 'visible' : 'hidden';
-    if (target !== null) return target;
-
-    // Preserve the guide position unless it would push a fitting system out of view.
-    if (mode !== 'top' && viewportHeight > 0) topMargin = Math.min(topMargin, viewportHeight / scale - measure.h);
-    return measure.y - topMargin;
+    if (guide) guide.style.visibility = layout.showGuide ? 'visible' : 'hidden';
+    return layout.target;
 }
 
-function doeRol$$module$synpdf(a, b) {
+function doeRol$$module$synpdf(target, instant) {
     if (disableScrollingCheck === 1) return;
-
-    if (0 > a) {
-        a = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
-        deNot$$module$synpdf.scrollTop = 0;
-        $("#rollijn").css("top", a.y * getPdfViewScale$$module$synpdf() + $("#notation").offset().top - dottedHeight$$module$synpdf - 1);
-        msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin();
+    const top = Math.max(0, Math.round(target * getPdfViewScale$$module$synpdf()));
+    if (deNot$$module$synpdf.scrollTop === top) return;
+    if (hasSmooth$$module$synpdf) {
+        deNot$$module$synpdf.style["scroll-behavior"] = instant ? "auto" : "smooth";
+    }
+    if (instant || hasSmooth$$module$synpdf) {
+        deNot$$module$synpdf.scrollTop = top;
     } else {
-        a = Math.round(a * getPdfViewScale$$module$synpdf());
-        if (deNot$$module$synpdf.scrollTop != a) {
-            if (hasSmooth$$module$synpdf) {
-                deNot$$module$synpdf.style["scroll-behavior"] = b ? "auto" : "smooth";
-            }
-            if (b || hasSmooth$$module$synpdf) {
-                deNot$$module$synpdf.scrollTop = a;
-            } else {
-                $(deNot$$module$synpdf).animate({
-                    scrollTop: a
-                });
-            }
-        }
+        $(deNot$$module$synpdf).animate({ scrollTop: top });
     }
 }
-
-
 
 function toggleScoreBtn$$module$synpdf() {
     var a = $("#pdflbl"),
@@ -1152,17 +1137,18 @@ function knip$$module$synpdf(a, b, c) {
     }
     var e;
     for (e = 0; e < d.length; ++e) {
-        var f = d[e].cs;
-        var g = f[0];
-        var p = f[f.length - 1];
+        const leftEdge = verticalBounds(d[e], d[e].xs?.x1);
+        const rightEdge = verticalBounds(d[e], d[e].xs?.x2);
+        const scrollY = Math.min(leftEdge.top, rightEdge.top);
+        const scrollH = Math.max(leftEdge.bottom, rightEdge.bottom) - scrollY;
         var m = b[e];
-        for (f = 0; f < m.length - 1; ++f) {
+        for (var f = 0; f < m.length - 1; ++f) {
             // Use absolute values for coordinates (negative = split marker)
             var n = Math.abs(m[f]);
             var l = Math.abs(m[f + 1]);
             var leftBounds = verticalBounds(d[e], n), rightBounds = verticalBounds(d[e], l);
-            g = Math.min(leftBounds.top, rightBounds.top);
-            p = Math.max(leftBounds.bottom, rightBounds.bottom);
+            const g = Math.min(leftBounds.top, rightBounds.top);
+            const p = Math.max(leftBounds.bottom, rightBounds.bottom);
 
             // If LEFT barline is negative, this is a continuation segment
             // Add it to the previous measure's linkedBoxes instead of creating new entry
@@ -1175,6 +1161,7 @@ function knip$$module$synpdf(a, b, c) {
                     page: Number(a.dataset?.pdfPage),
                     x: n,
                     y: g,
+                    scrollY, scrollH,
                     w: l - n,
                     h: p - g
                 });
@@ -1188,6 +1175,7 @@ function knip$$module$synpdf(a, b, c) {
                 page: Number(a.dataset?.pdfPage),
                 x: n,
                 y: g,
+                scrollY, scrollH,
                 w: l - n,
                 h: p - g,
                 split: isSplit
@@ -1225,6 +1213,7 @@ function addDummySys$$module$synpdf() {
         page: a.page,
         x: a.x + a.w,
         y: a.y,
+        scrollY: a.scrollY, scrollH: a.scrollH,
         w: 2,
         h: a.h
     });
@@ -1233,8 +1222,6 @@ function addDummySys$$module$synpdf() {
         t: deTijden$$module$synpdf[a - 1].t + 2,
         mix: a
     });
-    // $("#notation").append('<div id="leeg" style="height:' + bottomSpace$$module$synpdf +
-    //     'px">&nbsp;</div>');
     msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin();
     if (startSyncOnLoad$$module$synpdf && !rendering$$module$synpdf && msc_wz$$module$synpdf) {
         startSyncOnLoad$$module$synpdf = false;
@@ -1450,15 +1437,21 @@ function goPage$$module$synpdf() {
             data.pageOffset = Number(data.pageOffset) + delta;
         }
         for (const box of deMaten$$module$synpdf) {
-            if (box.page > number) box.y += delta;
+            if (box.page > number) {
+                box.y += delta;
+                box.scrollY += delta;
+            }
             for (const linked of box.linkedBoxes || []) {
-                if (linked.page > number) linked.y += delta;
+                if (linked.page > number) {
+                    linked.y += delta;
+                    linked.scrollY += delta;
+                }
             }
         }
         const current = deMaten$$module$synpdf[demix$$module$synpdf];
         if (current?.page > number) {
             msc_wz$$module$synpdf.maatloper[0].style.top = current.y + 'px';
-            ycurprev$$module$synpdf = current.y;
+            ycurprev$$module$synpdf = current.scrollY ?? current.y;
         }
         if (repMaten$$module$synpdf.length) msc_wz$$module$synpdf.drawRepTokens();
         if (above) deNot$$module$synpdf.scrollTop = top + delta * scale;
@@ -1772,7 +1765,6 @@ function startIntf$$module$synpdf(a) {
     msc_wz$$module$synpdf = new Wijzer$$module$synpdf(times$$module$synpdf, a, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.line : 0, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.time_ix : 1);
     $("#wait").css("display", "none");
     $("#rollijn").on("mousedown touchstart", lijn_shift$$module$synpdf);
-    opt$$module$synpdf.offrol && $("#rollijn").css("top", opt$$module$synpdf.offrol);
     doresize$$module$synpdf = 0;
     setTimeout(setLoop$$module$synpdf,
         0)
@@ -2469,10 +2461,7 @@ function lijn_shift$$module$synpdf(a) {
     $("#rollijn").toggleClass("rolgroen");
     var c = b ? $("#rollijn") : $("body");
     c.on(b ? "touchmove" : "mousemove", function (a) {
-        $("#notation").offset();
-        opt$$module$synpdf.offrol = (100 * ((b ? a.originalEvent.touches[0].clientY : a.clientY) - dottedHeight$$module$synpdf / 2) / document.body.clientHeight).toFixed(2) + "%";
-        $("#rollijn").css("top", opt$$module$synpdf.offrol);
-        msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin()
+        msc_wz$$module$synpdf?.setTmargin(b ? a.originalEvent.touches[0].clientY : a.clientY);
     });
     c.on(b ? "touchend" : "mouseup", function (a) {
         c.off("mousemove touchmove mouseup touchend");
@@ -3425,6 +3414,7 @@ function setFullscreen$$module$synpdf() {
 }
 $(document).ready(function () {
     deNot$$module$synpdf = document.getElementById("notation");
+    SystemAlignment.watch(deNot$$module$synpdf, preserve => msc_wz$$module$synpdf?.setTmargin(null, preserve));
     hasSmooth$$module$synpdf = CSS.supports("scroll-behavior", "smooth");
     bodyWidth$$module$synpdf = $("body").prop("clientWidth");
     msc_preload$$module$synpdf() || resetIntf$$module$synpdf(!0);

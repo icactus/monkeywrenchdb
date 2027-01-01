@@ -76,7 +76,7 @@ function browser({ storage = new Map(), restore = true, restoreError = false, st
         yubsyncMetricContext: { metricArrId: 252, pdfFile: '71-39.pdf', pieceId: '71', partId: '39', metrics },
         yubsyncLoadedVideoId: 'abcdefghijk', opt$$module$synpdf: { yubvid: 'abcdefghijk', synbox: true },
         rendering$$module$synpdf: 0, startSyncOnLoad$$module$synpdf: false,
-        msc_wz$$module$synpdf: { cursorTime: 0, paused: false },
+        msc_wz$$module$synpdf: { cursorTime: 0, paused: false, setTmargin() { notation.scrollTop = 55; } },
         yubchk$$module$synpdf: true, elmed$$module$synpdf: player, pdfDoc$$module$synpdf: { numPages: 1 },
         deMetriek$$module$synpdf: metrics, deTijden$$module$synpdf: [], lastSynced$$module$synpdf: -1,
         detix$$module$synpdf: -1, demix$$module$synpdf: -1, offset$$module$synpdf: 0, repMaten$$module$synpdf: []
@@ -105,7 +105,7 @@ function browser({ storage = new Map(), restore = true, restoreError = false, st
         c.msc_wz$$module$synpdf.cursorTime = time;
         return c.YubSyncProgress.save();
     }
-    return { c, storage, status, prompts, writes, seeks, fields, stamp, flush, events, documentEvents,
+    return { c, notation, storage, status, prompts, writes, seeks, fields, stamp, flush, events, documentEvents,
         saved: () => JSON.parse(storage.get(keyFor(252, 'abcdefghijk')) || 'null'),
         poll: () => polls.forEach(fn => fn()), media: time => { mediaTime = time; } };
 }
@@ -174,17 +174,21 @@ test('unchanged polling and keyboard checks do not rewrite the same draft', () =
 });
 
 test('score and video switches save separate drafts and offer recovery only for the matching selection', () => {
-    const h = browser(); h.stamp(0);
+    const h = browser();
+    h.notation.scrollTop = 170;
+    h.stamp(0);
     h.events['yubsync:before-video-load']();
     h.c.opt$$module$synpdf.yubvid = h.c.yubsyncLoadedVideoId = 'lmnopqrstuv';
     h.events['yubsync:video-ready'](); h.flush();
     assert.equal(h.prompts.length, 0);
+    assert.equal(h.notation.scrollTop, 55, 'a fresh video aligns the opening system');
     h.stamp(0);
     assert.equal(h.storage.size, 2);
     h.events['yubsync:before-video-load']();
     h.c.opt$$module$synpdf.yubvid = h.c.yubsyncLoadedVideoId = 'abcdefghijk';
     h.events['yubsync:video-ready'](); h.flush();
     assert.equal(h.prompts.length, 1);
+    assert.equal(h.notation.scrollTop, 170, 'a resumed draft retains its saved position');
     assert.equal(h.storage.size, 2);
 });
 

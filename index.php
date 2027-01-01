@@ -618,10 +618,10 @@ if ($hasInitialRecordingTarget) {
     <script src="js/favorites-manager.js?v=3"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=12"></script>
-    <script src="js/system-alignment.js?v=1"></script>
-    <script src="stripped-synpdf.js?v=373"></script>
+    <script src="js/system-alignment.js?v=2"></script>
+    <script src="stripped-synpdf.js?v=374"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=301"></script>
+    <script src="stripped-synpdf-extras.js?v=302"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
     <script src="js/homepage.js?v=31"></script>
     <script src="js/player-pane.js?v=4"></script>

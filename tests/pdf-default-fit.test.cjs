@@ -18,7 +18,7 @@ for (const { outerWidth, scrollbarWidth, viewportWidth } of [
 ]) {
     test(`each new part fits after layout at viewport width ${viewportWidth}`, () => {
         let canvases = [];
-        const frames = [];
+        const frames = [], alignedWidths = [];
         const scroller = {
             get clientWidth() { return Math.floor(outerWidth - (canvases.length ? scrollbarWidth : 0)); },
             querySelector: () => canvases[0],
@@ -32,7 +32,7 @@ for (const { outerWidth, scrollbarWidth, viewportWidth } of [
             deMetriek$$module$synpdf: [outerWidth, { cxs: [] }, { cxs: [] }],
             pageStfIx$$module$synpdf: [], Cs$$module$synpdf: [], deMaten$$module$synpdf: [],
             demix$$module$synpdf: 0, observer: null, newInstrumentTime2xFlag: 0,
-            msc_wz$$module$synpdf: { cursorTime: 0 }, kliklang$$module$synpdf() {},
+            msc_wz$$module$synpdf: { cursorTime: 0, setTmargin() { alignedWidths.push(canvases[0].style.width); } }, kliklang$$module$synpdf() {},
             knip$$module$synpdf: canvas => canvas,
             refreshCurrentMeasureHighlightAfterResize() {},
             $: () => ({ append: canvas => canvases.push(canvas), on() {} }),
@@ -59,6 +59,7 @@ for (const { outerWidth, scrollbarWidth, viewportWidth } of [
                 while (frames.length) frames.shift()();
             }
             assert.equal(canvases.length, 2);
+            assert.equal(alignedWidths[part], canvases[0].style.width, 'align after the initial width fit');
             for (const canvas of canvases) {
                 const width = parseFloat(canvas.style.width);
                 assert.ok(width <= scroller.clientWidth, `part ${part}, ${width}px exceeds the ${scroller.clientWidth}px pane`);

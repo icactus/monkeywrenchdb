@@ -137,6 +137,9 @@
         window.YubSyncLiveEdit.restoreProgress({ times: [], repeats: [], offset: 0, lastSynced: -1,
             detix: -1, demix: -1, cursor: 0, sync: true, scrollTop: 0, scrollLeft: 0,
             windowX: 0, windowY: 0 }, get('deMetriek'), editor);
+        // Restoring a blank timeline resets scrollTop. Reapply the first system
+        // before any saved draft restores its own scroll position.
+        get('msc_wz').setTmargin();
         get('elmed').pauseVideo(); get('elmed').seekTo(0, true); get('msc_wz').paused = true;
     }
     function check() {

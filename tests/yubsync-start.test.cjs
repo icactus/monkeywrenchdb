@@ -17,14 +17,14 @@ function setup({ sync = true, pending = false, confirm = true } = {}) {
     const calls = [];
     const jq = { blur() {}, css() { return this; }, attr() { return this; }, html() { return this; }, toggle() { return this; }, prop(key, value) { calls.push([key, value]); return this; } };
     const c = vm.createContext({
-        window: { confirm(message) { calls.push(['confirm', message]); return confirm; } }, $: selector => Object.assign(Object.create(jq), {
+        window: { innerHeight: 900, confirm(message) { calls.push(['confirm', message]); return confirm; } }, $: selector => Object.assign(Object.create(jq), {
             toggle(value) { calls.push(['toggle', selector, value]); return this; },
             hide() { calls.push(['hide', selector]); return this; },
             val(value) { calls.push(['value', selector, value]); return this; }
         }),
         Wijzer$$module$synpdf: function () {},
         document: { getElementById() { return null; } }, localStorage: { getItem() { return null; } },
-        deNot$$module$synpdf: { clientHeight: 500 },
+        deNot$$module$synpdf: { clientHeight: 500, clientTop: 0, querySelector: () => null, getBoundingClientRect: () => ({ top: 0 }) },
         opt$$module$synpdf: { synbox: +sync, lastSynced: -1 },
         startSyncOnLoad$$module$synpdf: pending, rendering$$module$synpdf: 0,
         deTijden$$module$synpdf: [], deMaten$$module$synpdf: [], Cs$$module$synpdf: [],
@@ -233,7 +233,7 @@ test('sync follows the saved bottom preference at zoom, preserving manual scroll
     assert.equal(score.scrollTop, Math.round((1900 - cursor.tmargin) * 1.25));
     c.localStorage.getItem = () => '0';
     cursor.time2x(4);
-    assert.equal(score.scrollTop, Math.round((700 - cursor.tmargin) * 1.25));
+    assert.equal(score.scrollTop, 875, 'Top aligns the first staff even with a low guide');
 });
 
 test('T realigns the playing system at zoom without changing the timeline or seeking', () => {
@@ -258,7 +258,7 @@ test('T realigns the playing system at zoom without changing the timeline or see
     assert.equal(stored.get('systemAlignment'), 'bottom');
     press();
     assert.equal(stored.get('systemAlignment'), 'top');
-    assert.deepEqual(calls, [['scroll', 740, 1], ['scroll', 860, 1], ['scroll', 670, 1]]);
+    assert.deepEqual(calls, [['scroll', 740, 1], ['scroll', 860, 1], ['scroll', 700, 1]]);
     assert.equal(c.msc_wz$$module$synpdf.paused, false);
     assert.equal(c.detix$$module$synpdf, 1);
     assert.deepEqual(clone(c.deTijden$$module$synpdf), before);
@@ -275,15 +275,13 @@ test('layout changes retain bottom alignment and fall back to the top guide if s
     delete cursor.setTmargin;
     c.deMaten$$module$synpdf = [{ y: 1000, h: 650 }];
     c.localStorage.getItem = () => '1';
-    c.dottedHeight$$module$synpdf = 30;
-    c.$ = () => ({ offset: () => ({ top: 0 }), height: () => 500 });
     c.cancelAnimationFrame = () => {};
     c.requestAnimationFrame = callback => callback();
     cursor.setTmargin();
     assert.deepEqual(calls.at(-1), ['scroll', 1250, 1]);
     c.localStorage.getItem = () => { throw new Error('Storage blocked'); };
     cursor.setTmargin();
-    assert.deepEqual(calls.at(-1), ['scroll', 970, 1]);
+    assert.deepEqual(calls.at(-1), ['scroll', 1000, 1]);
 });
 
 test('the first two B presses record measures zero and one with their actual times', () => {
@@ -699,4 +697,65 @@ test('line, page and shift-wheel input retain their scrolling behavior', () => {
     const event = wheel({ deltaY: 100, ctrlKey: true });
     assert.equal(event.prevented, true);
     assert.equal(score.scrollTop, 348, 'the existing Ctrl-wheel zoom guard does not move the score');
+});
+
+test('a zoomed opening system uses only the visible score area in every alignment mode', () => {
+    const { c, calls } = setup();
+    const cursor = c.msc_wz$$module$synpdf;
+    delete cursor.setTmargin;
+    const guide = { style: { top: '50%' } };
+    c.document.getElementById = id => id === 'rollijn' ? guide : null;
+    c.cancelAnimationFrame = () => {};
+    c.requestAnimationFrame = callback => callback();
+    c.window.YubSyncViewZoom = { scale: 1.25 };
+    c.window.scrollY = 100;
+    c.window.innerHeight = 650;
+    c.deNot$$module$synpdf.getBoundingClientRect = () => ({ top: 200 });
+    c.demix$$module$synpdf = -1;
+    const first = { y: 200, h: 352 };
+    c.deMaten$$module$synpdf = [first];
+    for (const mode of ['top', 'middle', 'bottom']) {
+        c.localStorage.getItem = () => mode;
+        cursor.tmargin = 0;
+        first.h = 352;
+        cursor.setTmargin();
+        assert.deepEqual(calls.at(-1), ['scroll', 192, 1], '440px of score leaves 10px for the guide');
+        assert.equal(guide.style.top, '200px');
+        assert.equal(guide.style.height, '10px');
+        assert.equal(guide.style.visibility, 'visible');
+        first.h = 360;
+        cursor.startSync();
+        assert.deepEqual(calls.at(-1), ['scroll', 200, 1], 'exact fit leaves no gap');
+        first.h = 400;
+        cursor.setTmargin();
+        assert.deepEqual(calls.at(-1), ['scroll', { top: 200, middle: 220, bottom: 320 }[mode], 1]);
+    }
+});
+
+test('a sloped YubSync system fits both ends and does not move between measures', () => {
+    const { c, calls } = setup();
+    c.knip$$module$synpdf({}, { cxs: [{ cs: [110, 580], csl: [100, 570], csr: [120, 590],
+        xs: { x1: 50, x2: 950 } }], bxs: [[50, 500, 950]] }, 0);
+    c.deTijden$$module$synpdf = [{ mix: 0, t: 0 }, { mix: 1, t: 2 }];
+    c.msc_wz$$module$synpdf.time2x(0);
+    c.msc_wz$$module$synpdf.time2x(2);
+    assert.deepEqual(calls.filter(call => call[0] === 'scroll'), [['scroll', 90, 0]]);
+});
+
+test('a short last page gets only the scroll space needed for the active system at zoom', () => {
+    const { c } = setup();
+    const score = c.deNot$$module$synpdf;
+    c.window.YubSyncViewZoom = { scale: 1.25 };
+    score.scrollTop = 300;
+    score.getBoundingClientRect = () => ({ top: 90 });
+    score.querySelector = () => ({ getBoundingClientRect: () => ({ bottom: 90 + 1000 - score.scrollTop }) });
+    score.style = { setProperty(key, value) { this[key] = value; } };
+    const position = c.systemScrollTarget$$module$synpdf;
+    position({ y: 600, h: 200 }, 36);
+    assert.equal(score.style['--score-tail-space'], '205px');
+    c.localStorage.getItem = () => 'bottom';
+    position({ y: 300, h: 480 }, 36);
+    assert.equal(score.style['--score-tail-space'], '75px', 'the PDF already provides 25px of the bottom gap');
+    position({ y: 100, h: 100 }, 36);
+    assert.equal(score.style['--score-tail-space'], '0px');
 });

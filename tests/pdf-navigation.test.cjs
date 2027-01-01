@@ -21,7 +21,7 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
     const classes = new Set(twoUp ? ['two-up'] : []);
     const timers = new Set();
     const scroller = {
-        style: {}, clientWidth: 1000, clientHeight: 500,
+        style: {}, clientWidth: 1000, clientHeight: 500, clientTop: 0,
         getBoundingClientRect: () => ({ top: 0 }),
         classList: {
             contains: value => classes.has(value),
@@ -57,11 +57,10 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
         offset: () => ({ top: 0 }), height: () => scroller.clientHeight
     };
     const context = vm.createContext({
-        console, window: { addEventListener: alignment.addEventListener },
+        console, window: { innerHeight: 900, addEventListener: alignment.addEventListener },
         setTimeout(fn) { timers.add(fn); return fn; },
         clearTimeout(fn) { timers.delete(fn); },
         localStorage: { getItem: key => storage.get(key), setItem: (key, value) => storage.set(key, value) },
-        dottedHeight$$module$synpdf: 30,
         document: {
             body: { classList: { contains: () => true } }, activeElement: null,
             getElementById(id) {
@@ -536,4 +535,60 @@ test('playing through a mobile pinch redraws the highlight without following it 
     h.finish();
     assert.ok(scroller.scrollLeft > 0, 'horizontal following resumes after cancellation');
     assert.equal(scroller.scrollTop, 1550);
+});
+
+test('the guide tracks the visible score as the desktop heading scrolls away and returns', () => {
+    const h = setup({ storage: new Map([['systemAlignment', 'bottom']]) });
+    const { context, cursor, scroller, guide } = h;
+    let top = 180;
+    scroller.getBoundingClientRect = () => ({ top });
+    context.demix$$module$synpdf = 0;
+    context.deMaten$$module$synpdf[0].h = 550;
+    context.ResizeObserver = class {
+        constructor(callback) { context.resize = callback; }
+        observe(element) { assert.equal(element, scroller); }
+    };
+    vm.runInContext('SystemAlignment.watch(deNot$$module$synpdf, keep => msc_wz$$module$synpdf.setTmargin(null, keep))', context);
+    cursor.tmargin = 0;
+    cursor.setTmargin();
+    assert.equal(bottomGap(h), 100);
+    top -= 100;
+    scroller.clientHeight += 100;
+    context.window.scroll();
+    assert.equal(scroller.scrollTop, 455);
+    assert.equal(guide.style.top, '95px');
+    assert.equal(guide.style.visibility, 'visible');
+    cursor.setTmargin(320);
+    assert.equal(bottomGap(h), 0, 'dragging down cannot cut off the bottom staff');
+    assert.equal(guide.style.top, '100px');
+    top += 100;
+    scroller.clientHeight -= 100;
+    context.resize();
+    assert.equal(bottomGap(h), 100);
+    scroller.scrollTop = 800;
+    scroller.clientHeight += 100;
+    context.resize();
+    assert.equal(scroller.scrollTop, 800, 'manual scrolling survives a change in header height');
+});
+
+test('the initial website guide rises for a near fit, including a sloped system after scaling', () => {
+    const { context, cursor, guide, scroller } = setup();
+    const extras = fs.readFileSync(path.join(__dirname, '../stripped-synpdf-extras.js'), 'utf8');
+    vm.runInContext(section('function knip$$module$synpdf(', 'function addDummySys$$module$synpdf('), context);
+    vm.runInContext(extras.slice(extras.indexOf('function scaleNestedArray('), extras.indexOf('function scaleCanvasElements(')), context);
+    context.deMaten$$module$synpdf = [];
+    context.knip$$module$synpdf({}, { cxs: [{ cs: [220, 1160], csl: [200, 1140], csr: [240, 1180],
+        xs: { x1: 50, x2: 950 } }], bxs: [[50, 500, 950]] }, 0, 1);
+    context.deMaten$$module$synpdf = context.scaleNestedArray(context.deMaten$$module$synpdf, 50);
+    context.demix$$module$synpdf = 0;
+    cursor.tmargin = 0;
+    cursor.setTmargin();
+    assert.equal(scroller.scrollTop, 90);
+    assert.equal(guide.style.height, '10px');
+    scroller.clientHeight = 490;
+    cursor.setTmargin();
+    assert.equal(scroller.scrollTop, 100);
+    scroller.clientHeight = 450;
+    cursor.setTmargin();
+    assert.equal(scroller.scrollTop, 100, 'top alignment stays flush after resize');
 });
