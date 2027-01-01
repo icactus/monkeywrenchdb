@@ -315,6 +315,142 @@ class CompressionTests(unittest.TestCase):
         with fitz.open(self.source) as orig, fitz.open(target) as after:
             opt.verify_equivalent(orig, after)
 
+    def test_rotated_1bit_indexed_rgb_scan_compresses_within_tight_memory_cap(self):
+        # 5100x6600 1-bit CCITT4 scan encoded as [/Indexed /DeviceRGB 1 <000000 ffffff>]
+        # inside a rotated Form XObject (matches deskew Tier 1 rotation on IMSLP scans).
+        width, height = 5100, 6600
+        image = Image.new('1', (width, height), 1)
+        image.paste(0, (800, 1200, 4300, 1360))
+        tiff_buffer = io.BytesIO()
+        image.save(tiff_buffer, format='TIFF', compression='group4', tiffinfo={278: height})
+        image.close()
+        tiff_buffer.seek(0)
+        with Image.open(tiff_buffer) as tiff:
+            offset = tiff.tag_v2[273][0]
+            length = tiff.tag_v2[279][0]
+            black_is_one = str(tiff.tag_v2[262] != 0).lower()
+        ccitt = tiff_buffer.getvalue()[offset:offset + length]
+
+        rotated_pdf = self.root / 'rotated-indexed-rgb.pdf'
+        with fitz.open() as src_doc, fitz.open() as wrapped:
+            src_page = src_doc.new_page(width=1224, height=1584)
+            palette_xref = src_doc.get_new_xref()
+            src_doc.update_object(palette_xref, '<< >>')
+            src_doc.update_stream(palette_xref, b'\x00\x00\x00\xff\xff\xff')
+            img_xref = src_doc.get_new_xref()
+            src_doc.update_object(
+                img_xref,
+                f'<< /Type /XObject /Subtype /Image /Width {width} /Height {height} '
+                f'/BitsPerComponent 1 /ColorSpace [ /Indexed /DeviceRGB 1 {palette_xref} 0 R ] >>',
+            )
+            src_doc.update_stream(img_xref, ccitt, compress=False)
+            src_doc.xref_set_key(img_xref, 'Filter', '/CCITTFaxDecode')
+            src_doc.xref_set_key(
+                img_xref,
+                'DecodeParms',
+                f'<< /K -1 /Columns {width} /Rows {height} /BlackIs1 {black_is_one} >>',
+            )
+            src_page.insert_image(src_page.rect, xref=img_xref, keep_proportion=False)
+            rot_page = wrapped.new_page(width=1224, height=1584)
+            rot_page.show_pdf_page(rot_page.rect, src_doc, 0, rotate=0.35, keep_proportion=True)
+            wrapped.save(rotated_pdf)
+
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / 'scripts/compress-pdf-low-memory.py'),
+                '--memory-mb', '256',
+                str(rotated_pdf),
+                str(self.output),
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(events[-1]['type'], 'completed')
+        self.assertLess(events[-1]['peak_rss_kb'], 160 * 1024)
+        with fitz.open(self.output) as prepared:
+            self.assertEqual(prepared.page_count, 1)
+            image_ref = prepared[0].get_images()[0]
+            self.assertEqual(image_ref[2], 4000)
+            self.assertEqual(image_ref[4], 1)
+            self.assertEqual(image_ref[8], 'CCITTFaxDecode')
+            extracted = Image.open(io.BytesIO(prepared.extract_image(image_ref[0])['image'])).convert('1')
+            # Center of the black bar stays black and page margin stays white.
+            self.assertEqual(extracted.getpixel((2000, round(1280 * extracted.height / height))), 0)
+            self.assertEqual(extracted.getpixel((100, 100)), 255)
+
+    def test_simplify_1bit_indexed_preserves_polarity_decode_and_non_bw_palettes(self):
+        indexed_pdf = self.root / 'indexed-variants.pdf'
+        # 16x16 1-bit pattern: top half bit=0, bottom half bit=1 (2 bytes per row).
+        raw_1bit = (b'\x00\x00' * 8) + (b'\xff\xff' * 8)
+        cases = [
+            (b'\x00\x00\x00\xff\xff\xff', None, True),      # normal B&W -> DeviceGray
+            (b'\xff\xff\xff\x00\x00\x00', None, True),      # inverted B&W -> DeviceGray + Decode [1 0]
+            (b'\xff\xff\xff\x00\x00\x00', '[1 0]', True),   # double inverted -> DeviceGray (no Decode)
+            (b'\x90\x90\x90\xff\xff\xff', None, False),     # mid-gray palette -> left as Indexed
+        ]
+        with fitz.open() as doc:
+            for palette, decode, _ in cases:
+                page = doc.new_page(width=200, height=200)
+                pal_hex = palette.hex().upper()
+                xref = doc.get_new_xref()
+                decode_entry = f' /Decode {decode}' if decode else ''
+                doc.update_object(
+                    xref,
+                    f'<< /Type /XObject /Subtype /Image /Width 16 /Height 16 '
+                    f'/BitsPerComponent 1 /ColorSpace [ /Indexed /DeviceRGB 1 <{pal_hex}> ]{decode_entry} >>',
+                )
+                doc.update_stream(xref, raw_1bit, compress=False)
+                page.insert_image(page.rect, xref=xref, keep_proportion=False)
+            doc.save(indexed_pdf)
+
+        with fitz.open(indexed_pdf) as ref_doc, fitz.open(indexed_pdf) as mod_doc:
+            checked = set()
+            for idx, (_, _, should_simplify) in enumerate(cases):
+                ref_pix = ref_doc[idx].get_pixmap(matrix=fitz.Matrix(2, 2), colorspace=fitz.csGRAY, alpha=False)
+                MODULE.simplify_1bit_indexed_images(mod_doc, mod_doc[idx], checked)
+                img_xref = mod_doc[idx].get_images(full=True)[0][0]
+                cs_key = mod_doc.xref_get_key(img_xref, 'ColorSpace')
+                if should_simplify:
+                    self.assertEqual(cs_key, ('name', '/DeviceGray'))
+                else:
+                    self.assertEqual(cs_key[0], 'array')
+                mod_pix = mod_doc[idx].get_pixmap(matrix=fitz.Matrix(2, 2), colorspace=fitz.csGRAY, alpha=False)
+                self.assertEqual(mod_pix.samples, ref_pix.samples)
+
+    def test_rotated_8bit_rgb_scan_uses_banded_render_cleanly(self):
+        rotated_rgb = self.root / 'rotated-rgb.pdf'
+        img = Image.new('RGB', (2000, 2600), (255, 255, 255))
+        img.paste((145, 145, 145), (300, 1300, 1700, 1320))
+        buf = io.BytesIO()
+        img.save(buf, format='PNG')
+        with fitz.open() as src_doc, fitz.open() as wrapped:
+            sp = src_doc.new_page(width=600, height=780)
+            sp.insert_image(sp.rect, stream=buf.getvalue())
+            rp = wrapped.new_page(width=600, height=780)
+            rp.show_pdf_page(rp.rect, src_doc, 0, rotate=0.3, keep_proportion=True)
+            wrapped.save(rotated_rgb)
+        result = subprocess.run(
+            [
+                sys.executable,
+                str(ROOT / 'scripts/compress-pdf-low-memory.py'),
+                '--memory-mb', '256',
+                str(rotated_rgb),
+                str(self.output),
+            ],
+            capture_output=True, text=True, check=True, timeout=30,
+        )
+        events = [json.loads(line) for line in result.stdout.splitlines()]
+        self.assertEqual(events[-1]['type'], 'completed')
+        self.assertLess(events[-1]['peak_rss_kb'], 160 * 1024)
+        with fitz.open(self.output) as prepared:
+            ref = prepared[0].get_images()[0]
+            self.assertEqual(ref[2], 4000)
+            px = Image.open(io.BytesIO(prepared.extract_image(ref[0])['image'])).convert('L')
+            # Faint anti-aliased stroke (145) survives clean-paper 160 threshold through banded render.
+            self.assertEqual(px.getpixel((2000, round(1310 * px.height / 2600))), 0)
+            self.assertEqual(px.getpixel((80, 80)), 255)
+
 
 if __name__ == '__main__':
     unittest.main()
