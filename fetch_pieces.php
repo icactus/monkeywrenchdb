@@ -29,6 +29,16 @@ try {
         exit;
     }
 
+    if (array_intersect($instrumentIds, [4, 5])) {
+        $cbRes = $conn->query("SELECT instrument_id FROM instruments WHERE LOWER(instrument_name) = 'cello/bass'");
+        while ($cbRow = $cbRes->fetch_assoc()) {
+            $cbId = (int) $cbRow['instrument_id'];
+            if ($cbId > 0 && !in_array($cbId, $instrumentIds, true)) {
+                $instrumentIds[] = $cbId;
+            }
+        }
+    }
+
     $placeholders = implode(',', array_fill(0, count($instrumentIds), '?'));
 
     // Check if piece_solo_instruments table exists

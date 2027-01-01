@@ -100,7 +100,7 @@ try {
                 if (!empty($item['private_tutorial']) && empty($details['private_tutorial'])) {
                     throw new InvalidArgumentException('Keep this PDF assigned to bachsuite1-tutorial so it stays outside the library.');
                 }
-                mwPdfQueueValidateCombined(!empty($item['combined_cello_bass']), $details);
+                $details = mwPdfQueueResolveCombinedDetails($db, !empty($item['combined_cello_bass']), $details);
                 $preparation = (string) ($_POST['barline_preparation'] ?? 'unverified');
                 if (!in_array($preparation, ['complete', 'excluded', 'unverified'], true)) throw new InvalidArgumentException('Wait for barline detection to finish before saving the queue draft.');
                 mwPdfQueueWrite($folder . '/draft.json', ['metrics' => $metrics, 'details' => $details,

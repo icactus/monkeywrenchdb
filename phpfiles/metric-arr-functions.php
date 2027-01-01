@@ -157,6 +157,7 @@ function mwScoreOrderBaseInstrument(string $nameLower, string $partNumberLower):
         'cello' => [6, 30],
         'cellos' => [6, 30],
         'violoncello' => [6, 30],
+        'cello/bass' => [6, 35],
         'double bass' => [6, 40],
         'contrabass' => [6, 40],
         'basso continuo' => [6, 50],

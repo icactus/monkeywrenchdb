@@ -355,6 +355,29 @@ try {
         && in_array('Basso Continuo', $planetsCatalogPartNames, true),
         'Excluded or folded instruments remain present inside piece parts.');
 
+    // Combined Cello/Bass instrument: migration, score order, part display label, and catalog filter folding.
+    $celloBassMigration = file_get_contents($root . '/docs/migrations/2026-12-cello-bass-combined-part.sql');
+    $db->query($celloBassMigration);
+    checkLibrary($db->affected_rows === 1, 'Combined Cello/Bass migration inserts instrument ID 124.');
+    $db->query($celloBassMigration);
+    checkLibrary($db->affected_rows === 0, 'Combined Cello/Bass migration can be rerun.');
+    $db->query("INSERT INTO pieces VALUES (8, 'Symphony No. 1', 1, 1, NULL)");
+    $db->query("INSERT INTO metric_arr (metric_arr_id, piece_id, instrument_id) VALUES (801, 8, 50), (802, 8, 124), (803, 8, 3), (804, 8, 4), (805, 8, 5)");
+    $sym1 = mwLibraryBuildPiece($db, 8, $fixture);
+    checkLibrary(array_column($sym1['parts'], 'instrument_id') === [50, 3, 4, 124, 5]
+        && array_column($sym1['parts'], 'displayText')[3] === 'Cello/Bass',
+        'Cello/Bass sorts between Cello and Double Bass and displays as Cello/Bass.');
+    $sym1Catalog = mwLibraryBuildCatalog($db);
+    checkLibrary(!in_array('Cello/Bass', $sym1Catalog['instruments'], true)
+        && in_array('Cello', $sym1Catalog['instruments'], true)
+        && in_array('Double Bass', $sym1Catalog['instruments'], true),
+        'Catalog folds Cello/Bass into Cello and Double Bass filters rather than adding a separate filter option.');
+    $sym1CatalogPiece = array_values(array_filter($sym1Catalog['pieces'], static fn(array $p): bool => $p['piece_id'] === 8))[0] ?? null;
+    checkLibrary(in_array('Cello/Bass', array_column($sym1CatalogPiece['parts'] ?? [], 'instrument_name'), true),
+        'Cello/Bass remains present as the instrument label inside piece parts.');
+    checkLibrary(mwLibraryCatalogFilterInstruments('Cello/Bass', 'Strings', false) === ['Cello', 'Double Bass'],
+        'Cello/Bass maps to both Cello and Double Bass filter entries even without separate Cello/Bass parts.');
+
     // Movement links: unnamed-only marks omit piece.movements; named marks publish in creation order with jumps/score priority.
     checkLibrary(!isset($planetsPiece['movements']) && !isset($planetsPiece['movements_metric_arr_id']),
         'Pieces without named movements omit movement metadata to keep snapshot hashes stable.');

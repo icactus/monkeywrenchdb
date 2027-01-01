@@ -651,3 +651,66 @@ test('Tuba filter includes Tenor Tuba parts and prefers Tuba when both exist', a
     h.buildContext();
     await h.settled();
 });
+
+test('Cello/Bass combined parts match both Cello and Double Bass filters and search while displaying as Cello/Bass', async () => {
+    const part = (id, instrumentId, name, number = null) => ({
+        metric_arr_id: id, instrument_id: instrumentId, instrument_name: name,
+        part_number: number, instrument_key: '', edition_label: null, is_score: false,
+    });
+    const score = id => ({
+        metric_arr_id: id, instrument_id: 39, instrument_name: 'Orchestra Full Score',
+        part_number: null, instrument_key: '', edition_label: null, is_score: true,
+    });
+    const work = (id, title, parts) => ({
+        piece_id: id, piece_name: title, composer_first: 'Ludwig van', composer_last: 'Beethoven',
+        category_name: 'Orchestra', solo_instrument_id: 0, recording_count: 1, parts,
+    });
+    const catalog = [
+        work(223, 'Symphony No. 1', [
+            part(935, 6, 'Flute', '1'),
+            part(937, 124, 'Cello/Bass'),
+            score(936),
+        ]),
+        work(224, 'Symphony No. 9', [
+            part(940, 4, 'Cello'),
+            part(941, 124, 'Cello/Bass'),
+            part(942, 5, 'Double Bass'),
+            score(943),
+        ]),
+    ];
+    h.buildContext(undefined, { pieces: catalog, instruments: ['Cello', 'Double Bass', 'Flute'] });
+    await h.settled();
+
+    // Cello filter matches Cello/Bass without full-score fallback and shows Cello/Bass as the part label
+    h.chooseInstrument('Cello');
+    assert.deepEqual(h.titles(), ['Symphony No. 1', 'Symphony No. 9']);
+    assert.deepEqual(h.findByClass(h.els()['study-results'], 'study-material-note'), []);
+    await h.fire(h.titleButton('Symphony No. 1'), 'click');
+    assert.equal(h.findByClass(h.ctx().document.getElementById('study-chooser-223'), 'study-selected-part')[0].textContent, 'Cello/Bass');
+
+    // When both dedicated Cello and Cello/Bass exist, Cello filter prefers dedicated Cello
+    await h.fire(h.titleButton('Symphony No. 9'), 'click');
+    const chooser224Cello = h.ctx().document.getElementById('study-chooser-224');
+    assert.equal(h.findByClass(chooser224Cello, 'study-open').find(b => b.getAttribute('aria-pressed') === 'true').textContent, 'Cello');
+
+    // Double Bass filter also matches Cello/Bass and shows Cello/Bass as the part label
+    h.chooseInstrument('Double Bass');
+    assert.deepEqual(h.titles(), ['Symphony No. 1', 'Symphony No. 9']);
+    assert.deepEqual(h.findByClass(h.els()['study-results'], 'study-material-note'), []);
+    await h.fire(h.titleButton('Symphony No. 1'), 'click');
+    assert.equal(h.findByClass(h.ctx().document.getElementById('study-chooser-223'), 'study-selected-part')[0].textContent, 'Cello/Bass');
+
+    // Non-cello/bass instruments do not match Cello/Bass
+    h.chooseInstrument('Flute');
+    assert.deepEqual(h.titles(), ['Symphony No. 1']);
+
+    // Text search matches via cello, bass, double bass, and cello/bass
+    h.resetFilters();
+    for (const q of ['symphony cello', 'symphony bass', 'symphony double bass', 'symphony cello/bass']) {
+        h.searchFor(q);
+        assert.deepEqual(h.titles(), ['Symphony No. 1', 'Symphony No. 9'], `query "${q}" should match Cello/Bass`);
+    }
+
+    h.buildContext();
+    await h.settled();
+});

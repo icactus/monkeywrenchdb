@@ -177,7 +177,7 @@
         return new Promise((resolve, reject) => {
             const dialog = document.createElement('dialog'); dialog.id = 'pdf-queue-assignment';
             const heading = document.createElement('h2'); heading.textContent = 'Confirm PDF parts'; dialog.append(heading);
-            const text = document.createElement('p'); text.textContent = 'Check the piece and instrument. If cello and bass share this part, select Combined cello/bass part to save both from the same barline work.'; dialog.append(text);
+            const text = document.createElement('p'); text.textContent = 'Check the piece and instrument. If cello and bass share this part, select Combined cello/bass part to save it as a single Cello/Bass part.'; dialog.append(text);
             let sharedPiece;
             if (useSharedPiece) {
                 const pieceIds = new Set(jobs.map(job => job.details?.piece_id).filter(Boolean));
@@ -438,7 +438,7 @@
                     detail.textContent += ` · Page ${p.page}, staff ${p.done}/${p.total}`;
                 }
                 if (item.private_tutorial) detail.textContent += ' · Private tutorial';
-                if (item.combined_cello_bass) detail.textContent += ' · Combined cello/bass part';
+                if (item.combined_cello_bass && !/cello\/bass/i.test(label(partSelect, item.instrument_id))) detail.textContent += ' · Combined cello/bass part';
                 const size = document.createElement('div'); size.className = 'pdf-queue-detail';
                 size.textContent = item.pages ? `${item.pages} pages` : bytes(item.original_bytes);
                 if (item.stage === 'barlines' && item.status === 'processing') size.textContent += ' · Scanning continues when you leave this page';
@@ -530,7 +530,7 @@
             const details = result.draft?.details || active;
             pieceSelect.value = String(details.piece_id); partSelect.value = String(details.instrument_id);
             document.getElementById('pdf-queue-part-assignment').textContent = `${label(pieceSelect, details.piece_id)} · ${label(partSelect, details.instrument_id)}`;
-            if (active.combined_cello_bass) document.getElementById('pdf-queue-part-assignment').textContent += ' · Combined cello/bass part — saves both instruments';
+            if (active.combined_cello_bass && !/cello\/bass/i.test(label(partSelect, details.instrument_id))) document.getElementById('pdf-queue-part-assignment').textContent += ' · Combined Cello/Bass part';
             form.querySelector('[name=edition_label]').value = details.edition_label || '';
             window.MetricStore.clearGroundTruthMetricData();
             window.mlLoadedMetricContext = null;

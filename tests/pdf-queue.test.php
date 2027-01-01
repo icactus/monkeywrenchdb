@@ -48,7 +48,7 @@ try {
     $db->query('CREATE TABLE users (id INT PRIMARY KEY, role VARCHAR(20))');$db->query("INSERT INTO users VALUES (1,'admin'),(2,'admin'),(3,'user')");
     $db->query('CREATE TABLE composers (composer_id INT PRIMARY KEY, composer_first VARCHAR(100), composer_last VARCHAR(100))');$db->query("INSERT INTO composers VALUES (1,'Gustav','Mahler')");
     $db->query('CREATE TABLE pieces (piece_id INT PRIMARY KEY, piece_name VARCHAR(100),composer_id INT)');$db->query("INSERT INTO pieces VALUES (71,'Test Symphony',1),(72,'Another test piece',1)");
-    $db->query('CREATE TABLE instruments (instrument_id INT PRIMARY KEY,instrument_name VARCHAR(100),part_number VARCHAR(20),instrument_key VARCHAR(20))');$db->query("INSERT INTO instruments VALUES (39,'Full Score','',''),(3,'Viola','',''),(4,'Cello','',''),(5,'Double Bass','',''),(6,'Solo Cello','','')");
+    $db->query('CREATE TABLE instruments (instrument_id INT PRIMARY KEY,instrument_name VARCHAR(100),part_number VARCHAR(20),instrument_key VARCHAR(20))');$db->query("INSERT INTO instruments VALUES (39,'Full Score','',''),(3,'Viola','',''),(4,'Cello','',''),(5,'Double Bass','',''),(6,'Solo Cello','',''),(124,'Cello/Bass','','')");
     $db->query('CREATE TABLE piece_categories(category_id INT PRIMARY KEY,category_name VARCHAR(100))');
     $db->query('CREATE TABLE metric_arr(metric_arr_id INT AUTO_INCREMENT PRIMARY KEY,piece_id INT,instrument_id INT,measures_version INT,metric_arr_data LONGTEXT,edition_label VARCHAR(100)) ENGINE=InnoDB');
     $db->query('CREATE TABLE recordings(recording_id INT PRIMARY KEY,piece_id INT)');
@@ -201,15 +201,15 @@ try {
             'edition_label'=>$edition,'combined_cello_bass'=>'1','fix_skew'=>$selectedPart===4?'1':'0','upload_token'=>bin2hex(random_bytes(16)),
             'cnn_training_annotations'=>$selectedPart===4?'1':'0'];
         [$code,$combinedUpload]=qhttp($port,'create',$sessions['owner'],'',$combinedInput);$combinedId=$combinedUpload['item']['id'];
-        qcheck($code===200&&$combinedUpload['item']['combined_cello_bass']===true,'Combined option is stored when instrument '.$selectedPart.' is selected.');
+        qcheck($code===200&&$combinedUpload['item']['combined_cello_bass']===true&&$combinedUpload['item']['instrument_id']===124,'Combined option resolves to Cello/Bass (124) when instrument '.$selectedPart.' is selected.');
         qcheck(qhttp($port,'create',$sessions['owner'],'',$combinedInput)[1]['item']['id']===$combinedId,'Repeated creation preserves the combined upload.');
         qcheck(qhttp($port,'create',$sessions['owner'],'',array_replace($combinedInput,['combined_cello_bass'=>'0']))[0]===400,'The combined choice cannot change on a retried upload token.');
         qhttp($port,'chunk',$sessions['owner'],$combinedId,['offset'=>0,'chunk'=>new CURLFile($selectedPart===4?$tilted:$source)]);
         qhttp($port,'finish',$sessions['owner'],$combinedId,[]);$combinedReady=qterminal($port,$sessions['owner'],$combinedId);
         qcheck($combinedReady['status']==='ready','Combined upload processes once: '.json_encode($combinedReady));
         $combinedFolder=$fixture.'/queue/'.$combinedId;
-        qcheck(!is_file($fixture.'/public/pdfs/'.buildPdfFilename(72,4,$edition))&&!is_file($fixture.'/public/pdfs/'.buildPdfFilename(72,5,$edition)),'Combined parts are not published until barline work is submitted.');
-        $combinedSave=array_replace($save,['piece_id'=>72,'instrument_id'=>$selectedPart,'edition_label'=>$edition,'revision'=>0,'measures_version'=>3]);
+        qcheck(!is_file($fixture.'/public/pdfs/'.buildPdfFilename(72,124,$edition))&&!is_file($fixture.'/public/pdfs/'.buildPdfFilename(72,4,$edition))&&!is_file($fixture.'/public/pdfs/'.buildPdfFilename(72,5,$edition)),'Combined part is not published until barline work is submitted.');
+        $combinedSave=array_replace($save,['piece_id'=>72,'instrument_id'=>124,'edition_label'=>$edition,'revision'=>0,'measures_version'=>3]);
         $expectedMetrics = $metrics;
         if ($selectedPart === 4) {
             $combinedSave['metrics'] = json_encode([2000, ['cxs' => [['cs' => [200,320], 'xs' => ['x1' => 100, 'x2' => 1900],
@@ -224,47 +224,48 @@ try {
         $combinedSave['revision']=1;
         qcheck(qhttp($port,'publish',$sessions['admin'],$combinedId,array_replace($combinedSave,['instrument_id'=>6]))[0]===400,'Combined publication cannot target Solo Cello.');
         [$code,$combinedPublished]=qhttp($port,'publish',$sessions['admin'],$combinedId,$combinedSave);
-        qcheck($code===200&&count($combinedPublished['item']['published_parts'])===2,'One submission publishes both cello and bass: '.json_encode($combinedPublished).($code!==200?' Log: '.substr(file_get_contents($fixture.'/web.log'),-2000):''));
-        qcheck($combinedPublished['item']['instrument_id']===$selectedPart,'Publication retains the selected instrument as the primary part.');
+        qcheck($code===200&&count($combinedPublished['item']['published_parts'])===1,'One submission publishes a single Cello/Bass part: '.json_encode($combinedPublished).($code!==200?' Log: '.substr(file_get_contents($fixture.'/web.log'),-2000):''));
+        qcheck($combinedPublished['item']['instrument_id']===124,'Publication saves under the Cello/Bass instrument ID.');
         qcheck($combinedPublished['item']['cnn_training_available'] === ($selectedPart === 4),'Only newly annotated single-staff uploads enter CNN training.');
         $rows=$db->query("SELECT instrument_id,metric_arr_id,metric_arr_data,measures_version,edition_label FROM metric_arr WHERE piece_id=72 AND edition_label='$edition' ORDER BY instrument_id")->fetch_all(MYSQLI_ASSOC);
-        qcheck(array_map(fn($r)=>(int)$r['instrument_id'],$rows)===[4,5],'Exactly instrument IDs 4 and 5 receive records.');
+        qcheck(array_map(fn($r)=>(int)$r['instrument_id'],$rows)===[124],'Exactly instrument ID 124 (Cello/Bass) receives a record, without duplicating cello or bass.');
         foreach($rows as $row) {
-            qcheck(json_decode($row['metric_arr_data'],true)===$expectedMetrics&&(int)$row['measures_version']===3&&$row['edition_label']===$edition,'Each part receives the same reviewed annotations, version and edition.');
+            qcheck(json_decode($row['metric_arr_data'],true)===$expectedMetrics&&(int)$row['measures_version']===3&&$row['edition_label']===$edition,'Combined part receives the reviewed annotations, version and edition.');
             $filename=buildPdfFilename(72,$row['instrument_id'],$edition);
-            qcheck(hash_file('sha256',$fixture.'/public/hd-pdfs/'.$filename)===$combinedReady['original_sha256']&&hash_file('sha256',$fixture.'/public/pdfs/'.$filename)===$combinedReady['optimized_sha256'],'Each part receives the same prepared HD and compressed PDFs.');
-            qcheck(json_decode(file_get_contents($fixture.'/public/data/metrics/'.$row['metric_arr_id'].'.json'),true)===$expectedMetrics,'Each part has its own static geometry JSON.');
+            qcheck(hash_file('sha256',$fixture.'/public/hd-pdfs/'.$filename)===$combinedReady['original_sha256']&&hash_file('sha256',$fixture.'/public/pdfs/'.$filename)===$combinedReady['optimized_sha256'],'Combined part receives the prepared HD and compressed PDFs.');
+            qcheck(json_decode(file_get_contents($fixture.'/public/data/metrics/'.$row['metric_arr_id'].'.json'),true)===$expectedMetrics,'Combined part has its static geometry JSON.');
         }
-        if($selectedPart===4)qcheck($combinedReady['skew_corrected_pages']===2,'The corrected master is shared by both parts after skew correction.');
+        foreach(['pdfs','hd-pdfs'] as $directory) foreach([4,5] as $dupPart) qcheck(!is_file($fixture.'/public/'.$directory.'/'.buildPdfFilename(72,$dupPart,$edition)),'No separate '.$directory.' file is created for instrument '.$dupPart.'.');
+        if($selectedPart===4)qcheck($combinedReady['skew_corrected_pages']===2,'The corrected master is used after skew correction.');
         $purges=array_map(fn($line)=>json_decode($line,true),file($fixture.'/purges.jsonl',FILE_IGNORE_NEW_LINES));
-        qcheck(array_map(fn($row)=>$row[2],array_slice($purges,-2))===[4,5],'Both published instruments have their caches purged.');
-        qcheck(!is_file($combinedFolder.'/hd.pdf')&&!is_file($combinedFolder.'/deskewed.pdf')&&!is_file($combinedFolder.'/optimized.pdf'),'Combined publication releases temporary PDFs only after both copies are saved.');
+        qcheck(end($purges)[2]===124,'The published Cello/Bass instrument has its cache purged.');
+        qcheck(!is_file($combinedFolder.'/hd.pdf')&&!is_file($combinedFolder.'/deskewed.pdf')&&!is_file($combinedFolder.'/optimized.pdf'),'Combined publication releases temporary PDFs after saving.');
         $completed=json_decode(file_get_contents($combinedFolder.'/item.json'),true);$completed['status']='ready';file_put_contents($combinedFolder.'/item.json',json_encode($completed));
-        qcheck(qhttp($port,'publish',$sessions['admin'],$combinedId,$combinedSave)[0]===200&&(int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE piece_id=72 AND edition_label='$edition'")->fetch_row()[0]===2,'Recovery after a lost completion update reuses both records without duplicating them.');
+        qcheck(qhttp($port,'publish',$sessions['admin'],$combinedId,$combinedSave)[0]===200&&(int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE piece_id=72 AND edition_label='$edition'")->fetch_row()[0]===1,'Recovery after a lost completion update reuses the Cello/Bass record without duplicating it.');
     }
     $rollbackInput=['name'=>'combined-rollback.pdf','size'=>filesize($source),'piece_id'=>72,'instrument_id'=>4,'edition_label'=>'Combined rollback','combined_cello_bass'=>'1'];
     $rollbackId=qhttp($port,'create',$sessions['owner'],'',$rollbackInput)[1]['item']['id'];
     qhttp($port,'chunk',$sessions['owner'],$rollbackId,['offset'=>0,'chunk'=>new CURLFile($source)]);qhttp($port,'finish',$sessions['owner'],$rollbackId,[]);
     qcheck(qterminal($port,$sessions['owner'],$rollbackId)['status']==='ready','Conflict fixture is ready.');
     $rollbackSave=array_replace($save,['piece_id'=>72,'instrument_id'=>4,'edition_label'=>'Combined rollback','revision'=>0]);
-    $bassConflict=$fixture.'/public/pdfs/72-5-combined_rollback.pdf';file_put_contents($bassConflict,'keep existing bass PDF');
-    qcheck(qhttp($port,'publish',$sessions['admin'],$rollbackId,$rollbackSave)[0]===403,'A bass filename conflict prevents combined publication.');
-    qcheck(file_get_contents($bassConflict)==='keep existing bass PDF'&&!is_file($fixture.'/public/pdfs/72-4-combined_rollback.pdf')&&(int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE edition_label='Combined rollback'")->fetch_row()[0]===0,'Conflict preserves the existing bass file and creates no partial cello entry.');unlink($bassConflict);
+    $combinedConflict=$fixture.'/public/pdfs/72-124-combined_rollback.pdf';file_put_contents($combinedConflict,'keep existing cello/bass PDF');
+    qcheck(qhttp($port,'publish',$sessions['admin'],$rollbackId,$rollbackSave)[0]===403,'A Cello/Bass filename conflict prevents combined publication.');
+    qcheck(file_get_contents($combinedConflict)==='keep existing cello/bass PDF'&&(int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE edition_label='Combined rollback'")->fetch_row()[0]===0,'Conflict preserves the existing Cello/Bass file and creates no database entry.');unlink($combinedConflict);
     $beforeStatic=glob($fixture.'/public/data/metrics/*.json');
-    $db->query("CREATE TRIGGER reject_combined_bass BEFORE INSERT ON metric_arr FOR EACH ROW BEGIN IF NEW.instrument_id=5 AND NEW.edition_label='Combined rollback' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Test bass insert failure'; END IF; END");
-    qcheck(qhttp($port,'publish',$sessions['admin'],$rollbackId,$rollbackSave)[0]===500,'A failure saving the second part is reported.');
-    qcheck((int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE edition_label='Combined rollback'")->fetch_row()[0]===0&&glob($fixture.'/public/data/metrics/*.json')===$beforeStatic,'Failure rolls back both database entries and all new geometry JSON.');
-    foreach(['pdfs','hd-pdfs']as$directory)foreach([4,5]as$part)qcheck(!is_file($fixture.'/public/'.$directory.'/72-'.$part.'-combined_rollback.pdf'),'Failure removes newly created '.$directory.' copy for instrument '.$part.'.');
+    $db->query("CREATE TRIGGER reject_combined_cb BEFORE INSERT ON metric_arr FOR EACH ROW BEGIN IF NEW.instrument_id=124 AND NEW.edition_label='Combined rollback' THEN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='Test cello/bass insert failure'; END IF; END");
+    qcheck(qhttp($port,'publish',$sessions['admin'],$rollbackId,$rollbackSave)[0]===500,'A failure saving the Cello/Bass part is reported.');
+    qcheck((int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE edition_label='Combined rollback'")->fetch_row()[0]===0&&glob($fixture.'/public/data/metrics/*.json')===$beforeStatic,'Failure rolls back the database entry and all new geometry JSON.');
+    foreach(['pdfs','hd-pdfs']as$directory)qcheck(!is_file($fixture.'/public/'.$directory.'/72-124-combined_rollback.pdf'),'Failure removes newly created '.$directory.' copy for Cello/Bass.');
     qcheck(is_file($fixture.'/queue/'.$rollbackId.'/hd.pdf')&&is_file($fixture.'/queue/'.$rollbackId.'/optimized.pdf')&&qhttp($port,'get',$sessions['admin'],$rollbackId)[1]['item']['status']==='ready','Failed combined submission keeps its PDFs and barline work available for retry.');
-    $db->query('DROP TRIGGER reject_combined_bass');
-    qcheck(qhttp($port,'publish',$sessions['admin'],$rollbackId,$rollbackSave)[0]===200,'The same queued combined part can be submitted successfully after failure.');
+    $db->query('DROP TRIGGER reject_combined_cb');
+    qcheck(qhttp($port,'publish',$sessions['admin'],$rollbackId,$rollbackSave)[0]===200,'The same queued combined part can be submitted successfully after failure (even if a legacy client sends instrument_id=4).');
     $singleInput=['name'=>'cello-only.pdf','size'=>filesize($source),'piece_id'=>72,'instrument_id'=>4,'edition_label'=>'Cello only'];
     $singleId=qhttp($port,'create',$sessions['owner'],'',$singleInput)[1]['item']['id'];
     qhttp($port,'chunk',$sessions['owner'],$singleId,['offset'=>0,'chunk'=>new CURLFile($source)]);qhttp($port,'finish',$sessions['owner'],$singleId,[]);
     qcheck(qterminal($port,$sessions['owner'],$singleId)['status']==='ready','Ordinary cello upload is ready.');
     $singleSave=array_replace($save,['piece_id'=>72,'instrument_id'=>4,'edition_label'=>'Cello only','revision'=>0,'combined_cello_bass'=>'1']);
     [$code,$singleResult]=qhttp($port,'publish',$sessions['admin'],$singleId,$singleSave);
-    qcheck($code===200&&count($singleResult['item']['published_parts'])===1&&(int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE edition_label='Cello only'")->fetch_row()[0]===1&&!is_file($fixture.'/public/pdfs/72-5-cello_only.pdf'),'An unchecked upload remains cello-only, even if a later request attempts to enable duplication.');
+    qcheck($code===200&&count($singleResult['item']['published_parts'])===1&&(int)$db->query("SELECT COUNT(*) FROM metric_arr WHERE edition_label='Cello only' AND instrument_id=4")->fetch_row()[0]===1&&!is_file($fixture.'/public/pdfs/72-124-cello_only.pdf')&&!is_file($fixture.'/public/pdfs/72-5-cello_only.pdf'),'An unchecked upload remains cello-only, even if a later request attempts to enable combined mode.');
     // A private tutorial still uses the normal barline and recording workflow.
     $db->query("INSERT INTO pieces VALUES (73,'bachsuite1-tutorial',1)");
     $privateInput=['name'=>'bachsuite1-tutorial.pdf','size'=>filesize($source),'piece_id'=>73,'instrument_id'=>4];

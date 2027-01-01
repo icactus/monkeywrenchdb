@@ -40,8 +40,8 @@ function harness({ fail = false, hold = false, holdDraft = false, holdOpen = fal
             assert.equal(action, 'publish');
             if (fail) throw new Error('Server unavailable');
             const result = {item: {id, status: 'completed', piece_id: 299, instrument_id: 39, pdf_file: '299-39-test_edition.pdf'}};
-            if (combined) Object.assign(result.item, {instrument_id: 5, pdf_file: '299-5-test_edition.pdf', combined_cello_bass: true,
-                published_parts: [{instrument_id: 4, metric_arr_id: 1, pdf_file: '299-4-test_edition.pdf'}, {instrument_id: 5, metric_arr_id: 2, pdf_file: '299-5-test_edition.pdf'}]});
+            if (combined) Object.assign(result.item, {instrument_id: 124, pdf_file: '299-124-test_edition.pdf', combined_cello_bass: true,
+                published_parts: [{instrument_id: 124, metric_arr_id: 1, pdf_file: '299-124-test_edition.pdf'}]});
             if (hold) return new Promise(resolve => {resolvePublish = () => resolve(result);});
             return result;
         },
@@ -176,12 +176,13 @@ test('the sidebar submit control remains visible and explains how to open a queu
     assert.equal(h.nodes['pdf-queue-submit-hint'].hidden, true);
 });
 
-test('one combined submission reports both saved files without reopening or rescanning the PDF', async () => {
+test('one combined submission reports the saved Cello/Bass file without reopening or rescanning the PDF', async () => {
     const h = harness({combined: true}), doc = h.c.pdfDoc$$module$synpdf;
     await h.submit();
     assert.equal(h.calls.filter(call => call.action === 'publish').length, 1);
-    assert.equal(h.notices.at(-1), 'Submitted 299-4-test_edition.pdf and 299-5-test_edition.pdf.');
-    assert.equal(h.events[0].detail.published_parts.length, 2);
+    assert.equal(h.notices.at(-1), 'Submitted 299-124-test_edition.pdf.');
+    assert.equal(h.events[0].detail.published_parts.length, 1);
+    assert.equal(h.events[0].detail.instrument_id, 124);
     assert.equal(h.c.pdfDoc$$module$synpdf, doc);
     assert.equal(h.c.MetricStore.getMetricData(), h.metrics);
     assert.equal(h.c.snapshot(), null);

@@ -88,15 +88,24 @@ function mwLibraryPdfBytes(?string $root, int $pieceId, int $instrumentId, ?stri
     return ($size !== false && $size > 0) ? (int) $size : null;
 }
 
-function mwLibraryCatalogFilterInstrument(string $instrumentName, ?string $groupName, bool $isScore): ?string
+function mwLibraryCatalogFilterInstruments(string $instrumentName, ?string $groupName, bool $isScore): array
 {
     if ($isScore || $groupName === 'Voice' || in_array($instrumentName, ['Manuscript', 'Basso Continuo'], true)) {
-        return null;
+        return [];
     }
     if ($instrumentName === 'Tenor Tuba') {
-        return 'Tuba';
+        return ['Tuba'];
     }
-    return $instrumentName;
+    if ($instrumentName === 'Cello/Bass') {
+        return ['Cello', 'Double Bass'];
+    }
+    return [$instrumentName];
+}
+
+function mwLibraryCatalogFilterInstrument(string $instrumentName, ?string $groupName, bool $isScore): ?string
+{
+    $filters = mwLibraryCatalogFilterInstruments($instrumentName, $groupName, $isScore);
+    return count($filters) === 1 ? $filters[0] : null;
 }
 
 function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
@@ -156,8 +165,9 @@ function mwLibraryBuildCatalog(mysqli $db, ?string $root = null): array
             ];
         }
         $pieces[$id]['parts'][] = $part;
-        $filterInstrument = mwLibraryCatalogFilterInstrument($r['instrument_name'], $r['instrument_group_name'], $isScore);
-        if ($filterInstrument !== null) $instruments[$filterInstrument] = true;
+        foreach (mwLibraryCatalogFilterInstruments($r['instrument_name'], $r['instrument_group_name'], $isScore) as $filterInstrument) {
+            $instruments[$filterInstrument] = true;
+        }
     }
     foreach ($pieces as $id => $piece) {
         $pieces[$id]['parts'] = array_map(static function (array $part): array {

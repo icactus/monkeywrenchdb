@@ -79,8 +79,8 @@
     const SCORE_FALLBACK_INSTRUMENTS = ['Violin', 'Viola', 'Cello', 'Double Bass'];
     const SCORE_FALLBACK_CATEGORIES = ['Orchestra', 'Opera'];
     const SHARED_PART_INSTRUMENTS = {
-        'Cello': ['Basso Continuo'],
-        'Double Bass': ['Basso Continuo'],
+        'Cello': ['Cello/Bass', 'Basso Continuo'],
+        'Double Bass': ['Cello/Bass', 'Basso Continuo'],
         'Tuba': ['Tenor Tuba'],
     };
     function partMatchesInstrument(part, selectedInstrument) {
@@ -450,7 +450,7 @@
                 pieces = data.pieces.map(p => {
                     const piece = { ...p, piece_name: decode(p.piece_name), composer_last: decode(p.composer_last), composer_first: decode(p.composer_first), category_name: decode(p.category_name), parts: p.parts.map(part => ({ ...part, instrument_name: decode(part.instrument_name), part_number: decode(part.part_number), instrument_key: decode(part.instrument_key), edition_label: decode(part.edition_label) })) };
                     piece.composer = [piece.composer_first, piece.composer_last].filter(Boolean).join(' ');
-                    piece.search = normalize([piece.piece_name, piece.composer, piece.category_name, ...piece.parts.map(part => part.instrument_name), ...piece.parts.filter(part => part.instrument_name === 'Basso Continuo').map(() => 'cello double bass'), ...piece.parts.filter(part => part.is_score).map(() => 'full score')].join(' ')); return piece;
+                    piece.search = normalize([piece.piece_name, piece.composer, piece.category_name, ...piece.parts.map(part => part.instrument_name), ...piece.parts.filter(part => part.instrument_name === 'Basso Continuo' || part.instrument_name === 'Cello/Bass').map(() => 'cello double bass'), ...piece.parts.filter(part => part.is_score).map(() => 'full score')].join(' ')); return piece;
                 });
                 // Disambiguate across the whole catalog, so labels stay stable as filters change.
                 const composersBySurname = new Map();

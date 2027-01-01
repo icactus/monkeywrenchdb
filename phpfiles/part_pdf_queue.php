@@ -67,10 +67,28 @@ function mwPdfQueueDetails(mysqli $db, array $input): array {
     $details['skip_barline_detection'] = (bool)$skipBarlines;
     return $details;
 }
-function mwPdfQueueValidateCombined(bool $combined, array $details): void {
-    if ($combined && !in_array($details['instrument_id'], [4, 5], true)) {
+function mwPdfQueueFindCombinedCelloBassInstrumentId(mysqli $db): ?int {
+    $stmt = $db->prepare("SELECT instrument_id FROM instruments WHERE LOWER(instrument_name) = 'cello/bass' AND (part_number IS NULL OR part_number = '' OR part_number = '0') ORDER BY instrument_id ASC LIMIT 1");
+    $stmt->execute();
+    $row = $stmt->get_result()->fetch_assoc();
+    $stmt->close();
+    return $row ? (int) $row['instrument_id'] : null;
+}
+function mwPdfQueueValidateCombined(bool $combined, array $details, ?int $combinedInstrumentId = null): void {
+    $allowed = [4, 5];
+    if ($combinedInstrumentId !== null) $allowed[] = $combinedInstrumentId;
+    if ($combined && !in_array($details['instrument_id'], $allowed, true)) {
         throw new InvalidArgumentException('Combined cello/bass part is available only for cello or bass.');
     }
+}
+function mwPdfQueueResolveCombinedDetails(mysqli $db, bool $combined, array $details): array {
+    if (!$combined) return $details;
+    $combinedId = mwPdfQueueFindCombinedCelloBassInstrumentId($db);
+    mwPdfQueueValidateCombined(true, $details, $combinedId);
+    if ($combinedId === null) {
+        throw new RuntimeException('The Cello/Bass instrument is not configured in the database.');
+    }
+    return mwPdfQueueDetails($db, array_replace($details, ['instrument_id' => $combinedId]));
 }
 function mwPdfQueueCreate(string $root, array $user, array $input, mysqli $db): array {
     if (!mwPdfQueueCanUpload($user)) throw new DomainException('Only the super admin can upload PDFs.');
@@ -83,8 +101,7 @@ function mwPdfQueueCreate(string $root, array $user, array $input, mysqli $db): 
     if ($cleanPageSplits === null) throw new InvalidArgumentException('Invalid Page-split cleanup option.');
     $combined = filter_var($input['combined_cello_bass'] ?? '0', FILTER_VALIDATE_BOOLEAN, FILTER_NULL_ON_FAILURE);
     if ($combined === null) throw new InvalidArgumentException('Invalid Combined cello/bass part option.');
-    mwPdfQueueValidateCombined($combined, $details);
-    if ($combined) mwPdfQueueDetails($db, array_replace($details, ['instrument_id' => $details['instrument_id'] === 4 ? 5 : 4]));
+    $details = mwPdfQueueResolveCombinedDetails($db, $combined, $details);
     $token = (string) ($input['upload_token'] ?? '');
     if ($token !== '' && !preg_match('/^[a-f0-9]{32}$/D', $token)) throw new InvalidArgumentException('Invalid upload token.');
     $id = $token ?: bin2hex(random_bytes(16)); $folder = $root . '/' . $id;
@@ -220,7 +237,7 @@ function mwPdfQueuePublish(array $item, string $folder, mysqli $db, string $webr
     if (!empty($item['private_tutorial']) && empty($details['private_tutorial'])) {
         throw new InvalidArgumentException('Keep this PDF assigned to bachsuite1-tutorial so it stays outside the library.');
     }
-    mwPdfQueueValidateCombined(!empty($item['combined_cello_bass']), $details);
+    $details = mwPdfQueueResolveCombinedDetails($db, !empty($item['combined_cello_bass']), $details);
     $metrics = json_decode($input['metrics'] ?? '', true, 512, JSON_THROW_ON_ERROR);
     if (!is_array($metrics)) throw new InvalidArgumentException('Missing reviewed page geometry.');
     if (is_array($metrics[1] ?? null)) {
@@ -239,9 +256,7 @@ function mwPdfQueuePublish(array $item, string $folder, mysqli $db, string $webr
         }
     }
     $normalized = mwPdfQueueMetrics($metrics, $item['pages']);
-    // A stable order lets combined saves share locks with ordinary single-part
-    // saves without two simultaneous combined submissions locking each other.
-    $partIds = !empty($item['combined_cello_bass']) ? [4, 5] : [$details['instrument_id']];
+    $partIds = [$details['instrument_id']];
     $targets = []; $locks = []; $created = []; $committed = false; $transaction = false;
     try {
         foreach ($partIds as $partId) {
