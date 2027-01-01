@@ -917,7 +917,7 @@ if ($yubsyncTutorial) {
                 <div id="yubsync-edit-toolbar" role="toolbar" aria-label="Score corrections" hidden>
                     <span>Score corrections</span>
                     <button type="button" data-yub-edit="movement" title="Mark and optionally name movement or variation starts" aria-pressed="false">Movement starts <kbd>Shift+M</kbd></button>
-                    <button type="button" data-yub-edit="q" title="Q: edit barlines. Alt-click the last barline to link a wrapped measure." aria-pressed="false">Barlines <kbd>Q</kbd></button>
+                    <button type="button" data-yub-edit="q" title="Q: edit barlines. Long-click the same measure twice to repeat it. Alt-click the last barline to link a wrapped measure." aria-pressed="false">Barlines <kbd>Q</kbd></button>
                     <button type="button" data-yub-edit="w" title="Draw a staff: click two opposite corners (W)" aria-pressed="false">Draw staff <kbd>W</kbd></button>
                     <button type="button" data-yub-edit="s" title="Split a multimeasure rest (S)" aria-pressed="false">Split rest <kbd>S</kbd></button>
                     <button type="button" data-yub-edit="y" title="Refit a staff, drag to merge systems, or Ctrl-click to merge the page (Y)" aria-pressed="false">Refit / merge <kbd>Y</kbd></button>
@@ -1260,6 +1260,14 @@ if ($yubsyncTutorial) {
             Matching numbers pair the markers. For a first and second ending, mark the first ending From and the
             second ending To.</p>
         <p>Each jump pair is used once. Press <b>G</b> to delete the most recently added Jump pair or click either jump mark and press/click delete.</p>
+        <?php if ($canEditSyncScore): ?>
+        <h3>Score repeats in Q mode</h3>
+        <p>Press <b>Q</b> and long-click the same measure twice to give it a second timing slot in this score.
+            Hold each click for over half a second. For a longer repeat, long-click the last measure, then the first.
+            Mark pairs in playback order. In Q mode, <b>G</b> cancels a pending mark or removes the last score jump.</p>
+        <p>Press <b>Q</b> again to resume normal clicks. Stamp both passes with <b>B</b>.
+            Submitting saves the correction to this score for all recordings. Other parts stay unchanged.</p>
+        <?php endif; ?>
         <button type="button" id="closehelp">Close Help</button>
     </div>
     <?php if ($canSync): ?>
@@ -1268,8 +1276,8 @@ if ($yubsyncTutorial) {
     <script src="yubsync-tools.js?v=100"></script>
     <?php if (!$yubsyncTutorial): ?>
     <script src="/js/yubsync-piece-search.js?v=1"></script>
-    <script src="yubsync-live-edit.js?v=19"></script>
-    <script src="yubsync-progress.js?v=6"></script>
+    <script src="yubsync-live-edit.js?v=20"></script>
+    <script src="yubsync-progress.js?v=7"></script>
     <?php endif; ?>
     <?php endif; ?>
     <?php $siteInformationIncludeHelp = false; require $yubsyncSiteRoot . '/site-information.php'; ?>

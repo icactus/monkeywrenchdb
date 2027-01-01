@@ -17,6 +17,8 @@ Load a saved part in YubSync and wait for the PDF to finish rendering. Correctio
 | Tool | Action |
 | --- | --- |
 | Q | Click to add or remove a barline. At least two boundaries must remain in a system. |
+| Long-click in Q | Hold for over half a second and release. Repeat on the same measure to give it two timing slots. For a jump, long-click the source and then the destination in playback order. |
+| G in Q | Cancel the pending score jump or remove the last score jump. Outside Q, G still removes a recording jump. |
 | W | Click two opposite corners to draw a staff. Staff geometry and barlines are fitted from the existing page pixels. |
 | S | Click a multimeasure rest to show the count box beside it. One digit applies immediately; hold Shift to enter multiple digits, then release Shift or press Enter to apply. Backspace edits the count, and Escape cancels it. |
 | Y | Click to refit one staff; drag across systems to merge using the starting system's exact barlines. Ctrl-click merges the page using the clicked source. |
@@ -25,7 +27,9 @@ Load a saved part in YubSync and wait for the PDF to finish rendering. Correctio
 
 Movement markers are saved with the score in creation order (so named movements link in the desktop/tablet sidebar in the order created, even when a PDF prints movements in a different order). You can add or name them in Live Edit, regular Edit Mode, or YubSync. They leave the existing recording times intact. In regular Edit Mode, Shift+B opens the database menus. During DTW, the first occurrence of each marked measure in the manual references helps locate a nearby pause in the new recording. Sections can stay together when the performance continues without a pause.
 
-Q uses the live editor's mouse/touch capture behavior and staff hit area. Each click updates the loaded barline array and rebuilds the usable measure boxes immediately, without extra blue markers. Correction status appears above the piece selector without showing the toolbar. Playback, its current position, and the normal current-measure highlight stay intact. B, Backspace, and Space remain available while correcting the score. Pressing a tool's key again or Escape returns to normal score clicks. Form typing and browser modifier shortcuts do not activate geometry tools.
+For a missing measure, press Q and long-click the same printed measure twice. Check the repeat label and new measure count, then press Q again and stamp both passes with B. Submitting saves the new reading order on the loaded part for all recordings. Other parts keep their own reading order. Use the normal Shift-click jumps outside Q for a repeat specific to one recording.
+
+Q applies short clicks on release and rebuilds the measure boxes immediately. Correction status appears above the piece selector without showing the toolbar. Playback, its current position, and the normal current-measure highlight stay intact. B, Backspace, and Space remain available while correcting the score. Escape cancels a pending jump. Pressing a tool's key again or Escape with no pending jump returns to normal score clicks. Form typing and browser modifier shortcuts do not activate geometry tools.
 
 Recording submission saves pending score corrections first, writing the current geometry to the exact loaded database metric row through the existing live-edit endpoint, which verifies superuser access for YubSync correction saves. There is no Ctrl/Cmd + S save shortcut. Measures already work before saving, and saving preserves sync points recorded after a correction. **Ctrl/Cmd + Z** undoes a correction while preserving the latest timings and playback position. Edits to already recorded measures retain their timestamps by measure number, as in live edit; use Backspace to redo affected timings if needed. Saved Jump / Repeat boundaries are rebased using the live editor's helper. No PDF download or rerender is needed.
 

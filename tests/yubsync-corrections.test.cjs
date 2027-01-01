@@ -84,13 +84,13 @@ function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
             preventDefault() { this.prevented = true; }, stopImmediatePropagation() {}, ...options };
         keys[type](event); return event;
     }
-    function click(x, y, touch = false, modifiers = {}) {
+    function click(x, y, touch = false, modifiers = {}, duration = 30) {
         const event = { clientX: x, clientY: y, button: 0, pointerId: 1, preventDefault() {}, stopImmediatePropagation() {}, ...modifiers };
         for (const fn of [...(docListenerList.get(touch ? 'touchstart' : 'mousedown') || [])]) fn(event);
-        pointer.pointerdown(event);
+        pointer.pointerdown({ ...event, timeStamp: 100 });
         if (touch) pointer.touchstart({ ...event, touches: [{ clientX: x, clientY: y }] });
         else pointer.mousedown(event);
-        pointer.pointerup(event);
+        pointer.pointerup({ ...event, timeStamp: 100 + duration });
         if (touch) pointer.touchend(event);
         else { pointer.mouseup(event); pointer.click(event); }
     }
@@ -116,7 +116,8 @@ function setup({ allowed = true, failSave = false, pageCount = 1 } = {}) {
         last: c.lastSynced$$module$synpdf, detix: c.detix$$module$synpdf, demix: c.demix$$module$synpdf,
         time: c.elmed$$module$synpdf.currentTime, cursor: c.msc_wz$$module$synpdf.cursorTime,
         scrollTop: notation.scrollTop, scrollLeft: notation.scrollLeft });
-    return { c, toolbar, buttons, modes, requests, key, click, drag, snapshot, overlays, canvas, editor };
+    const hold = (x, y, touch = false) => click(x, y, touch, {}, 600);
+    return { c, toolbar, buttons, modes, requests, key, click, hold, drag, snapshot, overlays, canvas, editor };
 }
 
 function usePlayerGeometry(h) {
@@ -237,6 +238,90 @@ test('Q updates a future boundary without moving the highlight or changing recor
     assert.equal(h.c.msc_wz$$module$synpdf.maatloper.box.width, 450);
     assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].bxs[0]), [50, 500, 700, 950]);
     assert.deepEqual(h.snapshot(), before);
+});
+
+test('two Q holds on one printed measure add one timing slot and save only the loaded score', async () => {
+    const h = setup({ pageCount: 2 }); usePlayerGeometry(h);
+    const c = h.c, metrics = c.deMetriek$$module$synpdf;
+    c.SynpdfPartJumps.setMovement(metrics, 3, '2. Adagio');
+    c.repMaten$$module$synpdf = [{ jmp: 3, dst: 0 }];
+    const before = h.snapshot(), bars = clone(metrics[2].bxs);
+    h.key('q'); h.hold(300, 720);
+    assert.equal(h.overlays[0].textContent, 'From…');
+    assert.equal(h.c.YubSyncLiveEdit.exportProgress(), null);
+    assert.equal(await h.c.YubSyncLiveEdit.prepareSubmission(), false);
+    assert.equal(h.requests.length, 0);
+    h.hold(300, 720, true);
+    assert.deepEqual(clone(metrics[2].bxs), bars);
+    assert.deepEqual(clone(metrics[1].partJumps.jumps), [{ jmp: 2, dst: 2 }]);
+    assert.deepEqual(c.SynpdfPartJumps.movementLinks(metrics), [{ start: 3, mix: 4, name: '2. Adagio' }]);
+    assert.equal(h.overlays[0].textContent, 'Repeat 1 ×2');
+    assert.equal(c.deMaten$$module$synpdf.length, 6);
+    assert.deepEqual(clone(c.deMaten$$module$synpdf[2]), clone(c.deMaten$$module$synpdf[3]));
+    assert.deepEqual(clone(c.repMaten$$module$synpdf), [{ jmp: 4, dst: 0 }]);
+    assert.deepEqual(h.snapshot(), before);
+    h.key('q');
+    assert.equal(h.overlays.length, 0);
+    assert.equal(await c.YubSyncLiveEdit.prepareSubmission(), true);
+    assert.equal(h.requests.length, 1);
+    assert.equal(h.requests[0].values.metric_arr_id, 819);
+    assert.deepEqual(c.SynpdfPartJumps.inspect(JSON.parse(h.requests[0].values.metric_arr_data)).order, [0, 1, 2, 2, 3]);
+});
+
+test('Q cancels incomplete holds and keeps short clicks and dragging out of pending jumps', () => {
+    const h = setup(); usePlayerGeometry(h);
+    h.key('q');
+    h.drag(300, 120, 400, 120);
+    h.hold(100, 120, true);
+    h.click(300, 120);
+    assert.equal(h.overlays.length, 1);
+    h.key('Escape');
+    assert.equal(h.overlays.length, 0);
+    h.hold(100, 120); h.key('z', { ctrlKey: true });
+    assert.equal(h.overlays.length, 0);
+    h.hold(100, 120); h.key('g');
+    assert.equal(h.overlays.length, 0);
+    assert.equal(h.c.YubSyncLiveEdit.exportProgress(), null);
+    h.click(300, 120);
+    assert.deepEqual(clone(h.c.deMetriek$$module$synpdf[1].bxs[0]), [50, 300, 500, 950]);
+});
+
+test('score repeats support G, undo, cancel, and cross-page jumps without removing recording jumps', () => {
+    const h = setup({ pageCount: 2 }); usePlayerGeometry(h);
+    const c = h.c;
+    const order = () => c.SynpdfPartJumps.inspect(c.deMetriek$$module$synpdf).order;
+    c.repMaten$$module$synpdf = [{ jmp: 1, dst: 0 }];
+    h.key('q'); h.hold(300, 720); h.hold(700, 120);
+    assert.deepEqual(order(), [0, 1, 2, 1, 2, 3]);
+    assert.equal(h.key('g').prevented, true);
+    assert.deepEqual(order(), [0, 1, 2, 3]);
+    h.key('z', { ctrlKey: true });
+    assert.deepEqual(order(), [0, 1, 2, 1, 2, 3]);
+    h.key('z', { ctrlKey: true });
+    assert.deepEqual(order(), [0, 1, 2, 3]);
+    h.hold(100, 120); h.hold(100, 120);
+    assert.deepEqual(order(), [0, 0, 1, 2, 3]);
+    h.buttons['yubsync-edit-cancel'].click();
+    assert.deepEqual(order(), [0, 1, 2, 3]);
+    assert.deepEqual(clone(c.repMaten$$module$synpdf), [{ jmp: 1, dst: 0 }]);
+    assert.equal(h.key('g').prevented, false);
+});
+
+test('a timed second pass survives further edits and cannot be silently removed', () => {
+    const h = setup({ pageCount: 2 }); usePlayerGeometry(h);
+    const c = h.c;
+    h.key('q'); h.hold(100, 120); h.hold(100, 120);
+    c.deTijden$$module$synpdf.push({ t: 2, mix: 1 });
+    c.demix$$module$synpdf = c.detix$$module$synpdf = c.lastSynced$$module$synpdf = 1;
+    const timed = h.snapshot();
+    h.click(300, 720);
+    assert.equal(c.deMaten$$module$synpdf.length, 7);
+    h.key('z', { ctrlKey: true });
+    assert.equal(c.deMaten$$module$synpdf.length, 6);
+    h.key('g');
+    assert.match(h.buttons['yubsync-edit-status'].textContent, /Backspace/);
+    assert.equal(c.deMaten$$module$synpdf.length, 6);
+    assert.deepEqual(h.snapshot(), timed);
 });
 
 test('Q touch clicks add and remove exactly once with stale horizontal staff bounds', () => {

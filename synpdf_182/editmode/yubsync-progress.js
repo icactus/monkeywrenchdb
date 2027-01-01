@@ -1,6 +1,8 @@
 /* Local recovery for an unfinished score/video synchronization. */
 (function () {
     'use strict';
+    const SynpdfPartJumps = typeof module !== 'undefined' && module.exports
+        ? require('../../js/part-jumps.js') : window.SynpdfPartJumps;
     const copy = value => JSON.parse(JSON.stringify(value));
     const keyFor = (metricArrId, youtubeId) => `ys:progress:v1:${metricArrId}:${youtubeId}`;
     function validMetrics(metrics, pages) {
@@ -15,9 +17,15 @@
     function validProgress(saved, identity) {
         if (!saved || !validMetrics(saved.metrics, identity.pages)) return false;
         let measureCount = 0;
-        saved.metrics.slice(1).forEach(page => page.bxs.forEach(bars => {
-            for (let i = 0; i < bars.length - 1; i++) if (bars[i] >= 0 || !measureCount) measureCount++;
-        }));
+        if (saved.metrics[1]?.partJumps?.jumps?.length) {
+            // mix indices address the expanded score, including repeated measures.
+            try { measureCount = SynpdfPartJumps.inspect(saved.metrics).order.length; }
+            catch (_) { return false; }
+        } else {
+            saved.metrics.slice(1).forEach(page => page.bxs.forEach(bars => {
+                for (let i = 0; i < bars.length - 1; i++) if (bars[i] >= 0 || !measureCount) measureCount++;
+            }));
+        }
         measureCount++; // final stop marker
         return !!saved && saved.version === 1 && saved.metricArrId === identity.metricArrId &&
             saved.youtubeId === identity.youtubeId && saved.pdfFile === identity.pdfFile &&

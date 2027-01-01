@@ -14,6 +14,17 @@ function progress() {
         repeats: [], sync: true, scrollTop: 100, scrollLeft: 0 };
 }
 
+test('progress counts the expanded score through its final stop marker', () => {
+    const saved = progress();
+    const jumps = require('../js/part-jumps.js');
+    jumps.save(saved.metrics, [{ jmp: 1, dst: 1 }]);
+    saved.times.push({ t: 4, mix: 2 }, { t: 6, mix: 3, end: true });
+    saved.lastSynced = saved.detix = saved.demix = 3;
+    assert.equal(validProgress(saved, identity), true);
+    saved.metrics[1].partJumps.jumps[0].dst = 40;
+    assert.equal(validProgress(saved, identity), false);
+});
+
 test('progress is separate for each loaded score and YouTube video', () => {
     assert.notEqual(keyFor(252, 'abcdefghijk'), keyFor(253, 'abcdefghijk'));
     assert.notEqual(keyFor(252, 'abcdefghijk'), keyFor(252, 'lmnopqrstuv'));
@@ -57,6 +68,7 @@ function browser({ storage = new Map(), restore = true, restoreError = false, st
     let mediaTime = 0;
     const player = { getCurrentTime: () => mediaTime, pauseVideo() {}, seekTo(time) { seeks.push(time); } };
     const c = vm.createContext({
+        SynpdfPartJumps: require('../js/part-jumps.js'),
         document: {
             getElementById: id => id === 'notation' ? notation : status,
             querySelector: selector => fields[selector.match(/name="([^"]+)"/)[1]],
@@ -109,6 +121,18 @@ function browser({ storage = new Map(), restore = true, restoreError = false, st
         saved: () => JSON.parse(storage.get(keyFor(252, 'abcdefghijk')) || 'null'),
         poll: () => polls.forEach(fn => fn()), media: time => { mediaTime = time; } };
 }
+
+test('reopening restores both passes of a score repeat and its final timestamp', () => {
+    const h = browser();
+    const metrics = h.c.deMetriek$$module$synpdf;
+    const baseline = structuredClone(metrics);
+    h.c.YubSyncLiveEdit.exportProgress = () => ({ baseline, lineage: [null, [['1:0']]] });
+    h.c.SynpdfPartJumps.save(metrics, [{ jmp: 1, dst: 1 }]);
+    for (let t = 0; t <= 8; t += 2) assert.equal(h.stamp(t), true);
+    const reopened = browser({ storage: h.storage });
+    assert.equal(reopened.c.demix$$module$synpdf, 4);
+    assert.deepEqual(reopened.c.SynpdfPartJumps.inspect(reopened.c.deMetriek$$module$synpdf).order, [0, 1, 1, 2]);
+});
 
 test('each timestamp replaces a single persistent draft without waiting for a timer or unload', () => {
     const h = browser();

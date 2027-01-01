@@ -1,6 +1,8 @@
 /* Focused score corrections for YubSync. No page/detection shortcuts are installed. */
 (function () {
     'use strict';
+    const SynpdfPartJumps = typeof module !== 'undefined' && module.exports
+        ? require('../../js/part-jumps.js') : window.SynpdfPartJumps;
     const copy = value => JSON.parse(JSON.stringify(value));
     const origin = (page, system) => `${page}:${system}`;
     function bounds(system, x) {
@@ -59,28 +61,32 @@
         if (result.length) result.push({ end: true });
         return result;
     }
-    function remapSession(metrics, draft, lineage, state, beforeLineage, wrappedEdit = false) {
-        let before = measures(metrics, beforeLineage), after;
-        if (typeof SynpdfPartJumps !== 'undefined' && SynpdfPartJumps.metadata(metrics)) {
-            const previous = SynpdfPartJumps.inspect(metrics);
-            // Use the same jump-boundary rebasing as the working live editor.
-            SynpdfPartJumps.rebase(metrics, draft);
-            const next = SynpdfPartJumps.inspect(draft), printed = measures(draft, lineage);
-            before = previous.order.map(index => before[index]).concat({ end: true });
-            after = next.order.map(index => printed[index]).concat({ end: true });
-        } else after = measures(draft, lineage);
+    function playbackMeasures(metrics, lineage) {
+        const printed = measures(metrics, lineage);
+        if (!metrics[1]?.partJumps?.jumps?.length) return printed;
+        // Repeated visits share the same printed anchor. Match each pass separately.
+        const visits = new Map();
+        const expanded = SynpdfPartJumps.inspect(metrics).order.map(index => {
+            const visit = visits.get(index) || 0;
+            visits.set(index, visit + 1);
+            return { ...printed[index], visit };
+        });
+        return expanded.concat({ end: true });
+    }
+    function remapSession(metrics, draft, lineage, state, beforeLineage, { wrappedEdit, jumpEdit } = {}) {
+        const before = playbackMeasures(metrics, beforeLineage), after = playbackMeasures(draft, lineage);
         const byOwner = new Map();
         after.forEach((next, index) => {
             if (next.end) return;
             next.owners.forEach(owner => {
-                const key = `${next.page}/${owner}`;
+                const key = `${next.page}/${owner}/${next.visit || 0}`;
                 if (!byOwner.has(key)) byOwner.set(key, []);
                 byOwner.get(key).push({ x: next.x, index });
             });
         });
         const mapping = before.map(old => {
             if (old.end) return after.length - 1;
-            const matches = new Set(old.owners.flatMap(owner => byOwner.get(`${old.page}/${owner}`) || [])
+            const matches = new Set(old.owners.flatMap(owner => byOwner.get(`${old.page}/${owner}/${old.visit || 0}`) || [])
                 .filter(next => Math.abs(old.x - next.x) < 0.75).map(next => next.index));
             // Distinguish a removed anchor from an ambiguous match across repeats.
             if (!matches.size) return -1;
@@ -113,13 +119,13 @@
             ...(repeat.dst === undefined ? {} : { dst: required(repeat.dst) }) }));
         const current = mapping[state.demix];
         const preview = !state.sync && state.lastSynced < 0;
-        if (wrappedEdit && conflict) {
+        if ((wrappedEdit || jumpEdit) && conflict) {
             const removed = recorded.find(point => mapping[point.mix] === -1);
             if (removed) {
                 const measure = `Measure ${removed.mix + 1} on page ${before[removed.mix].page}`;
                 throw new Error(`${measure} already has a timestamp. Select it and use Backspace to clear timing from there before changing the score.`);
             }
-            throw new Error('This score correction would move an existing timestamp or repeat mark. Clear the affected timing or repeat first.');
+            throw new Error('This score correction would move an existing timestamp or repeat mark. Use Backspace to redo the affected timing or clear the recording repeat first.');
         }
         if (conflict && !preview) {
             // Like live edit, a geometry correction must not be rolled back just
@@ -156,14 +162,14 @@
     const set = (name, value) => { window[name + '$$module$synpdf'] = value; };
     const canEdit = () => window.yubsyncCanEditScore === true;
     let session = null, mode = '', first = null, gesture = null, busy = false, savePromise = null;
-    let draft, lineage, splitInput = null, history = [];
+    let draft, lineage, splitInput = null, pendingJump = null, history = [];
     // Full-score and piano instrument IDs used by the PDF queue. Compact
     // groups can be shorter than the single-staff fitter's height limit.
     const groupedPartIds = new Set([39, 48, 50, 81, 82, 83, 84, 85, 88, 89, 90, 91]);
     const drawing = () => mode === 'w' || mode === 'exact';
     const hints = {
         movement: 'Shift+M · Click the first measure of a movement or variation to mark and optionally name it. Click an M label to edit or remove it.',
-        q: 'Q: click to add or remove a barline. Alt-click the last barline on a line to link or unlink a wrapped measure.',
+        q: 'Q: click to edit a barline. Long-click the same measure twice to repeat it, or long-click From then To. G removes the last score jump. Alt-click the last barline to link or unlink a wrapped measure.',
         w: 'W: click opposite corners or drag around a system. Shift+W keeps your exact boundaries.',
         exact: 'Shift+W: click opposite corners or drag to set exact system boundaries.',
         s: 'S: click a multimeasure rest, then press its measure count. Hold Shift for multiple digits.',
@@ -243,7 +249,7 @@
             history = [];
         }
         mode = mode === nextMode ? '' : nextMode;
-        first = gesture = null;
+        first = gesture = pendingJump = null;
         if (!mode && !history.length) { finish(); message('Continue syncing.'); return; }
         message(mode ? hints[mode] : 'Changes are active. Continue syncing; submitting the recording saves them.');
         paint(); update();
@@ -270,7 +276,7 @@
     function finish() {
         window.SynpdfPartJumps?.closeMovementEditor?.({ commit: false });
         cancelSplit();
-        session = null; mode = ''; first = gesture = null; history = [];
+        session = null; mode = ''; first = gesture = pendingJump = null; history = [];
         paint(); update(); document.activeElement?.blur();
     }
     function save() {
@@ -278,6 +284,10 @@
         if (savePromise) return savePromise;
         if (!session) return Promise.resolve(true);
         if (!canEdit()) return Promise.resolve(false);
+        if (pendingJump !== null) {
+            message('Long-click the destination measure or press Escape to cancel the pending score jump before submitting.');
+            return Promise.resolve(false);
+        }
         if (splitInput) {
             message('Finish entering the measure count, or press Escape to cancel the split before submitting.');
             return Promise.resolve(false);
@@ -337,24 +347,29 @@
         system.cs = system.csl.map((y, i) => (y + system.csr[i]) / 2);
         return image;
     }
-    function commit(pageNumber, action, wrap = null) {
+    function commit(pageNumber, action, { wrap = null, jumpEdit = false } = {}) {
         if (busy || session?.saved) return;
         // Keep snapshots only for pages the edit can change.
         const backup = { pages: [...new Set([pageNumber, wrap?.nextPage ?? pageNumber])].map(number =>
             ({ number, data: copy(draft[number]), lineage: copy(lineage[number]) })),
-            jumps: copy(draft[1].partJumps || null), wrappedEdit: !!wrap };
+            jumps: copy(draft[1].partJumps || null), wrappedEdit: !!wrap, jumpEdit };
         const before = draft.slice(), beforeLineage = lineage.slice(), state = captureState();
         for (const page of backup.pages) {
             before[page.number] = page.data;
             beforeLineage[page.number] = page.lineage;
         }
+        // Rebasing an edit on a later page also replaces page one's metadata.
+        if (backup.jumps && before[1] === draft[1]) before[1] = { ...before[1], partJumps: backup.jumps };
         try {
             const change = action();
             if (!change) return;
-            const mapped = remapSession(before, draft, lineage, state, beforeLineage, backup.wrappedEdit);
+            // Only rebase geometry edits. A repeat edit supplies its own new reading order.
+            if (!jumpEdit && backup.jumps) SynpdfPartJumps.rebase(before, draft);
+            const mapped = remapSession(before, draft, lineage, state, beforeLineage, backup);
             restore(mapped, draft);
+            pendingJump = null;
             history.push(backup); first = null; paint(drawing() ? change : null); update();
-            const success = wrap ? (wrap.marked ? 'Measure unlinked.' : 'Measure linked across lines.') : 'Measure geometry updated.';
+            const success = jumpEdit ? change : wrap ? (wrap.marked ? 'Measure unlinked.' : 'Measure linked across lines.') : 'Measure geometry updated.';
             message(`${success} ${hints[mode]} Unsaved corrections: ${history.length}.`);
         } catch (error) {
             for (const page of backup.pages) {
@@ -366,6 +381,38 @@
             restore(state, draft);
             message(error.message); paint();
         }
+    }
+    function changeScoreJump(destination) {
+        // Only page one's partJumps changes, even for a jump between later pages.
+        commit(1, () => {
+            const info = SynpdfPartJumps.inspect(draft);
+            const removing = destination === undefined;
+            if (removing && !info.jumps.length) {
+                message('No score jumps to remove. Leave Q mode to edit recording repeats.');
+                return false;
+            }
+            const jumps = removing ? info.jumps.slice(0, -1)
+                : [...info.jumps, { jmp: pendingJump, dst: destination }];
+            SynpdfPartJumps.save(draft, jumps, { version: info.version });
+            const count = SynpdfPartJumps.inspect(draft).order.length;
+            const action = removing ? 'Score jump removed' : pendingJump === destination
+                ? 'Measure repeated once' : 'Score jump added';
+            return `${action} · ${count} measures.`;
+        }, { jumpEdit: true });
+    }
+    function markScoreJump(ctx) {
+        try {
+            const hit = SynpdfPartJumps.findMeasureAt(draft, ctx.page, ctx.x, ctx.y, bounds);
+            if (!hit) { message('Long-click inside a measure to mark a score jump.'); return; }
+            if (pendingJump !== null) { changeScoreJump(hit.printed); return; }
+            pendingJump = hit.printed;
+            paint();
+            message('Long-click this measure again to repeat it once, or long-click the destination measure. Escape cancels.');
+        } catch (error) { message(error.message); }
+    }
+    function cancelPendingJump() {
+        pendingJump = gesture = null;
+        paint(); message(hints.q);
     }
     function findMovementToken(target) {
         if (!target) return null;
@@ -478,7 +525,7 @@
                     message('Alt-click the last barline on a line with a following staff.');
                     return;
                 }
-                commit(ctx.page, edit.toggle, edit);
+                commit(ctx.page, edit.toggle, { wrap: edit });
                 return;
             }
             commit(ctx.page, () => {
@@ -510,8 +557,40 @@
             });
         } else if (index < 0) message('Click within the staff lines to change its measures.');
     }
+    function paintScoreJumps() {
+        const info = SynpdfPartJumps.inspect(draft);
+        const canvases = new Map(Array.from(notation.querySelectorAll('canvas[data-pdf-page]'),
+            c => [Number(c.dataset.pdfPage), c]));
+        const ends = new Map(info.segments.map(segment => [segment.printed, segment]));
+        const levels = new Map();
+        function label(anchor, text, color) {
+            const canvas = canvases.get(anchor.page);
+            if (!canvas) return;
+            const page = draft[anchor.page], x = Math.abs(page.bxs[anchor.system][anchor.bar]);
+            const y = bounds(page.cxs[anchor.system], x).top;
+            const level = levels.get(anchor) || 0;
+            levels.set(anchor, level + 1);
+            const token = document.createElement('span');
+            token.className = 'yubsync-edit-overlay';
+            token.textContent = text;
+            Object.assign(token.style, { position: 'absolute', pointerEvents: 'none', zIndex: 4,
+                left: x + 'px', top: ((Number(canvas.dataset.pageOffset) || 0) + Math.max(0, y - 22 * (level + 1))) + 'px',
+                fontSize: '14px', fontWeight: 'bold', color: 'white', background: color,
+                padding: '1px 4px', borderRadius: '3px', whiteSpace: 'nowrap' });
+            notation.appendChild(token);
+        }
+        info.jumps.forEach(({ jmp, dst, join }, i) => {
+            if (jmp === dst) label(ends.get(jmp), `Repeat ${i + 1} ×2`, '#087f72');
+            else {
+                label(ends.get(jmp), `${join ? 'Join' : 'From'} ${i + 1}`, '#2255aa');
+                label(info.measures[dst], `To ${i + 1}`, '#ae3434');
+            }
+        });
+        if (pendingJump !== null) label(ends.get(pendingJump), 'From…', '#2255aa');
+    }
     function paint(result) {
         notation.querySelectorAll('.yubsync-edit-overlay').forEach(el => el.remove());
+        if (mode === 'q' && (pendingJump !== null || draft[1].partJumps?.jumps?.length)) paintScoreJumps();
         if (mode === 'movement' && draft[1].partJumps?.movementStarts?.length) {
             const info = SynpdfPartJumps.inspect(draft);
             const canvases = new Map(Array.from(notation.querySelectorAll('canvas[data-pdf-page]'),
@@ -572,7 +651,10 @@
         if (event.ctrlKey || event.metaKey) {
             if (session && !event.shiftKey && key === 'z') {
                 block(event);
-                if (!busy && !event.repeat) undoButton.click();
+                if (!busy && !event.repeat) {
+                    if (pendingJump !== null) cancelPendingJump();
+                    else undoButton.click();
+                }
             }
             return;
         }
@@ -604,6 +686,13 @@
         }
         if ('qwsy'.includes(key) && key.length === 1) { block(event); if (!event.repeat) begin(key === 'w' && event.shiftKey ? 'exact' : key); return; }
         if (busy) { block(event); return; }
+        if (mode === 'q' && (key === 'g' || (pendingJump !== null && key === 'escape'))) {
+            block(event);
+            if (event.repeat || session.saved) return;
+            if (pendingJump !== null) cancelPendingJump();
+            else changeScoreJump();
+            return;
+        }
         if (session && event.key === 'Escape') {
             block(event);
             window.SynpdfPartJumps?.closeMovementEditor?.({ commit: false });
@@ -617,21 +706,22 @@
         if (event.key === 'Shift' && splitInput.value) { block(event); applySplit(splitInput.value); }
     }, true);
     notation.addEventListener('pointerdown', event => {
-        if (!session || (mode !== 'y' && !drawing())) return;
+        if (!session || (mode !== 'q' && mode !== 'y' && !drawing())) return;
         block(event);
         if (busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
         const ctx = context(event); if (!ctx) return;
         if (mode !== 'y' || !event.ctrlKey) {
-            gesture = { ...ctx, clientX: event.clientX, clientY: event.clientY, pointerId: event.pointerId };
+            gesture = { ...ctx, clientX: event.clientX, clientY: event.clientY, pointerId: event.pointerId,
+                started: event.timeStamp, altKey: event.altKey };
             notation.setPointerCapture(event.pointerId);
         } else act(ctx, event);
     }, true);
-    // W and Y use pointer capture for both clicks and drags. Ignore their
+    // Q, W and Y use pointer capture for both clicks and drags. Ignore their
     // compatibility mouse/touch events so each gesture is applied only once.
     ['mousedown', 'touchstart'].forEach(type => notation.addEventListener(type, event => {
         if (!session || !mode) return;
         block(event);
-        if (mode === 'y' || drawing() || busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
+        if (mode === 'q' || mode === 'y' || drawing() || busy || session.saved || (event.button !== undefined && event.button !== 0)) return;
         if (mode === 'movement') {
             const token = findMovementToken(event.target);
             if (token) {
@@ -644,11 +734,24 @@
         const ctx = context(event);
         if (ctx) act(ctx, event.touches?.[0] || event);
     }, { capture: true, passive: false }));
+    function movedInQ(start, event) {
+        return Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 10;
+    }
+    notation.addEventListener('pointermove', event => {
+        if (mode === 'q' && gesture && gesture.pointerId === event.pointerId && movedInQ(gesture, event)) gesture = null;
+    }, true);
     notation.addEventListener('pointerup', event => {
         if (!session || !mode) return;
         block(event);
         if (!gesture || gesture.pointerId !== event.pointerId || busy) return;
         const start = gesture; gesture = null;
+        if (mode === 'q') {
+            if (movedInQ(start, event) || session.saved) return;
+            if (!start.altKey && event.timeStamp - start.started > 500) markScoreJump(start);
+            else if (pendingJump !== null) message('Long-click the destination measure or press Escape to cancel the score jump.');
+            else act(start, { altKey: start.altKey });
+            return;
+        }
         const end = context(event, drawing() ? undefined : start.canvas);
         if (!end) return;
         const moved = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > 5;
@@ -687,7 +790,11 @@
             owners[page.number] = copy(page.lineage);
         }
         try {
-            const mapped = remapSession(draft, target, owners, captureState(), lineage, prior.wrappedEdit);
+            // Jump metadata lives on page one even when the edited measure does not.
+            target[1] = { ...target[1] };
+            if (prior.jumps) target[1].partJumps = prior.jumps;
+            else delete target[1].partJumps;
+            const mapped = remapSession(draft, target, owners, captureState(), lineage, prior);
             restore(mapped, target); draft = target; lineage = owners; history.pop();
             first = gesture = null; paint(); update(); message('Last correction undone.');
         } catch (error) { message(error.message); }
@@ -697,11 +804,10 @@
         window.SynpdfPartJumps?.closeMovementEditor?.({ commit: false });
         try {
             const metrics = copy(session.metrics);
-            const originalMarks = copy(metrics[1].partJumps || null);
-            const mapped = remapSession(draft, metrics, session.lineage, captureState(), lineage,
-                history.some(edit => edit.wrappedEdit || edit.restored));
-            if (originalMarks) metrics[1].partJumps = originalMarks;
-            else delete metrics[1].partJumps;
+            const mapped = remapSession(draft, metrics, session.lineage, captureState(), lineage, {
+                wrappedEdit: history.some(edit => edit.wrappedEdit || edit.restored),
+                jumpEdit: history.some(edit => edit.jumpEdit)
+            });
             restore(mapped, metrics); finish(); message('Corrections cancelled. Continue syncing.');
         } catch (error) { message(error.message); }
     });
