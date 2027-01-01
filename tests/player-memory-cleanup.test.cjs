@@ -311,10 +311,10 @@ test('player-pane observes #notation direct children only (no subtree) and clean
     assert.match(playerPaneSource, /obs\.disconnect\(\)/);
 });
 
-test('index.php disables PostHog session recording and surveys while preserving piece_loaded capture', () => {
+test('index.php disables PostHog session recording and surveys while preserving autocapture and piece_loaded capture', () => {
     const indexPhp = fs.readFileSync(path.join(__dirname, '../index.php'), 'utf8');
     assert.match(indexPhp, /posthog\.init\([\s\S]*?disable_session_recording:\s*true/);
     assert.match(indexPhp, /posthog\.init\([\s\S]*?disable_surveys:\s*true/);
-    assert.match(indexPhp, /posthog\.init\([\s\S]*?autocapture:\s*false/);
+    assert.doesNotMatch(indexPhp, /autocapture:\s*false/);
     assert.match(extrasSource, /window\.posthog\.capture\('piece_loaded'/);
 });
