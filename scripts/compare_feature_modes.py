@@ -6,7 +6,7 @@ Runs DTW alignment using different feature extraction modes on a given preset
 and compares the resulting path quality via MAE against ground truth (timestamps_rec2).
 
 Unlike run_pipeline_custom, this ONLY runs the minimum needed:
-  1. Download/load audio (shared across all modes — done once)
+  1. Load cached audio (shared across all modes — done once)
   2. HPSS harmonic separation (shared — done once)
   3. Per-mode: extract features → single forward DTW → map timestamps → compute MAE
 
@@ -23,7 +23,7 @@ import gc
 import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from improved_audio_sync import AudioSync
+from multi_ref_dtw import AudioSync, build_backward_mapper, load_cached_crop
 
 
 def parse_time(t):
@@ -57,16 +57,7 @@ def run_single_mode(syncer, y1, y2, y1_harmonic, y2_harmonic,
     path = syncer.run_hybrid_sync(f1, f2)
 
     # 3. Map timestamps (simple forward mapper, no bi-directional)
-    from collections import defaultdict
-    from scipy.interpolate import interp1d
-
-    frame_map = defaultdict(list)
-    for i_frame, j_frame in path:
-        frame_map[i_frame].append(j_frame)
-
-    u_i = np.array(sorted(frame_map.keys()))
-    u_j_avg = np.array([np.mean(frame_map[k]) for k in u_i])
-    mapper = interp1d(u_i, u_j_avg, kind='linear', fill_value="extrapolate")
+    mapper = build_backward_mapper(path)
 
     # Map each timestamp
     mapped_results = []
@@ -135,7 +126,7 @@ def run_single_mode(syncer, y1, y2, y1_harmonic, y2_harmonic,
     elapsed = time.time() - t0
 
     # Cleanup this mode's data
-    del f1, f2, path, frame_map
+    del f1, f2, path, mapper
     gc.collect()
 
     return {
@@ -244,54 +235,11 @@ def main():
     if not timestamps_rec2:
         print("⚠️  No timestamps_rec2 — will show timing but no MAE comparison.")
 
-    # ================================================================
-    # SHARED STEP: Download + Load Audio + HPSS (done ONCE for all modes)
-    # ================================================================
-    print("[SHARED] Downloading/loading audio and computing HPSS...")
+    print("[SHARED] Loading cached audio and computing HPSS...")
     t_shared_start = time.time()
-
     syncer = AudioSync()
-    import librosa
-
-    # Download
-    import hashlib
-    id1 = hashlib.md5(url1.encode()).hexdigest()[:10]
-    id2 = hashlib.md5(url2.encode()).hexdigest()[:10]
-
-    f1_path = os.path.join(syncer.cache_dir, f"{id1}.m4a")
-    f2_path = os.path.join(syncer.cache_dir, f"{id2}.m4a")
-
-    if not os.path.exists(f1_path):
-        syncer.download_audio(url1, id1)
-    else:
-        print(f"  [Cache hit] {f1_path}")
-
-    if not os.path.exists(f2_path):
-        syncer.download_audio(url2, id2)
-    else:
-        print(f"  [Cache hit] {f2_path}")
-
-    # Convert to wav
-    f1_wav = syncer._ensure_wav(f1_path)
-    f2_wav = syncer._ensure_wav(f2_path)
-
-    # Calculate durations
-    duration1 = (end1 - offset1) if end1 else None
-    duration2 = (end2 - offset2) if end2 else None
-
-    # HPSS (parallel, cached)
-    hpss_inputs = [
-        (id1, f1_wav, offset1, duration1),
-        (id2, f2_wav, offset2, duration2)
-    ]
-    harmonics = syncer.compute_hpss_parallel(hpss_inputs)
-    y1_harmonic = harmonics[0]
-    y2_harmonic = harmonics[1]
-
-    # Load raw audio
-    y1, _ = librosa.load(f1_wav, sr=syncer.sr, offset=offset1, duration=duration1)
-    y2, _ = librosa.load(f2_wav, sr=syncer.sr, offset=offset2, duration=duration2)
-
+    y1, y1_harmonic = load_cached_crop(syncer, url1, offset1, end1)
+    y2, y2_harmonic = load_cached_crop(syncer, url2, offset2, end2)
     print(f"  Rec1: {len(y1)/syncer.sr:.1f}s, Rec2: {len(y2)/syncer.sr:.1f}s")
 
     # Prepare input timestamps

@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const vm = require('node:vm');
 const { execFileSync } = require('node:child_process');
 const root = path.join(__dirname, '..');
@@ -609,17 +610,23 @@ test('a failed correction save preserves edits and sync for retry', async () => 
     assert.deepEqual(h.snapshot(), before);
 });
 
-test('YubSync save requests enforce the configured superuser before database access', () => {
-    const endpoint = fs.readFileSync(path.join(root, 'update_monkeywrench_metric_arr.php'), 'utf8');
-    const gate = endpoint.slice(endpoint.indexOf('// Check Admin Role'), endpoint.indexOf('// 2. Database Connection'));
+test('YubSync save requests enforce the configured superuser before database access', (t) => {
+    const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'yubsync-save-'));
+    t.after(() => fs.rmSync(fixture, { recursive: true, force: true }));
+    const endpoint = 'update_monkeywrench_metric_arr.php';
+    fs.copyFileSync(path.join(root, endpoint), path.join(fixture, endpoint));
+    fs.mkdirSync(path.join(fixture, 'phpfiles'));
+    fs.writeFileSync(path.join(fixture, 'session_config.php'), '<?php // Session supplied by the test.');
+    fs.writeFileSync(path.join(fixture, 'phpfiles/library_cache.php'), '<?php exit("allowed");');
     for (const [role, id, source, configured, allowed] of [
         ['admin', 1, 'yubsync', null, true], ['admin', 2, 'yubsync', null, false],
         ['user', 1, 'yubsync', null, false], ['admin', 2, '', null, true],
         ['admin', 7, 'yubsync', 7, true], ['admin', 1, 'yubsync', 7, false]
     ]) {
-        const php = `$_SESSION = ['user_role' => '${role}', 'user_id' => ${id}]; $_POST = ['source' => '${source}'];` +
-            (configured === null ? '' : `define('MW_SUPER_ADMIN_USER_ID', ${configured});`) + gate + 'echo "allowed";';
-        const result = execFileSync('php', ['-r', php], { encoding: 'utf8' });
+        fs.writeFileSync(path.join(fixture, 'phpfiles/config.php'), configured === null
+            ? '<?php' : `<?php define('MW_SUPER_ADMIN_USER_ID', ${configured});`);
+        const php = `$_SESSION = ['user_role' => '${role}', 'user_id' => ${id}]; $_POST = ['source' => '${source}']; require '${endpoint}';`;
+        const result = execFileSync('php', ['-r', php], { encoding: 'utf8', cwd: fixture });
         assert.equal(result === 'allowed', allowed, `${role} ${id}, source ${source}, configured ${configured}`);
         if (!allowed) assert.equal(JSON.parse(result).success, false);
     }

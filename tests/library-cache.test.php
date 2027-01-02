@@ -110,7 +110,7 @@ try {
     checkLibrary(libraryRequest($port, 'library-manifest.php?pieceId=999')[0] === 404, 'Unknown IDs do not trigger a database fallback.');
     proc_terminate($server); proc_close($server); $server = null;
     $db->query("CREATE TABLE users (id INT PRIMARY KEY, role VARCHAR(20))");
-    $db->query("INSERT INTO users VALUES (1, 'admin')");
+    $db->query("INSERT INTO users VALUES (1, 'admin'), (7, 'admin')");
     copy($root . '/update_monkeywrench_metric_arr.php', $fixture . '/update_monkeywrench_metric_arr.php');
     copy($root . '/phpfiles/metric-arr-functions.php', $fixture . '/phpfiles/metric-arr-functions.php');
     file_put_contents($fixture . '/session_config.php', '<?php $_SESSION = ["user_id" => 1, "user_role" => "admin", "csrf_token" => "lib-test-csrf"];');
@@ -126,6 +126,16 @@ try {
     $corrected = mwLibraryReadSnapshot(mwLibraryManifest(['pieceId' => 1])['url'], $fixture);
     $metric = json_decode(file_get_contents($fixture . '/' . $corrected['parts'][0]['metric_url']), true);
     checkLibrary($metric[1]['x'] === 3, 'Readers receive the newly saved measure data.');
+    $yubSave = ['source' => 'yubsync', 'metric_arr_id' => 42, 'metric_arr_data' => '[1000,{"x":4}]'];
+    file_put_contents($fixture . '/phpfiles/config.php', $config . 'define("MW_SUPER_ADMIN_USER_ID", 7);');
+    [$status] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $yubSave, null, 'lib-test-csrf');
+    checkLibrary($status === 403, 'Admin 1 loses YubSync correction access when a different superuser is configured.');
+    $session = file_get_contents($fixture . '/session_config.php');
+    file_put_contents($fixture . '/session_config.php', $session . '$_SESSION["user_id"] = 7;');
+    [$status, , $body] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $yubSave, null, 'lib-test-csrf');
+    checkLibrary($status === 200 && json_decode($body, true)['success'] === true, 'The configured superuser can save YubSync corrections.');
+    file_put_contents($fixture . '/session_config.php', $session);
+    file_put_contents($fixture . '/phpfiles/config.php', $config);
     mkdir($fixture . '/pdfs');
     file_put_contents($fixture . '/pdfs/1-2.pdf', 'legacy part PDF');
     $events = [['page' => 1, 'x' => 250.2, 'y' => 102.1, 'label' => 1]];

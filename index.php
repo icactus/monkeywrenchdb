@@ -29,7 +29,7 @@ $seoLandingConfigJson = isset($seoLandingConfig)
     : 'null';
 $isSeoLandingEntry = isset($seoLandingConfig) && is_array($seoLandingConfig);
 $hasInitialRecordingTarget = $isSeoLandingEntry
-    || (isset($_GET['metricArrId']) && (isset($_GET['recordingId']) || isset($_GET['preview']) || $is_share_link));
+    || (isset($_GET['metricArrId']) && (isset($_GET['recordingId']) || isset($_GET['preview'])));
 $bodyClasses = [];
 if ($isSeoLandingEntry) {
     $bodyClasses[] = 'seo-landing-entry';

@@ -203,6 +203,14 @@ class HomepageWiringTests(unittest.TestCase):
     def src(self, name):
         return (ROOT / name).read_text()
 
+    def test_initial_recording_target_requires_recording_or_preview_for_part_links(self):
+        for extra in ({}, {"recordingId": 91}, {"preview": 1}):
+            with self.subTest(extra=extra):
+                page = php_include("index.php", {"metricArrId": 42, **extra})
+                self.assertEqual(page.returncode, 0, page.stderr)
+                self.assertNotIn("Undefined variable", page.stderr)
+                self.assertEqual(bool(re.search(r'<body[^>]*initial-recording-target', page.stdout)), bool(extra))
+
     def test_homepage_php_provides_every_id_the_js_expects(self):
         php = self.src("homepage.php")
         for name in set(re.findall(r"\$\('([a-z-]+)'\)", self.src("js/homepage.js"))):

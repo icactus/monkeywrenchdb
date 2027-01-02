@@ -18,22 +18,22 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     exit;
 }
 
+// 2. Database Connection (Standardized)
+if (file_exists(__DIR__ . '/phpfiles/config.php')) {
+    require_once __DIR__ . '/phpfiles/config.php';
+} elseif (file_exists(__DIR__ . '/../phpfiles/config.php')) {
+    require_once __DIR__ . '/../phpfiles/config.php';
+} else {
+    http_response_code(500);
+    echo json_encode(['success' => false, 'message' => 'Database configuration missing.']);
+    exit;
+}
+
 // YubSync correction tools are currently limited to the primary administrator.
 if (($_POST['source'] ?? '') === 'yubsync' &&
     (int) ($_SESSION['user_id'] ?? 0) !== (defined('MW_SUPER_ADMIN_USER_ID') ? MW_SUPER_ADMIN_USER_ID : 1)) {
     http_response_code(403);
     echo json_encode(['success' => false, 'message' => 'Only the superuser can save score corrections from YubSync.']);
-    exit;
-}
-
-// 2. Database Connection (Standardized)
-if (file_exists('phpfiles/config.php')) {
-    require_once 'phpfiles/config.php';
-} elseif (file_exists('../phpfiles/config.php')) {
-    require_once '../phpfiles/config.php';
-} else {
-    http_response_code(500);
-    echo json_encode(['success' => false, 'message' => 'Database configuration missing.']);
     exit;
 }
 

@@ -3,7 +3,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { execFileSync } = require('node:child_process');
 const folder = path.join(__dirname, '../synpdf_182/editmode');
 const core = fs.readFileSync(path.join(folder, 'synpdf-full-yubsync2.js'), 'utf8');
 const editor = fs.readFileSync(path.join(folder, 'yubsync-live-edit.js'), 'utf8');
@@ -313,21 +312,6 @@ test('timestamps and timing adjustments save before keyup or a polling timer can
         h.key(key, options);
         assert.equal(saved.length, 1, key);
         assert.deepEqual(saved[0], h.snapshot(), key);
-    }
-});
-
-test('the page grants Down Arrow stamping and score corrections to the configured superuser alone', () => {
-    const start = page.indexOf('$syncUserId =');
-    const gate = page.slice(start, page.indexOf('\nif ($yubsyncTutorial)', start));
-    for (const [role, id, configuredId, expected] of [
-        ['admin', 1, null, true], ['admin', 2, null, false], ['user', 1, null, false],
-        ['admin', 0, null, false], ['admin', 7, 7, true], ['admin', 1, 7, false]
-    ]) {
-        const php = `$yubsyncTutorial = false; $_SESSION = ['user_role' => '${role}', 'user_id' => ${id}];\n` +
-            (configuredId === null ? '' : `define('MW_SUPER_ADMIN_USER_ID', ${configuredId});\n`) +
-            gate + '\necho json_encode([$canStampWithDownArrow, $canEditSyncScore]);';
-        const output = execFileSync('php', ['-r', php], { encoding: 'utf8' });
-        assert.deepEqual(JSON.parse(output), [expected, expected], `${role} ${id}, configured ID ${configuredId}`);
     }
 });
 

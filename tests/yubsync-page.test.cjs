@@ -110,7 +110,8 @@ test('live YuBSync grants allow testers to sync and submit recordings with their
             function mwYubSyncTesterHasLiveAccess(int $userId): bool { return $userId === 3; }
             function mwEditmodeStartSession(string $callerDir): void {}
             function mwEditmodeCanAccess(int $userId, bool $allowLiveTester = false): bool {
-                $role = $_SESSION['user_role'] ?? '';
+                if (isset($_SESSION['configuredId'])) define('MW_SUPER_ADMIN_USER_ID', $_SESSION['configuredId']);
+                $role = $_SESSION['databaseRole'] ?? $_SESSION['user_role'] ?? '';
                 return ($userId > 0 && $role === 'admin') || ($allowLiveTester && $role === 'tester' && mwYubSyncTesterHasLiveAccess($userId));
             }
             function mwCsrfToken(): string {
@@ -148,6 +149,19 @@ test('live YuBSync grants allow testers to sync and submit recordings with their
                  register_shutdown_function(fn() => print("\\n" . (http_response_code() ?: 200)));
                  require "dispatcher.php";`,
                 JSON.stringify(session), editmode, action, csrf], { encoding: 'utf8' });
+        }
+        for (const [role, id, configuredId, expected] of [
+            ['admin', 1, null, true], ['admin', 2, null, false], ['user', 1, null, false],
+            ['admin', 0, null, false], ['admin', 7, 7, true], ['admin', 1, 7, false]
+        ]) {
+            const html = render({ user_role: 'admin', databaseRole: role, user_id: id, configuredId });
+            if (!id || role !== 'admin') {
+                assert.doesNotMatch(html, /window.yubsyncCanStampWithDownArrow|window.yubsyncCanEditScore/);
+                continue;
+            }
+            for (const flag of ['yubsyncCanStampWithDownArrow', 'yubsyncCanEditScore']) {
+                assert.ok(html.includes(`window.${flag} = ${expected};`), `${flag} for admin ${id}, configured ID ${configuredId}`);
+            }
         }
         const guest = render({});
         assert.match(guest, /id="yubsync-site-header"/);

@@ -28,11 +28,11 @@ from pathlib import Path
 
 import librosa
 import numpy as np
-from scipy.interpolate import interp1d
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+from improved_audio_sync import AudioSync, build_backward_mapper, stack_temporal_features
 from rust_dtw import warping_path as rust_warping_path
 from rust_dtw import warping_path_f32 as rust_warping_path_f32
 
@@ -40,6 +40,10 @@ from rust_dtw import warping_path_f32 as rust_warping_path_f32
 def cache_wav_path(youtube_id, cache_dir=None):
     cache_dir = Path(cache_dir) if cache_dir else ROOT / "audio_cache"
     url = f"https://www.youtube.com/watch?v={youtube_id}"
+    return cache_url_path(url, cache_dir)
+
+
+def cache_url_path(url, cache_dir):
     aid = hashlib.md5(url.encode()).hexdigest()[:10]
     return cache_dir / f"{aid}.wav", aid
 
@@ -71,6 +75,21 @@ def cached_harmonic(y, cache_dir=None):
     return harmonic_f32
 
 
+def load_cached_crop(syncer, url, offset, end, max_duration=None):
+    """Read a preset from the local WAV or M4A cache and reuse its harmonic separation."""
+    wav, _ = cache_url_path(url, Path(syncer.cache_dir))
+    path = wav if wav.is_file() else wav.with_suffix(".m4a")
+    if not path.is_file():
+        raise FileNotFoundError(f"Missing cached audio for preset: {wav} or {path}")
+    duration = end - offset if end else None
+    if max_duration is not None:
+        duration = min(duration, max_duration) if duration is not None else max_duration
+    if duration is not None and duration <= 0:
+        raise ValueError("Preset crop must have a positive duration")
+    y, _ = librosa.load(path, sr=syncer.sr, offset=offset, duration=duration)
+    return y, cached_harmonic(y, wav.parent / "db-pair-harmonic")
+
+
 def extract_base_features(y, sr=22050, hop_length=1024, feature_mode="chroma_onset10"):
     """Extract unstacked (frames, dims) base features using AudioSync."""
     syncer = AudioSync(
@@ -91,44 +110,12 @@ def extract_base_features(y, sr=22050, hop_length=1024, feature_mode="chroma_ons
     return np.ascontiguousarray(base, dtype=np.float64)
 
 
-def stack_temporal_features(features, n_stack, layout="causal"):
-    """Add causal or symmetric temporal context to (dims, frames) features."""
-    if n_stack <= 1:
-        return features
-    if layout == "causal":
-        return librosa.feature.stack_memory(features, n_steps=n_stack, delay=1)
-    if layout != "centered":
-        raise ValueError(f"Unknown temporal stack layout: {layout}")
-    if n_stack % 2 == 0:
-        raise ValueError("Centered temporal stack depth must be odd")
-
-    radius = n_stack // 2
-    padded = np.pad(features, ((0, 0), (radius, radius)), mode="edge")
-    frame_count = features.shape[1]
-    return np.vstack([
-        padded[:, radius + offset:radius + offset + frame_count]
-        for offset in range(-radius, radius + 1)
-    ])
-
-
 def stack_features(base_frames_by_dims, n_stack, layout="centered"):
     """Apply temporal stacking to (frames, dims) array."""
     stacked = stack_temporal_features(
         base_frames_by_dims.T, n_stack, layout=layout
     ).T
     return np.ascontiguousarray(stacked, dtype=np.float64)
-
-
-def build_backward_mapper(bwd_path):
-    """Build target_frame -> mean(source_frame) linear interpolator from bwd DTW path."""
-    from collections import defaultdict
-
-    frame_map = defaultdict(list)
-    for j_frame, i_frame in bwd_path:
-        frame_map[int(j_frame)].append(int(i_frame))
-    u_j = np.array(sorted(frame_map.keys()), dtype=np.float64)
-    u_i = np.array([float(np.mean(frame_map[k])) for k in u_j], dtype=np.float64)
-    return interp1d(u_j, u_i, kind="linear", fill_value="extrapolate")
 
 
 def align_pair_features(
@@ -595,7 +582,7 @@ def run_leave_one_out_benchmark(
         idx = np.arange(trim, n_end - trim)
         best_err = np.abs(fused["hybrid_mean3"][idx] - gt[idx])
         disagree = fused["ref_disagree"][idx]
-        corr = float(np.corrcoef(disagree, best_err)[0, 1]) if np.std(disagree) > 0 else 0.0
+        corr = float(np.corrcoef(disagree, best_err)[0, 1]) if np.std(disagree) > 0 and np.std(best_err) > 0 else 0.0
         # Check error when refs agree (<150ms) vs disagree (>=250ms)
         agree_mask = disagree < 0.15
         dis_mask = disagree >= 0.25
@@ -646,9 +633,9 @@ def run_leave_one_out_benchmark(
         p95 = np.mean([f["scores"][m]["p95_ms"] for f in fold_results])
         mx = np.mean([f["scores"][m]["max_ms"] for f in fold_results])
         o500 = np.sum([f["scores"][m]["over_500ms"] for f in fold_results])
-        pct = 100.0 * (all_single_mae - mae) / all_single_mae
+        pct = f"{100.0 * (all_single_mae - mae) / all_single_mae:+5.1f}%" if all_single_mae else "n/a"
         print(
-            f"  {m:<22} MAE={mae:6.1f}ms ({pct:+5.1f}%)  P95={p95:6.1f}ms  "
+            f"  {m:<22} MAE={mae:6.1f}ms ({pct})  P95={p95:6.1f}ms  "
             f"Max={mx:7.1f}ms  >500ms={o500:5d}"
         )
     return fold_results
