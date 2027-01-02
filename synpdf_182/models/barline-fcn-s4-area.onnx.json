@@ -1,6 +1,6 @@
 {
   "architecture": "stride4_1d_fcn",
-  "version": "20261219-A4-clean-hc",
+  "version": "20270101-clean-live-2027",
   "strip_height": 64,
   "horizontal_stride": 4,
   "input_mode": "gray_box",
@@ -10,11 +10,13 @@
   "x_pad_spatiums": 1.5,
   "y_pad_spatiums": 1.0,
   "training": {
-    "tier": "A4_clean_hc",
-    "live_parts": 75,
-    "verified_hardcases": 2927,
-    "leak_free_val_f1": 0.9992,
-    "chrome_strings5_f1": 0.9985,
-    "chrome_multigenre9_f1": 0.9996
+    "tier": "clean_live_2027",
+    "live_parts": 186,
+    "live_works": 34,
+    "hardcase_weight": 0,
+    "leak_free_val_f1": 0.99871,
+    "onnx_holdout_strings_f1": 0.99783,
+    "onnx_mahler3_all_f1": 0.99631,
+    "onnx_test_2027_f1": 0.99867
   }
 }
