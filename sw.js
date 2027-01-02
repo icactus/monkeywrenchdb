@@ -1,8 +1,8 @@
 // Service Worker for Monkey Wrench Database PWA
-// Version 110 - Don't intercept non-GET requests
+// Version 111 - Bypass SW timeout wrapper for static assets (.js, .css, .ttf, .wasm, .onnx, etc.)
 // Bump this version number to force update on all clients
 
-const SW_VERSION = 110;
+const SW_VERSION = 111;
 const FETCH_TIMEOUT_MS = 10000; // 10 second timeout
 
 // Install event - activate immediately
@@ -70,14 +70,22 @@ self.addEventListener('fetch', (event) => {
     const url = new URL(event.request.url);
 
     // Let the browser handle static assets directly (enables HTTP cache + Cloudflare edge cache)
-    // Don't intercept: /data/ JSON files, PDFs, images, fonts, external CDNs
+    // Don't intercept: /data/ JSON files, PDFs, scripts, styles, models, wasm, images, fonts, external CDNs
     if (url.pathname.startsWith('/data/') ||
         url.pathname.endsWith('.pdf') ||
         url.pathname.endsWith('.json') ||
+        url.pathname.endsWith('.js') ||
+        url.pathname.endsWith('.mjs') ||
+        url.pathname.endsWith('.css') ||
+        url.pathname.endsWith('.ttf') ||
+        url.pathname.endsWith('.woff2') ||
+        url.pathname.endsWith('.wasm') ||
+        url.pathname.endsWith('.onnx') ||
         url.pathname.endsWith('.png') ||
         url.pathname.endsWith('.jpg') ||
+        url.pathname.endsWith('.webp') ||
+        url.pathname.endsWith('.ico') ||
         url.pathname.endsWith('.svg') ||
-        url.pathname.endsWith('.woff2') ||
         url.origin !== self.location.origin) {
         return; // browser handles natively
     }

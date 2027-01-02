@@ -7856,7 +7856,7 @@ $(document).ready(function () {
             alert("V2 Detection module is not loaded.");
             return false;
         }
-        if (runMode === 'cnn_only' && (typeof BarlinePatchCNN === 'undefined' || typeof BarlinePatchCnnModelData === 'undefined')) {
+        if (runMode === 'cnn_only' && typeof BarlinePatchCNN === 'undefined') {
             alert("CNN runtime/model is not loaded.");
             return false;
         }

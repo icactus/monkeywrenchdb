@@ -176,7 +176,7 @@ $presets = [
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="robots" content="noindex, nofollow">
     <title><?= $adminView ? 'Request queue' : 'Request a piece or part' ?> | Monkey Wrench Database</title>
-    <link rel="stylesheet" href="assets/css/fonts.css?v=34">
+    <link rel="stylesheet" href="assets/css/fonts.css?v=35">
     <link rel="stylesheet" href="assets/css/requests.css?v=7">
     <link rel="stylesheet" href="assets/css/request-notifications.css?v=2">
     <link rel="stylesheet" href="assets/css/leaderboard.css?v=1">

@@ -43,7 +43,7 @@ function setup(options) {
         updateBarlineDetectionProgress: async () => {}, startBarlineDetectionProgress() {},
         setBatchButtonState() {}, finishBarlineDetectionProgress() {},
         requestRefresh() {}, alert: msg => alerts.push(msg),
-        BarlinePatchCNN: {}, BarlinePatchCnnModelData: {},
+        BarlinePatchCNN: {},
         BarlineDetectV2: { buildRenderGeometry: require(path.join(folder, 'barline-detect-v2.js')).buildRenderGeometry,
             findBarLinesV2: async (system, _stride, _pixels, _width, opts) => {
             calls.push({ system: clone(system), opts: clone(opts) });

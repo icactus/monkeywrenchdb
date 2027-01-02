@@ -126,7 +126,7 @@ function detectionSetup() {
     Object.assign(c, {
         batchDetectionInProgress: false, divisiSplitInProgress: false,
         deMetriek$$module$synpdf: [800, {}, {}, {}],
-        BarlinePatchCNN: {}, BarlinePatchCnnModelData: {},
+        BarlinePatchCNN: {},
         BarlineDetectV2: {
             async findBarLinesV2() {
                 events.push('detect:' + page);

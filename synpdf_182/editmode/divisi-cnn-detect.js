@@ -777,7 +777,7 @@
         var pairPredictFn = typeof options.pairPredictFn === 'function'
             ? options.pairPredictFn
             : async function (flatArr, count) {
-                return runSessionBatch(pairSessionState, cfg.pairModelUrl, cfg.pairMetaUrl, 'pair', flatArr, [count, PAIR_H, PAIR_W, 1]);
+                return runSessionBatch(pairSessionState, cfg.pairModelUrl, null, 'pair', flatArr, [count, PAIR_H, PAIR_W, 1]);
             };
 
         var geoms = staffSystems.map(staffGeomFromSystem);
@@ -916,7 +916,7 @@
             if (!cfg || !cfg.enabled) return null;
             var tasks = [];
             if (cfg.barlineModelUrl) tasks.push(loadOnnxSession(barlineSessionState, cfg.barlineModelUrl, cfg.barlineMetaUrl, 'barline'));
-            if (cfg.pairModelUrl) tasks.push(loadOnnxSession(pairSessionState, cfg.pairModelUrl, cfg.pairMetaUrl, 'pair'));
+            if (cfg.pairModelUrl) tasks.push(loadOnnxSession(pairSessionState, cfg.pairModelUrl, null, 'pair'));
             if (cfg.mmrModelUrl) tasks.push(loadOnnxSession(mmrSessionState, cfg.mmrModelUrl, cfg.mmrMetaUrl, 'mmr'));
             return Promise.all(tasks);
         },

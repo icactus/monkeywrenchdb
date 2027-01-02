@@ -36,13 +36,11 @@ $mwEditCsrfToken = mwCsrfToken();
 
     <?php
     $ortJsVer = file_exists('vendor/onnxruntime/ort.wasm.min.js') ? filemtime('vendor/onnxruntime/ort.wasm.min.js') : time();
-    $ortFullJsVer = file_exists('vendor/onnxruntime/ort.min.js') ? filemtime('vendor/onnxruntime/ort.min.js') : 0;
     $barlineCnnRuntimeVer = file_exists('barline-patch-cnn-runtime.js') ? filemtime('barline-patch-cnn-runtime.js') : time();
     $editModeToolsVer = file_exists('edit-mode-tools.js') ? filemtime('edit-mode-tools.js') : time();
     $barlineDetectVer = file_exists('barline-detect-v2.js') ? filemtime('barline-detect-v2.js') : time();
     $divisiCnnDetectVer = file_exists('divisi-cnn-detect.js') ? filemtime('divisi-cnn-detect.js') : time();
     $fullScoreCnnDetectVer = file_exists('fullscore-cnn-detect.js') ? filemtime('fullscore-cnn-detect.js') : time();
-    $barlineCnnBrowserJsVer = file_exists('../models/barline-patch-cnn-3x6-browser.js') ? filemtime('../models/barline-patch-cnn-3x6-browser.js') : time();
     $barlineCnnOnnxVer = file_exists('../models/barline-patch-cnn-3x6.onnx') ? filemtime('../models/barline-patch-cnn-3x6.onnx') : 0;
     $barlineCnnOnnxMetaVer = file_exists('../models/barline-patch-cnn-3x6.onnx.json') ? filemtime('../models/barline-patch-cnn-3x6.onnx.json') : 0;
     $barlineCnnOnnxEnabled = $barlineCnnOnnxVer > 0 && $barlineCnnOnnxMetaVer > 0;
@@ -53,7 +51,6 @@ $mwEditCsrfToken = mwCsrfToken();
     $restDigitCnnOnnxEnabled = $restDigitCnnOnnxVer > 0;
     $mmrPresenceCnnOnnxVer = file_exists('../models/mmr-presence-cnn.onnx') ? filemtime('../models/mmr-presence-cnn.onnx') : 0;
     $divisiPairOnnxVer = file_exists('../models/divisi-pair-cnn.onnx') ? filemtime('../models/divisi-pair-cnn.onnx') : 0;
-    $divisiPairMetaVer = file_exists('../models/divisi-pair-cnn.onnx.json') ? filemtime('../models/divisi-pair-cnn.onnx.json') : 0;
     $divisiBarlineOnnxVer = file_exists('../models/divisi-barline-cnn.onnx') ? filemtime('../models/divisi-barline-cnn.onnx') : 0;
     $divisiBarlineMetaVer = file_exists('../models/divisi-barline-cnn.onnx.json') ? filemtime('../models/divisi-barline-cnn.onnx.json') : 0;
     $divisiMmrOnnxVer = file_exists('../models/divisi-mmr-presence-cnn.onnx') ? filemtime('../models/divisi-mmr-presence-cnn.onnx') : 0;
@@ -65,10 +62,9 @@ $mwEditCsrfToken = mwCsrfToken();
     $fullScoreCnnEnabled = $fullScoreBreakOnnxVer > 0 && $fullScoreBarlineOnnxVer > 0;
     $onnxWasmRoot = rtrim(dirname($_SERVER['SCRIPT_NAME'] ?? '/synpdf_182/editmode/synpdf-edit-mode.php'), '/\\') . '/vendor/onnxruntime/';
     $ortWasmScriptUrl = $onnxWasmRoot . 'ort.wasm.min.js?v=' . $ortJsVer;
-    $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
     ?>
     <script src="metric-store.js?v=2"></script>
-    <script src="correction-log-tools.js?v=29"></script>
+    <script src="correction-log-tools.js?v=30"></script>
     <script>
         window.BarlinePatchCnnOnnxConfig = {
             enabled: <?php echo $barlineCnnOnnxEnabled ? 'true' : 'false'; ?>,
@@ -76,8 +72,7 @@ $mwEditCsrfToken = mwCsrfToken();
             metadataUrl: <?php echo json_encode('../models/barline-patch-cnn-3x6.onnx.json?v=' . ($barlineCnnOnnxMetaVer ?: time())); ?>,
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
             wasmWorkers: 2,
-            ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>,
-            ortWebGpuScriptUrl: <?php echo json_encode($ortWebGpuScriptUrl); ?>
+            ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>
         };
         window.BarlineFcnOnnxConfig = {
             enabled: <?php echo $barlineFcnOnnxEnabled ? 'true' : 'false'; ?>,
@@ -97,7 +92,6 @@ $mwEditCsrfToken = mwCsrfToken();
         window.DivisiCnnOnnxConfig = {
             enabled: <?php echo $divisiCnnEnabled ? 'true' : 'false'; ?>,
             pairModelUrl: <?php echo $divisiPairOnnxVer > 0 ? json_encode('../models/divisi-pair-cnn.onnx?v=' . $divisiPairOnnxVer) : 'null'; ?>,
-            pairMetaUrl: <?php echo $divisiPairMetaVer > 0 ? json_encode('../models/divisi-pair-cnn.onnx.json?v=' . $divisiPairMetaVer) : 'null'; ?>,
             barlineModelUrl: <?php echo $divisiBarlineOnnxVer > 0 ? json_encode('../models/divisi-barline-cnn.onnx?v=' . $divisiBarlineOnnxVer) : 'null'; ?>,
             barlineMetaUrl: <?php echo $divisiBarlineMetaVer > 0 ? json_encode('../models/divisi-barline-cnn.onnx.json?v=' . $divisiBarlineMetaVer) : 'null'; ?>,
             mmrModelUrl: <?php echo $divisiMmrOnnxVer > 0 ? json_encode('../models/divisi-mmr-presence-cnn.onnx?v=' . $divisiMmrOnnxVer) : 'null'; ?>,
@@ -123,7 +117,6 @@ $mwEditCsrfToken = mwCsrfToken();
     <script src="part-jump-editor.js?v=10" defer></script>
     <script src="part-count-check.js?v=10" defer></script>
     <script src="exception-review.js?v=40" defer></script>
-    <script src="../models/barline-patch-cnn-3x6-browser.js?v=<?php echo $barlineCnnBrowserJsVer; ?>"></script>
     <script src="barline-detect-v2.js?v=<?php echo $barlineDetectVer; ?>"></script>
     <style>
         html {

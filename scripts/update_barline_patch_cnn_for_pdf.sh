@@ -24,7 +24,6 @@ HARDCASE_DIR="${DATA_DIR}/hardcases"
 CORRECTIONS_ARCHIVE_DIR="${DATA_DIR}/processed/corrections"
 MODEL_OUT="synpdf_182/models/barline-patch-cnn-3x6.keras"
 SUMMARY_OUT="synpdf_182/models/barline-patch-cnn-3x6-summary.json"
-BROWSER_OUT="synpdf_182/models/barline-patch-cnn-3x6-browser.js"
 EPOCHS=12
 BATCH_SIZE=64
 HARDCASE_WEIGHT=2.0
@@ -100,14 +99,6 @@ python3 scripts/train_barline_patch_cnn.py \
   --batch-size "$BATCH_SIZE" \
   --hardcase-weight "$HARDCASE_WEIGHT"
 
-echo
-echo "==> Export browser CNN"
-python3 scripts/export_barline_patch_cnn_to_js.py \
-  --model "$MODEL_OUT" \
-  --out "$BROWSER_OUT" \
-  --x-spatiums 1.5 \
-  --y-spatiums 1.0
-
 if [[ -d "$ONNX_SITE_PACKAGES" ]]; then
   echo
   echo "==> Export ONNX CNN"
@@ -124,6 +115,5 @@ fi
 echo
 echo "==> Done"
 echo "Model:   $MODEL_OUT"
-echo "Browser: $BROWSER_OUT"
 echo "ONNX:    $ONNX_OUT"
 echo "Summary: $SUMMARY_OUT"

@@ -13,7 +13,12 @@ sessions/
 /sync-test/
 /ImageMagick-7.1.1-39/
 /node_modules/
+/.venv-onnx/
+/.codex
+/.pytest_cache/
 .env
+imslp_orchestral_gap/config.json
+imslp_orchestral_gap/cache/
 missing_ids.txt
 youtube_ids.txt
 fast-dtw.ipynb
@@ -22,13 +27,21 @@ cs-stripped-output.txt
 client_secret_1092592565682-h7sd76u9qt69629fob6r2u8u8mul8g50.apps.googleusercontent.com.json
 
 *.sql
+!docs/migrations/*.sql
 phpfiles/cloudflare_config.php
 
+/artifacts/
+/dtw_logs/
+/mockups/
 assets/previews/
 audio_cache/
+/scripts/audio_cache/
+/scripts/test_presets.json
+/scripts/missing_ids_detailed.csv
+/sync_path*.json
+/scripts/sync_path*.json
 data/metrics/
-data/recordings/*
-!data/recordings/.htaccess
+data/recordings/
 data/times/
 inspect_start.py
 manual_rec1.json
@@ -37,12 +50,30 @@ notebooks/.ipynb_checkpoints/
 notebooks/improved-dtw.ipynb
 scripts/__pycache__/
 
-# Training data - track JSONs and feature CSVs, but not the combined file (regenerated each run)
+# Training data - track JSONs, not generated feature CSVs, patches, or hardcases
 synpdf_182/editmode/training-folder/combined_features.csv
+synpdf_182/editmode/training-folder/processed/*_features.csv
+synpdf_182/editmode/training-folder/patches_*/
+synpdf_182/editmode/training-folder/hardcases/
+synpdf_182/editmode/training-folder/hardcases_*/
+synpdf_182/editmode/training-folder/processed/corrections/
 
-# Request feature database migration
-!docs/migrations/2026-10-requests.sql
-!docs/migrations/2026-10-favorites-nullable-context.sql
+# Local training artifacts
+synpdf_182/models/*.keras
+synpdf_182/models/candidates/
+synpdf_182/models/*-baseline-browser.js
+synpdf_182/models/*-baseline-summary.json
+synpdf_182/models/*-stronger-full-summary.json
+synpdf_182/models/barline-patch-cnn-3x6-stronger-full.keras
+synpdf_182/models/barline-patch-cnn-3x6-stronger-summary.json
+synpdf_182/models/barline-patch-cnn-3x6-stronger.keras
+synpdf_182/models/barline-patch-cnn-3x6-finetuned*
+synpdf_182/models/barline-patch-cnn-6x6-browser.js
+synpdf_182/models/barline-patch-cnn-6x6-summary.json
+synpdf_182/models/history/barline-patch-cnn-3x6-baseline-summary-*.json
+synpdf_182/models/history/barline-patch-cnn-3x6-summary-20260327-*.json
+synpdf_182/models/history/barline-patch-cnn-6x6-summary-*.json
+test-fullscore.pdf
 
 # Jupyter creates notebook checkpoints automatically.
 .ipynb_checkpoints/
@@ -63,20 +94,14 @@ __pycache__/
 /scripts/macro_out.txt
 /scripts/math_out.txt
 
-# Recording sync contribution migration
-!docs/migrations/2026-11-recording-sync-contributions.sql
-
 # Generated private leaderboard snapshot
 /phpfiles/cache/
 
 # Immutable generated library assets and metadata
 /data/library/
 
-# Publish the combined violin rename alongside the numbered parts migration.
-!docs/migrations/2026-12-violin-combined-part-name.sql
-
-# Recording sync_source migration (manual vs dtw)
-!docs/migrations/2026-12-recordings-sync-source.sql
-
 # Local-only IMSLP gap workspace (removed from repository)
 /imslp_orchestral_gap/
+
+# Local master TODO (contains private operational notes)
+/TODO.md

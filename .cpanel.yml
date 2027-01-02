@@ -13,7 +13,7 @@ deployment:
     - /bin/cp index.php $DEPLOYPATH
     - /bin/cp homepage.php $DEPLOYPATH
     - /bin/cp fetch_catalog.php library-manifest.php $DEPLOYPATH
-    - /bin/cp homepage-mockup.html $DEPLOYPATH
+    - /bin/rm -f ${DEPLOYPATH}homepage-mockup.html
     - /bin/cp stripped-synpdf-extras.js $DEPLOYPATH
     - /bin/cp stripped-synpdf.js $DEPLOYPATH
     - /bin/cp preview-editor.php $DEPLOYPATH
@@ -40,14 +40,16 @@ deployment:
 
     - /bin/rm -f ${DEPLOYPATH}export_static_json.php ${DEPLOYPATH}annotations_api.php ${DEPLOYPATH}js/annotation-layer.js ${DEPLOYPATH}api_debug.log
     - /bin/cp -R assets $DEPLOYPATH
+    - /bin/rm -f ${DEPLOYPATH}assets/fonts/PixelOperator-Bold.ttf ${DEPLOYPATH}assets/fonts/PixelOperator8-Bold.ttf
     - /bin/cp -R js $DEPLOYPATH
     - /bin/mkdir -p ${DEPLOYPATH}tools/vendor
     - /bin/cp tools/pdf-region-swapper.html tools/pdf-region-swapper.css tools/pdf-region-swapper.js tools/pdf-region-swapper-core.js ${DEPLOYPATH}tools/
     - /bin/cp tools/vendor/pdf-lib-1.17.1.min.js tools/vendor/pdf-lib-LICENSE.md ${DEPLOYPATH}tools/vendor/
     - /bin/cp pdf.min.js pdf.worker.min.js $DEPLOYPATH
-    - /bin/cp -R synpdf_182/models $DEPLOYPATH
-    - /bin/cp synpdf_182/models/.htaccess ${DEPLOYPATH}models/.htaccess
-    - /bin/rm -f ${DEPLOYPATH}models/ml-barline-model.js ${DEPLOYPATH}models/piano-barline-patch-cnn-browser.js ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx.json
+    - /bin/mkdir -p ${DEPLOYPATH}models
+    - /bin/cp synpdf_182/models/*.onnx synpdf_182/models/*.onnx.json synpdf_182/models/.htaccess ${DEPLOYPATH}models/
+    - /bin/rm -rf ${DEPLOYPATH}models/history
+    - /bin/rm -f ${DEPLOYPATH}models/ml-barline-model.js ${DEPLOYPATH}models/barline-patch-cnn-3x6-browser.js ${DEPLOYPATH}models/barline-patch-cnn-3x6-summary.json ${DEPLOYPATH}models/piano-barline-patch-cnn-browser.js ${DEPLOYPATH}models/piano-barline-patch-cnn-summary.json ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx.json ${DEPLOYPATH}models/divisi-mmr-presence-cnn.onnx.json
     - /bin/mkdir -p ${DEPLOYPATH}data/metrics
     - /bin/mkdir -p ${DEPLOYPATH}data/recordings/by-piece
     - /bin/mkdir -p ${DEPLOYPATH}data/times
@@ -67,7 +69,7 @@ deployment:
     - /bin/cp phpfiles/update_recording_sync.php $DEPLOYPATH2
     - /bin/cp phpfiles/static_recordings.php phpfiles/library_cache.php $DEPLOYPATH2
     - /bin/cp phpfiles/music_requests.php $DEPLOYPATH2
-    - /bin/cp phpfiles/auth_config.example.php $DEPLOYPATH2
+    - /bin/rm -f ${DEPLOYPATH2}auth_config.example.php
     - /bin/cp phpfiles/cloudflare_purge.php $DEPLOYPATH2
 
     - export DEPLOYPATH3=/home/monkcdmb/public_html/editmode/
@@ -102,5 +104,6 @@ deployment:
     - /bin/cp synpdf_182/editmode/save_correction_log.php $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/.htaccess ${DEPLOYPATH3}.htaccess
     - /bin/cp -R synpdf_182/editmode/vendor $DEPLOYPATH3
+    - /bin/rm -f ${DEPLOYPATH3}vendor/onnxruntime/ort.min.js ${DEPLOYPATH3}vendor/onnxruntime/ort-wasm-simd-threaded.jsep.mjs ${DEPLOYPATH3}vendor/onnxruntime/ort-wasm-simd-threaded.jsep.wasm ${DEPLOYPATH3}ml-barline-model.js ${DEPLOYPATH3}barline-test.html
     - /usr/local/bin/php scripts/rebuild-leaderboard-cache.php --config=/home/monkcdmb/phpfiles/config.php
     - /usr/local/bin/php scripts/rebuild-library-cache.php --config=/home/monkcdmb/phpfiles/config.php --webroot=/home/monkcdmb/public_html

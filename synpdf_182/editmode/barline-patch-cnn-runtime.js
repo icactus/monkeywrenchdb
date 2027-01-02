@@ -1,143 +1,6 @@
 (function (global) {
     'use strict';
 
-    function clamp(value, minValue, maxValue) {
-        return Math.max(minValue, Math.min(maxValue, value));
-    }
-
-    function reluInPlace(arr) {
-        for (var i = 0; i < arr.length; i++) {
-            if (arr[i] < 0) arr[i] = 0;
-        }
-        return arr;
-    }
-
-    function sigmoid(x) {
-        return 1 / (1 + Math.exp(-x));
-    }
-
-    function convSame(input, inH, inW, inC, layerData, strideY, strideX) {
-        var kernelShape = layerData.kernel_shape;
-        var outC = kernelShape[3];
-        var kernel = layerData.kernel;
-        var bias = layerData.bias;
-        var sY = strideY || 1;
-        var sX = strideX || 1;
-        var outH = Math.ceil(inH / sY);
-        var outW = Math.ceil(inW / sX);
-        var output = new Float32Array(outH * outW * outC);
-        var kH = kernelShape[0];
-        var kW = kernelShape[1];
-        var padTotalY = Math.max(0, (outH - 1) * sY + kH - inH);
-        var padTotalX = Math.max(0, (outW - 1) * sX + kW - inW);
-        var padY = Math.floor(padTotalY / 2);
-        var padX = Math.floor(padTotalX / 2);
-
-        for (var y = 0; y < outH; y++) {
-            for (var x = 0; x < outW; x++) {
-                var baseY = y * sY - padY;
-                var baseX = x * sX - padX;
-                for (var oc = 0; oc < outC; oc++) {
-                    var sum = bias[oc];
-                    for (var ky = 0; ky < kH; ky++) {
-                        var iy = baseY + ky;
-                        if (iy < 0 || iy >= inH) continue;
-                        for (var kx = 0; kx < kW; kx++) {
-                            var ix = baseX + kx;
-                            if (ix < 0 || ix >= inW) continue;
-                            var baseInput = ((iy * inW) + ix) * inC;
-                            var baseKernel = (((ky * kW) + kx) * inC) * outC + oc;
-                            for (var ic = 0; ic < inC; ic++) {
-                                sum += input[baseInput + ic] * kernel[baseKernel + ic * outC];
-                            }
-                        }
-                    }
-                    output[((y * outW) + x) * outC + oc] = sum;
-                }
-            }
-        }
-        return output;
-    }
-
-    function globalMaxPool(input, inH, inW, inC) {
-        var output = new Float32Array(inC);
-        output.fill(-Infinity);
-        for (var y = 0; y < inH; y++) {
-            for (var x = 0; x < inW; x++) {
-                var base = ((y * inW) + x) * inC;
-                for (var c = 0; c < inC; c++) {
-                    var v = input[base + c];
-                    if (v > output[c]) output[c] = v;
-                }
-            }
-        }
-        return output;
-    }
-
-    function maxPool2x2(input, inH, inW, inC) {
-        var outH = Math.floor(inH / 2);
-        var outW = Math.floor(inW / 2);
-        var output = new Float32Array(outH * outW * inC);
-        for (var y = 0; y < outH; y++) {
-            for (var x = 0; x < outW; x++) {
-                for (var c = 0; c < inC; c++) {
-                    var maxVal = -Infinity;
-                    for (var dy = 0; dy < 2; dy++) {
-                        for (var dx = 0; dx < 2; dx++) {
-                            var iy = y * 2 + dy;
-                            var ix = x * 2 + dx;
-                            var val = input[((iy * inW) + ix) * inC + c];
-                            if (val > maxVal) maxVal = val;
-                        }
-                    }
-                    output[((y * outW) + x) * inC + c] = maxVal;
-                }
-            }
-        }
-        return { data: output, height: outH, width: outW, channels: inC };
-    }
-
-    function globalAveragePool(input, inH, inW, inC) {
-        var output = new Float32Array(inC);
-        var denom = Math.max(1, inH * inW);
-        for (var y = 0; y < inH; y++) {
-            for (var x = 0; x < inW; x++) {
-                var base = ((y * inW) + x) * inC;
-                for (var c = 0; c < inC; c++) {
-                    output[c] += input[base + c];
-                }
-            }
-        }
-        for (var i = 0; i < inC; i++) output[i] /= denom;
-        return output;
-    }
-
-    function dense(input, layerData, applyRelu) {
-        var kernelShape = layerData.kernel_shape;
-        var outUnits = kernelShape[1];
-        var kernel = layerData.kernel;
-        var bias = layerData.bias;
-        var output = new Float32Array(outUnits);
-        for (var o = 0; o < outUnits; o++) {
-            var sum = bias[o];
-            for (var i = 0; i < input.length; i++) {
-                sum += input[i] * kernel[i * outUnits + o];
-            }
-            output[o] = applyRelu ? Math.max(0, sum) : sum;
-        }
-        return output;
-    }
-
-    function grayToBinary(pixelData, stride, width, x, y) {
-        if (x < 0 || x >= width) return 0;
-        var height = Math.floor(pixelData.length / stride);
-        if (y < 0 || y >= height) return 0;
-        var idx = y * stride + x * 4;
-        if (idx < 0 || idx + 2 >= pixelData.length) return 0;
-        var avg = (pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2]) / 3;
-        return avg < 128 ? 1 : 0;
-    }
-
     function cropCandidatePatch(pixelData, stride, width, xCol, staffTop, staffBot, spatium, xSpatiums, ySpatiums, patchWidth, patchHeight) {
         var pixelLen = pixelData.length;
         var height = Math.floor(pixelLen / stride);
@@ -284,8 +147,6 @@
             }, delayMs != null ? delayMs : 30000);
         }
 
-        var webGpuScriptLoadPromise = null;
-
         function resolveAbsoluteUrl(url) {
             if (!url) return url;
             try {
@@ -294,25 +155,6 @@
                 }
             } catch (_err) { /* Keep raw URL if URL resolution is unavailable. */ }
             return url;
-        }
-
-        function loadScriptOnce(url) {
-            if (webGpuScriptLoadPromise) return webGpuScriptLoadPromise;
-            if (typeof document === 'undefined' || !document.createElement) {
-                return Promise.reject(new Error('DOM script loader unavailable'));
-            }
-            webGpuScriptLoadPromise = new Promise(function (resolve, reject) {
-                var script = document.createElement('script');
-                script.src = url;
-                script.async = true;
-                script.onload = function () { resolve(); };
-                script.onerror = function () {
-                    webGpuScriptLoadPromise = null;
-                    reject(new Error('Failed to load script: ' + url));
-                };
-                (document.head || document.documentElement).appendChild(script);
-            });
-            return webGpuScriptLoadPromise;
         }
 
         async function createWasmWorkerPool(config, modelBytes) {
@@ -534,124 +376,15 @@
             });
         }
 
-        async function tryCreateWebGpuSession(config, modelBytes, metadata) {
-            if (config.webGpuEnabled === false || !config.ortWebGpuScriptUrl) return null;
-            if (!global.navigator || !global.navigator.gpu || typeof global.navigator.gpu.requestAdapter !== 'function') {
-                return null;
-            }
-            try {
-                var adapter = await global.navigator.gpu.requestAdapter();
-                if (!adapter) return null;
-                await loadScriptOnce(resolveAbsoluteUrl(config.ortWebGpuScriptUrl));
-                if (!global.ort || !global.ort.InferenceSession) return null;
-                if (global.ort.env && global.ort.env.wasm && config.wasmRoot) {
-                    global.ort.env.wasm.wasmPaths = resolveAbsoluteUrl(config.wasmRoot);
-                }
-                var session = await global.ort.InferenceSession.create(new Uint8Array(modelBytes), {
-                    executionProviders: ['webgpu'],
-                    graphOptimizationLevel: 'all'
-                });
-                // Verify finite output on a tiny 1-patch warmup before committing to WebGPU.
-                var inputShape = (metadata && metadata.input_shape) || [64, 32, 1];
-                var h = inputShape[0];
-                var w = inputShape[1];
-                var dummy = new global.ort.Tensor('float32', new Float32Array(h * w), [1, h, w, 1]);
-                var out = null;
-                var scores = null;
-                try {
-                    var feeds = {};
-                    feeds[session.inputNames[0]] = dummy;
-                    out = await session.run(feeds, [session.outputNames[0]]);
-                    scores = flattenOutputScores(out[session.outputNames[0]]);
-                } finally {
-                    if (dummy && typeof dummy.dispose === 'function') { try { dummy.dispose(); } catch (_e) {} }
-                    if (out && out[session.outputNames[0]] && typeof out[session.outputNames[0]].dispose === 'function') { try { out[session.outputNames[0]].dispose(); } catch (_e) {} }
-                }
-                if (!scores || scores.length !== 1 || !isFinite(scores[0])) {
-                    if (typeof session.release === 'function') await session.release();
-                    return null;
-                }
-                return session;
-            } catch (err) {
-                console.warn(logPrefix + ' WebGPU init failed, using WASM workers:', err && err.message ? err.message : err);
-                return null;
-            }
-        }
-
-        function getModelData() {
-            return global[modelDataName] || null;
-        }
-
         function getFallbackMetadata() {
-            var modelData = getModelData() || {};
             return {
-                input_shape: modelData.input_shape || [64, 32, 1],
-                crop_config: modelData.crop_config || { x_spatiums: 1.5, y_spatiums: 1.0 }
+                input_shape: [64, 32, 1],
+                crop_config: { x_spatiums: 1.5, y_spatiums: 1.0 }
             };
         }
 
         function getRuntimeConfig() {
             return global[configName] || null;
-        }
-
-        function getCurrentMetadataSync() {
-            return onnxState.metadata || getFallbackMetadata();
-        }
-
-        function inferFromPatchFallback(patch, metadata) {
-            var modelData = getModelData();
-            if (!modelData) {
-                throw new Error(modelDataName + " is not loaded.");
-            }
-            var inputShape = metadata.input_shape || [64, 32, 1];
-            var inH = inputShape[0];
-            var inW = inputShape[1];
-            var layers = modelData.layers;
-            var x = patch;
-
-            if (modelData.architecture === 'v2_stride21' || layers.b1_conv) {
-                var c1 = layers.b1_conv.kernel_shape[3];
-                x = reluInPlace(convSame(x, inH, inW, 1, layers.b1_conv, 2, 1));
-                var p1 = maxPool2x2(x, Math.ceil(inH / 2), inW, c1);
-
-                var c2 = layers.b2_conv.kernel_shape[3];
-                x = reluInPlace(convSame(p1.data, p1.height, p1.width, c1, layers.b2_conv, 1, 1));
-                var c3 = layers.b3_conv.kernel_shape[3];
-                x = reluInPlace(convSame(x, p1.height, p1.width, c2, layers.b3_conv, 1, 1));
-                var p2 = maxPool2x2(x, p1.height, p1.width, c3);
-
-                var c4 = layers.b4_conv.kernel_shape[3];
-                x = reluInPlace(convSame(p2.data, p2.height, p2.width, c3, layers.b4_conv, 1, 1));
-                var p3 = maxPool2x2(x, p2.height, p2.width, c4);
-
-                var c5 = layers.b5_conv.kernel_shape[3];
-                x = reluInPlace(convSame(p3.data, p3.height, p3.width, c4, layers.b5_conv, 1, 1));
-
-                var gapV2 = globalAveragePool(x, p3.height, p3.width, c5);
-                var gmpV2 = globalMaxPool(x, p3.height, p3.width, c5);
-                var spV2 = reluInPlace(convSame(x, p3.height, p3.width, c5, layers.sp_conv, 1, 1));
-                var concat = new Float32Array(gapV2.length + gmpV2.length + spV2.length);
-                concat.set(gapV2, 0);
-                concat.set(gmpV2, gapV2.length);
-                concat.set(spV2, gapV2.length + gmpV2.length);
-                var d1 = dense(concat, layers.dense_1, true);
-                var d2 = dense(d1, layers.prob, false);
-                return sigmoid(d2[0]);
-            }
-
-            x = reluInPlace(convSame(x, inH, inW, 1, layers.conv2d));
-            x = reluInPlace(convSame(x, inH, inW, 32, layers.conv2d_1));
-            var pooled1 = maxPool2x2(x, inH, inW, 32);
-
-            x = reluInPlace(convSame(pooled1.data, pooled1.height, pooled1.width, pooled1.channels, layers.conv2d_2));
-            x = reluInPlace(convSame(x, pooled1.height, pooled1.width, 64, layers.conv2d_3));
-            var pooled2 = maxPool2x2(x, pooled1.height, pooled1.width, 64);
-
-            x = reluInPlace(convSame(pooled2.data, pooled2.height, pooled2.width, pooled2.channels, layers.conv2d_4));
-            var gap = globalAveragePool(x, pooled2.height, pooled2.width, 128);
-            var dense1 = dense(gap, layers.dense, true);
-            var dense2 = dense(dense1, layers.dense_1, false);
-            return sigmoid(dense2[0]);
         }
 
         async function getOnnxMetadata() {
@@ -704,26 +437,7 @@
                     }
                     if (initGen !== onnxState.generation) return null;
 
-                    // 1. Prefer WebGPU when a real GPU adapter and full ORT bundle are available.
-                    if (modelBytes) {
-                        var gpuSession = await tryCreateWebGpuSession(config, modelBytes, metadata);
-                        if (gpuSession) {
-                            if (initGen !== onnxState.generation) {
-                                if (typeof gpuSession.release === 'function') {
-                                    try { Promise.resolve(gpuSession.release()).catch(function () {}); } catch (_e) { /* ignore */ }
-                                }
-                                return null;
-                            }
-                            onnxState.session = gpuSession;
-                            onnxState.backend = 'webgpu';
-                            console.log(logPrefix + ' initialized backend: webgpu');
-                            if (onnxState.activeCalls === 0) scheduleIdleRelease();
-                            return gpuSession;
-                        }
-                    }
-                    if (initGen !== onnxState.generation) return null;
-
-                    // 2. Otherwise use a parallel WASM Web Worker pool to utilize all CPU cores
+                    // 1. Use a parallel WASM Web Worker pool to utilize all CPU cores
                     // without blocking the main UI thread (works with or without crossOriginIsolated).
                     if (modelBytes) {
                         var pool = await createWasmWorkerPool(config, modelBytes);
@@ -935,16 +649,14 @@
                     return scores;
                 }
             } catch (err) {
-                console.warn(logPrefix + " ONNX inference failed, falling back to JS runtime:", err);
+                console.warn(logPrefix + " ONNX inference failed:", err);
                 if (!err || !/destroyed/i.test(String(err.message || ''))) {
                     onnxState.failed = true;
                 }
+                throw err;
             }
 
-            for (var fp = 0; fp < patchIndices.length; fp++) {
-                scores[patchIndices[fp]] = inferFromPatchFallback(patches[fp], metadata);
-            }
-            return scores;
+            throw new Error(logPrefix + ' ONNX runtime unavailable.');
         }
 
         async function predictCandidateAsync(pixelData, stride, width, xCol, staffTop, staffBot, spatium) {
@@ -957,28 +669,8 @@
             return scores[0];
         }
 
-        function predictCandidateSync(pixelData, stride, width, xCol, staffTop, staffBot, spatium) {
-            var metadata = getCurrentMetadataSync();
-            var inputShape = metadata.input_shape || [64, 32, 1];
-            var cropConfig = metadata.crop_config || {};
-            var patchHeight = inputShape[0];
-            var patchWidth = inputShape[1];
-            var xSpatiums = cropConfig.x_spatiums != null ? cropConfig.x_spatiums : 1.5;
-            var ySpatiums = cropConfig.y_spatiums != null ? cropConfig.y_spatiums : 1.0;
-            var patch = cropCandidatePatch(
-                pixelData, stride, width, xCol, staffTop, staffBot, spatium,
-                xSpatiums, ySpatiums, patchWidth, patchHeight
-            );
-            if (!patch) return null;
-            return inferFromPatchFallback(patch, metadata);
-        }
-
         return {
             cropCandidatePatch: cropCandidatePatch,
-            predictFromPatch: function (patch) {
-                return inferFromPatchFallback(patch, getCurrentMetadataSync());
-            },
-            predictCandidate: predictCandidateSync,
             predictCandidateAsync: predictCandidateAsync,
             predictBatchCandidatesAsync: predictBatchCandidatesAsync,
             loadAsync: async function () {
@@ -989,11 +681,8 @@
                 var config = getRuntimeConfig();
                 return !!(config && config.enabled);
             },
-            hasModelData: function () {
-                return !!getModelData();
-            },
             getBackendInfo: function () {
-                return onnxState.backend || (onnxState.failed ? 'js-fallback' : 'uninitialized');
+                return onnxState.backend || (onnxState.failed ? 'unavailable' : 'uninitialized');
             }
         };
     }

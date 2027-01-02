@@ -45,7 +45,7 @@ if ($yubsyncTutorial) {
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title><?= $yubsyncTutorial ? 'Syncing tutorial' : 'Sync a recording' ?> | Monkey Wrench Database</title>
     <link rel="icon" type="image/png" sizes="32x32" href="/assets/img/favicon-32x32.png">
-    <link rel="stylesheet" href="/assets/css/fonts.css?v=34">
+    <link rel="stylesheet" href="/assets/css/fonts.css?v=35">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,100..700;1,100..700&display=swap" rel="stylesheet">

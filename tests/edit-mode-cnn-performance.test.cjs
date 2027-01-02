@@ -290,8 +290,8 @@ test('barline-patch-cnn-runtime exposes getBackendInfo and falls back cleanly wh
 test('part editors load the active single-staff and divisi models without the retired classifiers', () => {
     for (const editor of ['synpdf-edit-mode.php']) {
         const source = fs.readFileSync(path.join(folder, editor), 'utf8');
-        assert.doesNotMatch(source, /ml-barline-model|piano-barline-patch|PianoBarlinePatch|run-piano-cnn/i);
-        for (const model of ['barline-patch-cnn-3x6-browser.js', 'barline-patch-cnn-3x6.onnx',
+        assert.doesNotMatch(source, /ml-barline-model|piano-barline-patch|PianoBarlinePatch|run-piano-cnn|barline-patch-cnn-3x6-browser\.js|ort\.min\.js/i);
+        for (const model of ['barline-patch-cnn-3x6.onnx',
             'divisi-barline-cnn.onnx', 'divisi-pair-cnn.onnx']) {
             assert.ok(source.includes('../models/' + model), editor + ' includes ' + model);
             assert.ok(fs.existsSync(path.join(folder, '../models', model)), model);
@@ -303,16 +303,17 @@ test('part editors load the active single-staff and divisi models without the re
     assert.doesNotMatch(toolsSource, /PianoBarlinePatch|run-piano-cnn|PianoCnnDetection/);
 });
 
-test('the single-staff browser model can score barlines when ONNX is unavailable', async () => {
+test('the single-staff runtime rejects cleanly when ONNX is unavailable', async () => {
     const context = vm.createContext({ console });
     context.window = context;
     vm.runInContext(runtimeSource, context);
-    vm.runInContext(fs.readFileSync(path.join(folder, '../models/barline-patch-cnn-3x6-browser.js'), 'utf8'), context);
     assert.equal(context.PianoBarlinePatchCNN, undefined);
     const { pixels, stride, width } = makeSyntheticStaffPage();
-    const [bar, gap] = await context.BarlinePatchCNN.predictBatchCandidatesAsync(pixels, stride, width,
-        [260, 360].map(xCol => ({ xCol, staffTop: 61, staffBot: 101, spatium: 10 })));
-    assert.ok(Number.isFinite(bar) && Number.isFinite(gap) && bar > gap, 'barline scores above blank staff');
+    await assert.rejects(
+        () => context.BarlinePatchCNN.predictBatchCandidatesAsync(pixels, stride, width,
+            [260, 360].map(xCol => ({ xCol, staffTop: 61, staffBot: 101, spatium: 10 }))),
+        /ONNX runtime unavailable/
+    );
 });
 
 test('Interrupted lines auto-accept at high CNN confidence without shifting primary barlines, and route medium confidence to review', async () => {
