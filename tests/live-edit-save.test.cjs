@@ -67,7 +67,7 @@ test('live save submits the original Jump / Repeat metadata at viewer width', as
 test('viewing and saving a reviewed part at different widths preserves its CNN training labels', async () => {
     const player = fs.readFileSync(path.join(__dirname, '../stripped-synpdf.js'), 'utf8');
     const scaleStart = player.indexOf('function schaalMetriek$$module$synpdf()');
-    const scale = player.slice(scaleStart, player.indexOf('function doResize$$module$synpdf()', scaleStart));
+    const scale = player.slice(scaleStart, player.indexOf('function hideMenuHelp$$module$synpdf(', scaleStart));
     const php = fs.readFileSync(path.join(__dirname, '../update_monkeywrench_metric_arr.php'), 'utf8');
     const normalize = php.slice(php.indexOf('function normalizeMetricDataForStorage('), php.indexOf('\ntry {'));
     const training = { pdfSha256: 'abcdef0123456789'.repeat(4), renderWidth: 2000 };

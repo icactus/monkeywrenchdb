@@ -18,51 +18,16 @@
     var FS_BAR_W = 32;
     var FS_BAR_C = 3;
 
-    var breakSessionState = { promise: null, session: null, meta: null, failed: false };
-    var barlineSessionState = { promise: null, session: null, meta: null, failed: false };
-    var runtimeLifecycle = { generation: 0, activeCalls: 0, idleTimer: null };
-
-    function clearIdleTimer() {
-        if (runtimeLifecycle.idleTimer) {
-            if (typeof clearTimeout === 'function') clearTimeout(runtimeLifecycle.idleTimer);
-            runtimeLifecycle.idleTimer = null;
-        }
-    }
-
-    function releaseSessionState(state) {
-        var sess = state.session;
-        state.session = null;
-        state.promise = null;
-        if (sess && typeof sess.release === 'function') {
-            try { Promise.resolve(sess.release()).catch(function () {}); } catch (_e) { /* ignore */ }
-        }
-    }
-
-    function release() {
-        clearIdleTimer();
-        runtimeLifecycle.generation++;
-        releaseSessionState(breakSessionState);
-        releaseSessionState(barlineSessionState);
-    }
-
-    function scheduleIdleRelease(delayMs) {
-        clearIdleTimer();
-        if (typeof setTimeout !== 'function') return;
-        runtimeLifecycle.idleTimer = setTimeout(function () {
-            runtimeLifecycle.idleTimer = null;
-            if (runtimeLifecycle.activeCalls === 0) release();
-        }, delayMs != null ? delayMs : 30000);
-    }
-
-    function resolveAbsoluteUrl(url) {
-        if (!url || typeof url !== 'string') return url;
-        try {
-            if (global.location && global.location.href) {
-                return new URL(url, global.location.href).href;
-            }
-        } catch (_e) { /* ignore */ }
-        return url;
-    }
+    var onnxHelpers = global.MwOnnxHelpers || (typeof require === 'function' ? require('./onnx-runtime-helpers.js') : null);
+    var staffGeom = global.MwStaffGeometry || (typeof require === 'function' ? require('./staff-geometry.js') : null);
+    var sessionMgr = onnxHelpers.createSessionManager({ getConfig: getConfig, logPrefix: 'FullScoreCnn' });
+    var breakSessionState = sessionMgr.createState();
+    var barlineSessionState = sessionMgr.createState();
+    var release = sessionMgr.release;
+    var loadOnnxSession = sessionMgr.loadSession;
+    var runSessionBatch = sessionMgr.runBatch;
+    var interpStaffAtX = staffGeom.interpStaffAtX;
+    var bilinearSampleInk = staffGeom.bilinearSampleInk;
 
     function getConfig() {
         return global.FullScoreCnnOnnxConfig || null;
@@ -76,92 +41,6 @@
     function isBreakAvailable() {
         var cfg = getConfig();
         return !!(isAvailable() && cfg.breakModelUrl);
-    }
-
-    async function loadOnnxSession(state, modelUrl, metaUrl, label) {
-        clearIdleTimer();
-        if (state.session) return state;
-        if (state.failed) return null;
-        if (!modelUrl || !global.ort || !global.ort.InferenceSession) return null;
-        if (!state.promise) {
-            var initGen = runtimeLifecycle.generation;
-            state.promise = (async function () {
-                var cfg = getConfig() || {};
-                try {
-                    if (global.ort.env && global.ort.env.wasm) {
-                        if (cfg.wasmRoot && !global.ort.env.wasm.wasmPaths) {
-                            global.ort.env.wasm.wasmPaths = resolveAbsoluteUrl(cfg.wasmRoot);
-                        }
-                        if (!global.ort.env.wasm.numThreads) {
-                            global.ort.env.wasm.numThreads = 1;
-                        }
-                    }
-                    var absModel = resolveAbsoluteUrl(modelUrl);
-                    var modelSource = absModel;
-                    var metaPromise = state.meta
-                        ? Promise.resolve(state.meta)
-                        : (metaUrl
-                            ? fetch(resolveAbsoluteUrl(metaUrl)).then(function (r) { return r.ok ? r.json() : null; }).catch(function () { return null; })
-                            : Promise.resolve(null));
-                    if (typeof fetch === 'function') {
-                        try {
-                            var resp = await fetch(absModel);
-                            if (resp && resp.ok) modelSource = new Uint8Array(await resp.arrayBuffer());
-                        } catch (_fe) { /* let ORT fetch */ }
-                    }
-                    if (initGen !== runtimeLifecycle.generation) return null;
-                    var results = await Promise.all([
-                        global.ort.InferenceSession.create(modelSource, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' }),
-                        metaPromise
-                    ]);
-                    if (initGen !== runtimeLifecycle.generation) {
-                        if (results[0] && typeof results[0].release === 'function') {
-                            try { Promise.resolve(results[0].release()).catch(function () {}); } catch (_e) { /* ignore */ }
-                        }
-                        return null;
-                    }
-                    state.session = results[0];
-                    state.meta = results[1];
-                    if (runtimeLifecycle.activeCalls === 0) scheduleIdleRelease();
-                    return state;
-                } catch (err) {
-                    if (initGen === runtimeLifecycle.generation) {
-                        state.failed = true;
-                    }
-                    console.warn('[FullScoreCnn] ' + label + ' init failed:', err && err.message ? err.message : err);
-                    return null;
-                }
-            })();
-        }
-        return state.promise;
-    }
-
-    async function runSessionBatch(state, modelUrl, metaUrl, label, flatArr, dims) {
-        runtimeLifecycle.activeCalls++;
-        clearIdleTimer();
-        try {
-            var loaded = await loadOnnxSession(state, modelUrl, metaUrl, label);
-            if (!loaded || !loaded.session) return null;
-            var sess = loaded.session;
-            var inName = sess.inputNames[0];
-            var outName = sess.outputNames[0];
-            var inTensor = new global.ort.Tensor('float32', flatArr, dims);
-            var outMap = null;
-            try {
-                var feeds = {};
-                feeds[inName] = inTensor;
-                outMap = await sess.run(feeds, [outName]);
-                return new Float32Array(outMap[outName].data);
-            } finally {
-                if (inTensor && typeof inTensor.dispose === 'function') { try { inTensor.dispose(); } catch (_e) {} }
-                if (outMap && outMap[outName] && typeof outMap[outName].dispose === 'function') { try { outMap[outName].dispose(); } catch (_e) {} }
-            }
-        } finally {
-            runtimeLifecycle.activeCalls = Math.max(0, runtimeLifecycle.activeCalls - 1);
-            if (runtimeLifecycle.activeCalls === 0 && (breakSessionState.session || barlineSessionState.session)) {
-                scheduleIdleRelease();
-            }
-        }
     }
 
     async function loadAsync() {
@@ -220,16 +99,6 @@
         return out;
     }
 
-    function interpStaffAtX(staff, x) {
-        var dx = staff.x2 - staff.x1;
-        var t = Math.abs(dx) > 1e-6 ? (x - staff.x1) / dx : 0.0;
-        if (t < 0) t = 0; else if (t > 1) t = 1;
-        var top = staff.ltop + t * (staff.rtop - staff.ltop);
-        var bot = staff.lbot + t * (staff.rbot - staff.lbot);
-        var sp = Math.max(2.0, (bot - top) / 4.0);
-        return { top: top, bot: bot, sp: sp };
-    }
-
     function estimateStavesSlope(staves) {
         var slopes = [];
         for (var i = 0; i < staves.length; i++) {
@@ -243,24 +112,6 @@
         if (!slopes.length) return 0.0;
         var s = medianNum(slopes);
         return s < -0.08 ? -0.08 : (s > 0.08 ? 0.08 : s);
-    }
-
-    function bilinearSampleInk(gray, gw, gh, sx, sy) {
-        var x0 = Math.floor(sx);
-        var y0 = Math.floor(sy);
-        var fx = sx - x0;
-        var fy = sy - y0;
-        var x1 = x0 + 1;
-        var y1 = y0 + 1;
-        var v00 = (x0 >= 0 && x0 < gw && y0 >= 0 && y0 < gh) ? gray[y0 * gw + x0] : 255;
-        var v01 = (x1 >= 0 && x1 < gw && y0 >= 0 && y0 < gh) ? gray[y0 * gw + x1] : 255;
-        var v10 = (x0 >= 0 && x0 < gw && y1 >= 0 && y1 < gh) ? gray[y1 * gw + x0] : 255;
-        var v11 = (x1 >= 0 && x1 < gw && y1 >= 0 && y1 < gh) ? gray[y1 * gw + x1] : 255;
-        var top = v00 + (v01 - v00) * fx;
-        var bot = v10 + (v11 - v10) * fx;
-        var val = top + (bot - top) * fy;
-        var ink = (255.0 - val) / 255.0;
-        return ink < 0 ? 0 : (ink > 1 ? 1 : ink);
     }
 
     function linRegSlopeIntercept(xs, ys) {

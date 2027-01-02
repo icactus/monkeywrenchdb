@@ -196,8 +196,8 @@ def recapture(input_path, output_path, report_path, width=1000, tolerance=6, tim
     data['extraction_backend'] = np.full(len(indices), 'live_pdfjs_cnn_only', dtype='<U32')
     dependency_paths = [Path(__file__), Path(input_path), benchmark.REPO_ROOT / f'pdfs/{source}.pdf',
         page_path, *[benchmark.REPO_ROOT / 'synpdf_182/editmode' / name for name in
-        ('barline-patch-cnn-runtime.js', 'barline-detect-v2.js', 'synpdf-edit-mode.js',
-         'pdf.min.js', 'pdf.worker.min.js')]]
+        ('barline-patch-cnn-runtime.js', 'barline-detect-v2.js', 'synpdf-edit-mode.js')],
+        benchmark.REPO_ROOT / 'pdf.min.js', benchmark.REPO_ROOT / 'pdf.worker.min.js']
     dependencies = {str(path.resolve().relative_to(benchmark.REPO_ROOT)):
         hashlib.sha256(path.read_bytes()).hexdigest() for path in dependency_paths}
     chrome_version = subprocess.check_output([chrome, '--version'], text=True).strip()

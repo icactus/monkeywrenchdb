@@ -78,6 +78,26 @@ def staff_edges(staff):
     return np.array([left[0], left[-1]]), np.array([right[0], right[-1]])
 
 
+def refine_local_staff(gray, x0, x1, est_top, est_bot):
+    sp = (est_bot - est_top) / 4.0
+    if sp < 4 or x1 - x0 < 12:
+        return est_top, est_bot, sp
+    pad = int(round(0.6 * sp))
+    y0 = max(0, int(round(est_top)) - pad)
+    y1 = min(gray.shape[0], int(round(est_bot)) + pad)
+    prof = (gray[y0:y1, x0:x1] < 170).mean(axis=1)
+    best_shift, best_score = 0.0, -1.0
+    for sh in np.linspace(-0.45 * sp, 0.45 * sp, 19):
+        sc = 0.0
+        for k in range(5):
+            row = int(round(est_top + sh + k * sp)) - y0
+            if 0 <= row < len(prof):
+                sc += float(prof[max(0, row - 1):min(len(prof), row + 2)].max())
+        if sc > best_score:
+            best_score, best_shift = sc, float(sh)
+    return est_top + best_shift, est_bot + best_shift, sp
+
+
 def crop_span(gray, scale, staff, edges, left, right):
     x_start, x_end = staff['xs']['x1'], staff['xs']['x2']
     # Omit the printed bar strokes and follow the local staff slope.

@@ -23,7 +23,6 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
-import detect_multimeasure_rests as dmr
 import multimeasure_rest_cnn as mmr
 
 CROP_H = 64
@@ -119,7 +118,7 @@ def build_or_load_dataset(dataset_dir, cache_path):
             scale = gray.shape[1] / mw
 
             for staff, bars in zip(cxs, bxs):
-                edges = dmr._staff_edges(staff)
+                edges = mmr.staff_edges(staff)
                 if edges is None or len(bars) < 2 or not staff.get('xs'):
                     continue
                 x_start = float(staff['xs']['x1'])
@@ -134,7 +133,7 @@ def build_or_load_dataset(dataset_dir, cache_path):
                     x1 = min(gray.shape[1], int(round(right * scale)) - inset)
                     if x1 - x0 < max(6, int(0.8 * sp0)):
                         continue
-                    top, bot, sp = dmr._refine_local_staff(gray, x0, x1, est_top, est_bot)
+                    top, bot, sp = mmr.refine_local_staff(gray, x0, x1, est_top, est_bot)
                     crop = extract_measure_presence_crop(gray, x0, x1, top, bot, sp)
                     if crop is None:
                         continue

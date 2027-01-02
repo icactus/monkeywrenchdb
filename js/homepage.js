@@ -115,10 +115,6 @@
         if (!recordingRequests.has(piece.piece_id)) {
             const promise = Promise.resolve()
                 .then(() => window.loadPieceRecordings(piece.piece_id))
-                .catch(() => {
-                    if (window.pieceRecordingsCache) delete window.pieceRecordingsCache[piece.piece_id];
-                    return json('fetchrecordings_data.php?pieceId=' + piece.piece_id);
-                })
                 .then(data => {
                     const rows = Array.isArray(data) ? data : data.recordings;
                     if (!Array.isArray(rows)) throw new Error('Could not load recordings.');

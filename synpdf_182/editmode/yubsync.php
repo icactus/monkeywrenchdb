@@ -58,12 +58,14 @@ if ($yubsyncTutorial) {
     <script>window.mwCsrfToken = <?= json_encode($mwYubSyncCsrfToken) ?>;
         window.yubsyncCanStampWithDownArrow = <?= json_encode($canStampWithDownArrow) ?>;
         window.yubsyncCanEditScore = <?= json_encode($canEditSyncScore) ?>;</script>
-    <script src="jquery.min.js"></script>
-    <script src="pdf.min.js"></script>
+    <script src="/jquery.min.js"></script>
+    <script src="/pdf.min.js"></script>
     <script src="/js/part-jumps.js?v=12"></script>
     <script src="/js/system-alignment.js?v=2"></script>
-    <script src="synpdf-full-yubsync2.js?v=92"></script>
+    <script src="synpdf-full-yubsync2.js?v=93"></script>
+    <?php if ($canEditSyncScore): ?>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
+    <?php endif; ?>
     <?php endif; ?>
     <style>
         html {
@@ -1275,11 +1277,13 @@ if ($yubsyncTutorial) {
     <?php if ($canSync): ?>
     <div id="yubsync-split-popup" role="status" aria-live="polite" hidden></div>
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
-    <script src="yubsync-tools.js?v=101"></script>
+    <script src="yubsync-tools.js?v=102"></script>
     <?php if (!$yubsyncTutorial): ?>
     <script src="/js/yubsync-piece-search.js?v=1"></script>
+    <?php if ($canEditSyncScore): ?>
     <script src="yubsync-live-edit.js?v=21"></script>
-    <script src="yubsync-progress.js?v=7"></script>
+    <?php endif; ?>
+    <script src="yubsync-progress.js?v=8"></script>
     <?php endif; ?>
     <?php endif; ?>
     <?php $siteInformationIncludeHelp = false; require $yubsyncSiteRoot . '/site-information.php'; ?>

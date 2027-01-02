@@ -90,14 +90,14 @@ test('opening a score before background warmup starts loads immediately and reus
 
 test('a failed background import can be retried when a score opens', async () => {
     let attempts = 0;
-    const h = startup({ importLibrary: library => ++attempts === 1
+    const h = startup({ importLibrary: library => ++attempts <= 2
         ? Promise.reject(new Error('offline')) : Promise.resolve(library) });
     h.context.schedulePDFjsWarmup();
     h.frames.shift()(); h.frames.shift()(); h.idleTasks.shift()();
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(h.errors.length, 1);
     await h.context.initializePDFjs();
-    assert.equal(attempts, 2);
+    assert.equal(attempts, 3);
     assert.equal(h.context.pdfjsLib, h.library);
 });
 

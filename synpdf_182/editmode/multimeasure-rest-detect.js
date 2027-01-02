@@ -43,6 +43,7 @@
         state.promise = null;
         state.inputName = null;
         state.outputName = null;
+        state.failed = false;
         if (sess && typeof sess.release === 'function') {
             try { Promise.resolve(sess.release()).catch(function () {}); } catch (_e) { /* ignore */ }
         }

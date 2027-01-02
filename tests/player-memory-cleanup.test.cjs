@@ -89,7 +89,7 @@ test('Wijzer and startIntf deduplicate document/rollijn listeners and zero remov
     }
 
     const wijzerStart = synpdfSource.indexOf('function Wijzer$$module$synpdf(');
-    const wijzerEnd = synpdfSource.indexOf('Wijzer$$module$synpdf.prototype.drawRepTokens');
+    const wijzerEnd = synpdfSource.indexOf('Wijzer$$module$synpdf.prototype.setOffsetX');
     const releaseStart = synpdfSource.indexOf('function releaseCanvasesInContainer$$module$synpdf(');
     const releaseEnd = synpdfSource.indexOf('function refreshMetricGeometry$$module$synpdf(');
     const startIntfStart = synpdfSource.indexOf('function startIntf$$module$synpdf(');
@@ -145,9 +145,9 @@ test('Wijzer and startIntf deduplicate document/rollijn listeners and zero remov
         assert.equal(oldCanvas.height, 0, 'old canvas height zeroed before empty');
     }
     assert.equal(offCalls.filter(x => x === oldCanvas).length, 4, 'jQuery handlers detached from cleared canvases');
-    assert.equal(docListeners.get('fullscreenchange.synpdfToolbar').length, 1, 'fullscreenchange listener does not stack');
+    assert.equal((docListeners.get('fullscreenchange.synpdfToolbar') || []).length, 0, 'no redundant fullscreenchange toolbar listener');
     assert.equal(rollijnListeners.get('mousedown.synpdfRollijn').length, 1, '#rollijn mousedown listener does not stack');
-    assert.equal(winListeners.filter(x => x.ev === 'resize').length, 1, 'window resize listener does not stack');
+    assert.equal(winListeners.filter(x => x.ev === 'resize').length, 0, 'no redundant window resize toolbar listener');
 });
 
 test('buildAllPageShells cleans up off-screen pages and does not pin all PDFPageProxy entries in pageCache', async () => {

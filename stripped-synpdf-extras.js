@@ -59,7 +59,6 @@ let globalHighlightColor = '#7fd5d6';
 let blockTime2x = false; // Flag to disable time2x during recording change
 let isSwitchingRecording = false;
 let canShowDemaat = false;
-let activeStarterPieceId = null;
 window.pieceRecordingsCache = window.pieceRecordingsCache || {};
 //So back button will go to homepage only if on a recording
 window.isRecordingState = false;
@@ -351,382 +350,6 @@ function toggleMobileHeaderMenu() {
     }
 }
 
-// HORIZONTAL FETCHINSTRUMENTS
-function fetchSearchByInstrument() {
-    $.ajax({
-        url: 'fetchinstruments_data.php',
-        method: 'GET',
-        success: function (response) {
-            var container = $('#instrument-links');
-            container.empty();
-
-            try {
-                var groups = typeof response === 'string' ? JSON.parse(response) : response;
-            } catch (e) {
-                console.error('Invalid JSON:', response);
-                container.append('<h3 class="coming-soon">More instruments coming soon!</h3>');
-                return;
-            }
-
-            var excludedGroups = ['Voice', 'Percussion'];
-            var addedSomething = false;
-            var mobileLeftGroups = $('<div class="instrument-mobile-column instrument-mobile-column-left"></div>');
-            var mobileRightGroups = $('<div class="instrument-mobile-column instrument-mobile-column-right"></div>');
-            var mobileLayoutUsed = false;
-
-            Object.keys(groups).forEach(function (groupId) {
-                var instruments = groups[groupId];
-                if (!instruments || !instruments.length) return;
-
-                var groupNameText = instruments[0].instrument_group_name;
-                if (excludedGroups.includes(groupNameText)) return;
-
-                // Filter out instruments with fewer than 5 pieces
-                instruments = instruments.filter(inst => inst.total_metric_value >= 5);
-                if (!instruments.length) return;
-
-                instruments.sort(function (a, b) {
-                    return a.instrument_ids[0] - b.instrument_ids[0];
-                });
-
-                var groupDiv = $('<div class="instrument-group"></div>').attr('data-group', groupNameText);
-                groupDiv.append($('<h3></h3>').text(groupNameText));
-
-                instruments.forEach(function (instrument) {
-                    groupDiv.append(
-                        '<div class="instrument-link"><a href="#" class="instrument-link-a" data-id="' +
-                        instrument.instrument_ids + '">' + instrument.instrument_name +
-                        '</a> (' + instrument.total_metric_value + ')' + sheetMusicSvg + '</div>'
-                    );
-                });
-
-                container.append(groupDiv);
-                if (['Scores', 'Keyboard', 'Woodwinds'].includes(groupNameText)) {
-                    mobileLeftGroups.append(groupDiv.clone(true, true));
-                    mobileLayoutUsed = true;
-                } else if (['Strings', 'Brass'].includes(groupNameText)) {
-                    mobileRightGroups.append(groupDiv.clone(true, true));
-                    mobileLayoutUsed = true;
-                }
-                addedSomething = true;
-            });
-
-            if (mobileLayoutUsed) {
-                container.append(
-                    $('<div class="instrument-mobile-layout"></div>')
-                        .append(mobileLeftGroups)
-                        .append(mobileRightGroups)
-                );
-            }
-
-            if (!addedSomething) {
-                container.append('<h3 class="coming-soon" style="margin-top:1.5em;">More instruments coming soon!</h3>');
-            } else {
-                container.append('<h3 class="coming-soon" style="margin-top:1.5em;">More instruments coming soon!</h3>');
-            }
-        },
-        error: function (xhr, status, error) {
-            console.error('Fetch failed:', error);
-            $('#instrument-links').html('<h3 class="coming-soon">More instruments coming soon!</h3>');
-        }
-    });
-}
-//Handle Click on Instrument Link from Instruments tab
-$('#instrument-links').on('click', '.instrument-link-a', function (event) {
-    event.preventDefault();
-    var instrumentId = $(this).data('id');
-
-    // Grab the link text and remove parentheses if found
-    var instrumentText = $(this).text();
-    var lastParenthesisPosition = instrumentText.lastIndexOf('(');
-    if (lastParenthesisPosition !== -1) {
-        instrumentText = instrumentText.slice(0, lastParenthesisPosition).trim();
-    }
-
-    $('#instrument-links .instrument-link').removeClass('selected');
-    $(this).closest('.instrument-link').addClass('selected');
-    activeStarterPieceId = null;
-
-    $('#pieces-container').empty();
-    $('#recordings-container').empty();
-    $('#starter-main-empty').hide();
-
-    //display animated loading
-    $('#pieces-container').html('<h2 class="loading">Loading<span class="dot">.</span><span class="dot">.</span><span class="dot">.</span></h2>');
-
-    // Fetch pieces for this instrument
-    fetchPieces(instrumentId, instrumentText);
-});
-// Make sure the click event propagates to the link when clicking the SVG
-$('#instrument-links').on('click', '.svg-icon', function () {
-    $(this).closest('.instrument-link').find('.instrument-link-a').trigger('click');
-});
-
-function fetchPieces(instrumentIds, instrumentNameArg) {
-    $.ajax({
-        url: 'fetch_pieces.php',
-        method: 'GET',
-        data: { instrumentIds: instrumentIds },
-        dataType: 'json',
-        success: function (data) {
-
-            var container = $('#pieces-container');
-            container.empty();
-
-            // No pieces found
-            if (data.message && data.message === "No pieces found for the selected instrument") {
-                console.log(data.message);
-                container.html('<p>' + data.message + '</p>');
-                return;
-            }
-
-            var pieces = data.pieces || [];
-            var instrumentName = (instrumentNameArg || "").trim();
-
-            // Heading (Score vs Parts)
-            const instHeading = instrumentName.endsWith("Score")
-                ? `${instrumentName}s`
-                : `${instrumentName} Parts`;
-            container.append(`
-                <div class="starter-main-header">
-                    <h2>${instHeading}</h2>
-                </div>
-            `);
-
-            // Inject search UI just under heading
-            initPiecesSearchUI();
-
-            // Group pieces by category
-            var groupedPieces = pieces.reduce(function (acc, piece) {
-                var categoryName = piece.category_name;
-                if (!acc[categoryName]) acc[categoryName] = [];
-                acc[categoryName].push(piece);
-                return acc;
-            }, {});
-
-            // Define category keys
-            let soloOrchestraKey;
-            const soloPianoKey = "Solo + Piano";
-            const pianoId = 50; // Piano instrument_id
-
-            // Stash original "Solo + Orchestra" before any rename
-            const originalSO = groupedPieces['Solo + Orchestra'] ? groupedPieces['Solo + Orchestra'].slice() : null;
-
-            // Compute target SO key
-            if (instrumentName === "Orchestra Full Score") {
-                soloOrchestraKey = "Solo + Orchestra";
-            } else {
-                soloOrchestraKey = instrumentName + " + Orchestra";
-            }
-
-            // Handle Piano first, using the stashed list
-            if (instrumentName === "Piano") {
-                // Split concertos: piano concertos vs. other-instrument concertos (with piano accomp.)
-                if (originalSO && originalSO.length) {
-                    const pianoConcertos = originalSO.filter(p => p.solo_instrument_ids && p.solo_instrument_ids.includes(pianoId));
-                    const otherConcertos = originalSO.filter(p => p.solo_instrument_ids && p.solo_instrument_ids.length > 0 && !p.solo_instrument_ids.includes(pianoId));
-
-                    if (otherConcertos.length) {
-                        if (!groupedPieces[soloPianoKey]) groupedPieces[soloPianoKey] = [];
-                        groupedPieces[soloPianoKey] = groupedPieces[soloPianoKey].concat(otherConcertos);
-                    }
-
-                    if (pianoConcertos.length) {
-                        groupedPieces[soloOrchestraKey] = pianoConcertos;
-                    }
-                }
-
-                // Keep true orchestral works (no solo) under Orchestra
-                if (groupedPieces['Orchestra']) {
-                    const pureOrchestra = groupedPieces['Orchestra'].filter(p => !p.solo_instrument_ids || p.solo_instrument_ids.length === 0);
-                    if (pureOrchestra.length) groupedPieces['Orchestra'] = pureOrchestra;
-                    else delete groupedPieces['Orchestra'];
-                }
-
-                // Remove the original bucket now that we’ve redistributed it
-                delete groupedPieces['Solo + Orchestra'];
-
-            } else {
-                // Non-Piano: standard renames
-
-                // Convert instrumentIds string "11,12" to array of numbers [11, 12]
-                // The argument is typically a comma-separated string from the UI
-                const selectedInstrumentIds = (instrumentIds || '')
-                    .toString()
-                    .split(',')
-                    .map(s => parseInt(s.trim(), 10))
-                    .filter(n => !isNaN(n));
-
-                // Rename "Solo + Orchestra" to "<Instrument> + Orchestra"
-                if (originalSO && originalSO.length) {
-
-                    // Filter pieces:
-                    // 1. definitiveSolo: pieces where AT LEAST ONE of the solo instruments is in our selected list
-                    // 2. orchestralPart: pieces where NONE of the solo instruments are in our selected list
-
-                    const definitiveSolo = originalSO.filter(p => {
-                        if (!p.solo_instrument_ids || p.solo_instrument_ids.length === 0) return false;
-                        // Check intersection
-                        return p.solo_instrument_ids.some(id => selectedInstrumentIds.includes(id));
-                    });
-
-                    const orchestralPart = originalSO.filter(p => {
-                        if (!p.solo_instrument_ids || p.solo_instrument_ids.length === 0) return true; // Treat as orchestra if no solo info
-                        // Check intersection (none)
-                        return !p.solo_instrument_ids.some(id => selectedInstrumentIds.includes(id));
-                    });
-
-                    // Assign definitive solos to the "Instrument + Orchestra" key
-                    if (definitiveSolo.length > 0) {
-                        groupedPieces[soloOrchestraKey] = definitiveSolo;
-                    }
-
-                    // Move the rest to "Orchestra"
-                    if (orchestralPart.length > 0) {
-                        if (!groupedPieces['Orchestra']) {
-                            groupedPieces['Orchestra'] = [];
-                        }
-                        // Add them to existing orchestra array
-                        groupedPieces['Orchestra'] = groupedPieces['Orchestra'].concat(orchestralPart);
-                    }
-
-                    // Clean up the old key
-                    delete groupedPieces['Solo + Orchestra'];
-                }
-
-                // Rename "Solo + Piano" to "<Instrument> + Piano"
-                if (groupedPieces['Solo + Piano']) {
-                    groupedPieces[instrumentName + ' + Piano'] = groupedPieces['Solo + Piano'];
-                    delete groupedPieces['Solo + Piano'];
-                }
-            }
-            // Desired order of categories
-            var desiredOrder = instrumentName === "Piano"
-                ? ['Solo', soloOrchestraKey, soloPianoKey, 'Opera', 'Chamber', 'Choral Works']
-                : ['Orchestra', soloOrchestraKey, instrumentName + ' + Piano', 'Solo', 'Opera', 'Chamber', 'Choral Works'];
-
-            // Reorder groupedPieces
-            var orderedGroupedPieces = desiredOrder.reduce(function (ordered, categoryName) {
-                if (groupedPieces[categoryName]) ordered[categoryName] = groupedPieces[categoryName];
-                return ordered;
-            }, {});
-
-            // Render categories + pieces
-            Object.keys(orderedGroupedPieces).forEach(function (categoryName) {
-                orderedGroupedPieces[categoryName].sort(function (a, b) {
-                    var composerA = decodeHtmlEntities(a.composer_last).toUpperCase();
-                    var composerB = decodeHtmlEntities(b.composer_last).toUpperCase();
-                    var result = composerA.localeCompare(composerB);
-                    if (result === 0) {
-                        var pieceA = decodeHtmlEntities(a.piece_name).toUpperCase();
-                        var pieceB = decodeHtmlEntities(b.piece_name).toUpperCase();
-                        result = pieceA.localeCompare(pieceB);
-                    }
-                    return result;
-                });
-
-                container.append($('<h3></h3>').text(decodeHtmlEntities(categoryName)));
-
-                orderedGroupedPieces[categoryName].forEach(function (piece) {
-                    const $row = $('<p></p>');
-                    const composerName = decodeHtmlEntities(piece.composer_last);
-                    const pieceName = decodeHtmlEntities(piece.piece_name);
-                    const searchText = [
-                        composerName,
-                        pieceName
-                    ].join(' ').toLowerCase();
-                    const normalizedSearch = stripDiacritics(searchText);
-
-                    const $a = $('<a href="#" class="pieces-link"></a>')
-                        .attr('data-id', piece.metric_arr_id)
-                        .attr('data-piece-id', piece.piece_id)
-                        .attr('data-instrument-id', instrumentIds);
-                    const $title = $('<span class="piece-title"></span>');
-                    $('<b></b>').text(composerName).appendTo($title);
-                    $title.append(' - ' + pieceName);
-                    $a.append($title);
-                    $a.append($('<span class="piece-count"></span>').text(`${piece.total_recordings_value} recordings`));
-
-                    $a.data('parts', piece.parts || []);
-                    $row.addClass('piece-row').attr('data-search', normalizedSearch);
-                    $row.append($a);
-                    container.append($row);
-                });
-            });
-        },
-        error: function (jqXHR, textStatus, errorThrown) {
-            console.log("AJAX error: " + textStatus + ' : ' + errorThrown);
-            console.log("Status code: " + jqXHR.status);
-            console.log("Response text: " + jqXHR.responseText);
-        }
-    });
-}
-
-$('#pieces-container').on('click', '.pieces-link', function (event) {
-    event.preventDefault();
-
-    const clickedLink = $(this);
-    const pieceRow = clickedLink.closest('.piece-row');
-    const pieceId = clickedLink.data('piece-id');
-    const parts = clickedLink.data('parts') || [];
-
-    if (activeStarterPieceId === pieceId && pieceRow.hasClass('expanded')) {
-        pieceRow.removeClass('expanded');
-        pieceRow.next('.piece-expanded-panel').remove();
-        activeStarterPieceId = null;
-        return;
-    }
-
-    activeStarterPieceId = pieceId;
-    $('#pieces-container .piece-row').removeClass('expanded');
-    $('#pieces-container .piece-expanded-panel').remove();
-    pieceRow.addClass('expanded');
-    $('#recordings-container').empty();
-
-    const panel = $(`
-        <div class="piece-expanded-panel">
-            <div class="piece-part-picker"></div>
-            <div class="piece-recordings-list"></div>
-        </div>
-    `);
-    pieceRow.after(panel);
-
-    const partPicker = panel.find('.piece-part-picker');
-    const recordingsList = panel.find('.piece-recordings-list');
-    loadPieceRecordings(pieceId);
-
-    if (parts.length === 1) {
-        partPicker.empty();
-        fetchRecordings(parts[0].metric_arr_id, pieceId, parts[0], recordingsList);
-        window.MW.player.metricArrId = parts[0].metric_arr_id;
-        return;
-    }
-
-    if (parts.length > 1) {
-        partPicker.append('<h3>Choose Part</h3>');
-        const partList = $('<div class="piece-part-list"></div>');
-        parts.forEach(function (part) {
-            var label = formatPartLabel(part);
-            var partButton = $('<button type="button" class="piece-part-button"></button>')
-                .text(label)
-                .data('metric-arr-id', part.metric_arr_id)
-                .on('click', function () {
-                    partList.find('.piece-part-button').removeClass('selected');
-                    $(this).addClass('selected');
-                    fetchRecordings($(this).data('metric-arr-id'), pieceId, part, recordingsList);
-                    window.MW.player.metricArrId = $(this).data('metric-arr-id');
-                });
-            partList.append(partButton);
-        });
-        partPicker.append(partList);
-        recordingsList.html('<p class="starter-muted">Select a part to see recordings.</p>');
-        return;
-    }
-
-    // No parts (edge case)
-    recordingsList.html('<p>No parts found for this selection.</p>');
-});
-
 async function generateInstrumentsDropdown(recordingId, piece = null) {
     const seq = ++__mwPartsDropdownSeq;
     const dropdown = document.getElementById('instruments-dropdown');
@@ -762,169 +385,62 @@ function loadPieceRecordings(pieceId) {
 }
 
 
-function fetchRecordings(metricArrId, pieceId, partContext, renderTarget) {
-    return new Promise(function (resolve, reject) {
-        const loadMetadataFallback = function () {
-            const requestData = pieceId ? { pieceId: pieceId } : { metricArrId: metricArrId };
-            return $.ajax({
-                url: 'fetchrecordings_data.php',
-                method: 'GET',
-                data: requestData
-            });
+function fetchRecordings(metricArrId, pieceId, partContext) {
+    const selector = pieceId ? { pieceId } : { metricArrId };
+    return window.MWLibrary.piece(selector).then(function (responseData) {
+        var recordingsDropdown = $('#recordings-dropdown');
+        recordingsDropdown.empty();
+
+        var pieceMetadata = {
+            piece_id: responseData.piece_id,
+            composer_last: responseData.composer_last,
+            piece_name: responseData.piece_name
         };
+        var resolvedPart = partContext || (Array.isArray(responseData.parts)
+            ? responseData.parts.find(function (p) { return Number(p.metric_arr_id) === Number(metricArrId); })
+            : null);
+        var recordings = (Array.isArray(responseData.recordings) ? responseData.recordings : []).map(function (recording) {
+            return Object.assign({}, pieceMetadata, recording, resolvedPart ? {
+                metric_arr_id: resolvedPart.metric_arr_id,
+                instrument_id: resolvedPart.instrument_id,
+                instrument_name: resolvedPart.instrument_name,
+                edition_label: resolvedPart.edition_label || null,
+                pdf_bytes: resolvedPart.pdf_bytes,
+                metric_url: resolvedPart.metric_url
+            } : {});
+        });
 
-        const request = pieceId
-            ? loadPieceRecordings(pieceId).catch(function () {
-                delete window.pieceRecordingsCache[pieceId];
-                return loadMetadataFallback();
-            })
-            : loadMetadataFallback();
-        const loadingTimer = setTimeout(function () {
-            const container = renderTarget ? $(renderTarget) : $('#recordings-container');
-            if (!container.children().length) {
-                container.html('<h3>Recordings</h3>');
-            }
-        }, 180);
-
-        request
-            .done(function (response) {
-                clearTimeout(loadingTimer);
-                var container = renderTarget ? $(renderTarget) : $('#recordings-container');
-                var recordingsDropdown = $('#recordings-dropdown');
-                recordingsDropdown.empty();
-                if (response === "No recordings found for the selected piece") {
-                    container.html('<p>No recordings found for the selected piece</p>');
-                    reject("No recordings found");
-                } else {
-                    var responseData = typeof response === 'string' ? JSON.parse(response) : response;
-                    var pieceMetadata = {};
-                    var recordings = responseData;
-                    if (responseData && Array.isArray(responseData.recordings)) {
-                        pieceMetadata = {
-                            piece_id: responseData.piece_id,
-                            composer_last: responseData.composer_last,
-                            piece_name: responseData.piece_name
-                        };
-                        recordings = responseData.recordings.map(function (recording) {
-                            return Object.assign({}, pieceMetadata, recording);
-                        });
-                    }
-
-                    if (!Array.isArray(recordings)) {
-                        container.html('<p>No recordings found for the selected piece</p>');
-                        reject("No recordings found");
-                        return;
-                    }
-
-                    if (partContext) {
-                        recordings = recordings.map(function (recording) {
-                            return Object.assign({}, recording, {
-                                metric_arr_id: partContext.metric_arr_id,
-                                instrument_id: partContext.instrument_id,
-                                instrument_name: partContext.instrument_name,
-                                edition_label: partContext.edition_label || null
-                            });
-                        });
-                    }
-                    if (!Array.isArray(recordings) || recordings.length === 0) {
-                        container.html('<p>No recordings found for the selected piece</p>');
-                        reject("No recordings found");
-                        return;
-                    }
-                    window.MW.player.metricArrId = metricArrId;
-                    container.empty().append('<h3>Recordings</h3>');
-
-                    recordingsDropdown.append('<option value="" disabled hidden selected>Change Recording</option>');
-                    recordings.sort(function (a, b) {
-                        // Compare year
-                        var yearComparison = a.year - b.year;
-                        if (yearComparison !== 0) return yearComparison;
-
-                        // Compare conductor_name
-                        var conductorComparison = decodeHtmlEntities(a.conductor_name).localeCompare(decodeHtmlEntities(b.conductor_name));
-                        if (conductorComparison !== 0) return conductorComparison;
-
-                        // Compare ensemble_name
-                        return decodeHtmlEntities(a.ensemble_name).localeCompare(decodeHtmlEntities(b.ensemble_name));
-                    });
-                    recordings.forEach(function (recordingFullData) {
-                        var conductorName = decodeHtmlEntities(recordingFullData.conductor_name);
-                        var ensembleName = decodeHtmlEntities(recordingFullData.ensemble_name);
-                        var year = decodeHtmlEntities(recordingFullData.year);
-
-                        var linkText =
-                            (year ? year + ' - ' : '') +
-                            (conductorName ? conductorName : '') +
-                            (conductorName && ensembleName ? ' - ' : '') +
-                            (ensembleName ? ensembleName : '');
-                        var link = $('<p><a href="#" class="recordings-link"></a></p>');
-                        link.children('a').text(linkText);
-                        link.children('a').data('recordingFullData', recordingFullData); // Attach the recording data to the <a> element
-                        container.append(link);
-                        var option = $('<option></option>')
-                            .attr('value', recordingFullData.recording_id)
-                            .text(linkText);
-                        option.data('recordingFullData', recordingFullData);
-                        recordingsDropdown.append(option);
-                    });
-
-                    resolve(recordings); // Resolve the Promise with the recordings data
-                }
-            })
-            .fail(function (error) {
-                clearTimeout(loadingTimer);
-                reject(error); // Reject the Promise with the error message
-            });
-    });
-}
-
-//This version updates the recordings dropdown with new info when the instrument is changed but without regenerating it.
-//NEED TO GET RID OF THIS IF ONLY USING ONE MEASURES VERSION. LOOKS LIKE NEEDLESSLY REFETCHING RECORDING DATA.
-// function updateRecordingsData(metricArrId) {
-//     return new Promise(function(resolve, reject) {
-//         $.ajax({
-//             url: 'fetchrecordings_data.php',
-//             method: 'GET',
-//             data: { metricArrId: metricArrId },
-//             success: function(response) {
-//                 if (response === "No recordings found for the selected piece") {
-//                     $('#recordings-container').html('<p>No recordings found for the selected piece</p>');
-//                     reject("No recordings found");
-//                 } else {
-//                     var recordings = JSON.parse(response);
-//                     var recordingsDropdown = $('#recordings-dropdown');
-//                     var options = recordingsDropdown.find('option');
-//                     // Update the data for each option, skipping the first one
-//                     options.each(function(index, option) {
-//                         if (index !== 0 && index - 1 < recordings.length) { // Ensure there is a corresponding recording
-//                             var recordingFullData = recordings[index - 1];
-//                             $(option).data('recordingFullData', recordingFullData);
-//                         }
-//                     });
-//                     resolve(recordings); // Resolve the Promise with the recordings data
-//                 }
-//             },
-//             error: function(error) {
-//                 reject(error); // Reject the Promise with the error message
-//             }
-//         });
-//     });
-// }
-
-
-let recordingCache = {};
-const MAX_RECORDING_CACHE_ENTRIES = 20;
-
-function cacheRecordingData(storedId, data) {
-    if (Object.prototype.hasOwnProperty.call(recordingCache, storedId)) {
-        delete recordingCache[storedId];
-    } else {
-        const keys = Object.keys(recordingCache);
-        while (keys.length >= MAX_RECORDING_CACHE_ENTRIES) {
-            delete recordingCache[keys.shift()];
+        if (recordings.length === 0) {
+            throw new Error('No recordings found for the selected piece');
         }
-    }
-    recordingCache[storedId] = data;
+        window.MW.player.metricArrId = metricArrId;
+
+        recordingsDropdown.append('<option value="" disabled hidden selected>Change Recording</option>');
+        recordings.sort(function (a, b) {
+            var yearComparison = a.year - b.year;
+            if (yearComparison !== 0) return yearComparison;
+            var conductorComparison = decodeHtmlEntities(a.conductor_name).localeCompare(decodeHtmlEntities(b.conductor_name));
+            if (conductorComparison !== 0) return conductorComparison;
+            return decodeHtmlEntities(a.ensemble_name).localeCompare(decodeHtmlEntities(b.ensemble_name));
+        });
+        recordings.forEach(function (recordingFullData) {
+            var conductorName = decodeHtmlEntities(recordingFullData.conductor_name);
+            var ensembleName = decodeHtmlEntities(recordingFullData.ensemble_name);
+            var year = decodeHtmlEntities(recordingFullData.year);
+            var linkText =
+                (year ? year + ' - ' : '') +
+                (conductorName ? conductorName : '') +
+                (conductorName && ensembleName ? ' - ' : '') +
+                (ensembleName ? ensembleName : '');
+            var option = $('<option></option>')
+                .attr('value', recordingFullData.recording_id)
+                .text(linkText);
+            option.data('recordingFullData', recordingFullData);
+            recordingsDropdown.append(option);
+        });
+
+        return recordings;
+    });
 }
 
 function capturePosthogPieceLoad(recordingFullData, pageTitle) {
@@ -994,13 +510,9 @@ async function loadRecording(recordingFullData, partSeq = null, prepared = null)
     }
 
     // Create a unique ID for the recording
-    let metricId = recordingFullData.metric_arr_id;
-    let recordingId = recordingFullData.recording_id;
     window.MW.player.recordingData = recordingFullData;
-    let storedId = metricId + '-' + recordingId;
 
     recordingFullData.pdf_file_name = `${getPdfBaseDir()}${buildPdfFilename(recordingFullData.piece_id, recordingFullData.instrument_id, recordingFullData.edition_label)}`;
-    cacheRecordingData(storedId, recordingFullData);
     const assets = await sendVarToSynpdf(recordingFullData, partSeq, prepared);
 
     // Send a page view event to Google Analytics with the updated title
@@ -1352,25 +864,6 @@ function formatPartLabel(part) {
     return label;
 }
 
-function displayMultiplePartLinks(data, clickedLink) {
-    var linksContainer = $('<div class="instrument-links"></div>');
-    data.forEach(function (item) {
-
-        var label = formatPartLabel(item);
-        var instrumentLink = $('<a href="#" class="instrument-link"></a>')
-            .text(label)
-            .data('metric-arr-id', item.metric_arr_id)
-            .on('click', function (e) {
-                e.preventDefault();
-                fetchRecordings($(this).data('metric-arr-id'), clickedLink.data('piece-id'), item);
-                window.MW.player.metricArrId = ($(this).data('metric-arr-id'));
-                // Switch to Recordings tab
-                openTab("tab-recordings");
-            });
-        linksContainer.append(instrumentLink).append('<br>');
-    });
-    clickedLink.after(linksContainer);
-}
 // FOR LOADING VIA CLICK IN RECORDINGS MENU OR FROM URL
 function handleRecordingSelection(recordingFullData, prepared = null) {
     let sidecontentbar = document.querySelector('sidecontentbar'); // Size sidecontentbar for mobile
@@ -1450,13 +943,6 @@ window.addEventListener('popstate', function () {
     }
     // Otherwise, do nothing (the browser will navigate as normal)
 });
-
-$(document).on('click', '.recordings-link', function (event) {
-    event.preventDefault();
-    let recordingFullData = $(this).data('recordingFullData');
-    handleRecordingSelection(recordingFullData);
-});
-
 
 // Speed is controlled from the bottom toolbar (#control-buttons-row).
 // The sidebar speed control was removed; guard the legacy refs.
@@ -1963,19 +1449,6 @@ function setZoomControlsEnabled(enabled) {
     );
 }
 
-function openTab(tabId) {
-    // Make the target tab-header active
-    $('.tab-header').removeClass('active');
-    const $targetTabHeader = $('.tab-header[data-tab="' + tabId + '"]');
-    $targetTabHeader.removeClass('disabled').addClass('active');
-
-    // Hide all tab-contents
-    $('.tab-content').hide();
-
-    // Show the matching content
-    $('#' + tabId).show();
-}
-
 function addShareButtonListener() {
     const shareButton = document.getElementById('share-button');
     if (shareButton) {
@@ -2089,85 +1562,6 @@ window.__restoreTime = window.__restoreTime ?? null;
 window.__restoreMix = window.__restoreMix ?? null;
 
 
-function stripDiacritics(str) {
-    return str.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
-}
-// --- Simple fuzzy filter for the Pieces list ---
-function fuzzyMatch(haystack, needle) {
-    haystack = (haystack || '').toLowerCase();
-    needle = (needle || '').toLowerCase();
-    if (!needle) return true;
-
-    // split the search into separate words
-    const terms = needle.split(/\s+/).filter(Boolean);
-
-    // each term must be found somewhere in haystack
-    return terms.every(term => haystack.includes(term));
-}
-
-function refreshCategoryHeadings() {
-    const container = document.getElementById('pieces-container');
-    if (!container) return;
-    const h3s = container.querySelectorAll('h3');
-    h3s.forEach(h => {
-        let any = false;
-        let el = h.nextElementSibling;
-        while (el && el.tagName !== 'H3') {
-            if (el.classList && el.classList.contains('piece-row') && el.style.display !== 'none') { any = true; break; }
-            el = el.nextElementSibling;
-        }
-        h.style.display = any ? '' : 'none';
-    });
-}
-
-function initPiecesSearchUI() {
-    const $container = $('#pieces-container');
-    if (!$container.length) return;
-
-    // Insert UI only once
-    if (!$container.find('#pieces-search-wrap').length) {
-        $container.append(`
-      <div id="pieces-search-wrap">
-        <input id="pieces-search" type="search" 
-               placeholder="Type to filter pieces…" autocomplete="off">
-      </div>
-      <p id="pieces-search-empty">No matches.</p>
-    `);
-    }
-
-    const $input = $container.find('#pieces-search');
-
-    // Only refocus on Desktop (>899px) to prevent keyboard popup on mobile
-    if (window.innerWidth > 899) {
-        $input.focus();
-    }
-
-    const doFilter = () => {
-        const q = $input.val().trim().toLowerCase();
-        const $rows = $container.find('.piece-row');
-        $container.find('.piece-expanded-panel').remove();
-        $rows.removeClass('expanded');
-        activeStarterPieceId = null;
-        if (!q) {
-            $rows.show();
-            refreshCategoryHeadings();
-            $container.find('#pieces-search-empty').hide();
-            return;
-        }
-        let any = false;
-        $rows.each(function () {
-            const hay = this.dataset.search || $(this).text();
-            const ok = fuzzyMatch(hay, q);
-            if (ok) { $(this).show(); any = true; } else { $(this).hide(); }
-        });
-        refreshCategoryHeadings();
-        $container.find('#pieces-search-empty').toggle(!any);
-    };
-
-    const debounced = (fn, ms = 50) => { let t; return (...a) => { clearTimeout(t); t = setTimeout(() => fn(...a), ms); }; };
-    $input.off('input.pieces').on('input.pieces', debounced(doFilter, 50));
-}
-
 // Optional keyboard shortcut: Alt+2 toggles two-up
 document.addEventListener('keydown', (e) => {
     if (e.altKey && (e.key === '2' || e.code === 'Digit2')) {
@@ -2192,23 +1586,6 @@ $(document).ready(function () {
             sc.innerHTML = '';
         }
     });
-    // Click handler for tab headers
-    $('.tab-header').on('click', function () {
-        // If tab is disabled, ignore
-        if ($(this).hasClass('disabled')) return;
-
-        // Remove active from all tab headers, then add to clicked one
-        $('.tab-header').removeClass('active');
-        $(this).addClass('active');
-
-        // Hide all tab-content
-        $('.tab-content').hide();
-
-        // Show the one matching this header's data-tab
-        const tabId = $(this).data('tab');  // e.g. "tab-instruments"
-        $('#' + tabId).show();
-    });
-
     const urlParams = new URLSearchParams(window.location.search);
     const seoLandingConfig = window.seoLandingConfig || null;
     const urlMetricArrId = urlParams.get('metricArrId') || (seoLandingConfig ? String(seoLandingConfig.metricArrId || '') : '');
@@ -2375,7 +1752,6 @@ $(document).ready(function () {
         $(this).text($(this).text() === "[show]" ? "[hide]" : "[show]");
     });
 
-    if (!document.getElementById('study-home')) fetchSearchByInstrument();
     resizeCanvasTrigger();
 
     // Preserve the old first-session drawer flag without opening the controls sheet.

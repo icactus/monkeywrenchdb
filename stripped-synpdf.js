@@ -33,15 +33,21 @@ function getSharedPdfWorker$$module$synpdf(pdfjsLib) {
     }
     return sharedPdfWorker$$module$synpdf;
 }
+const pdfjsLocalBaseUrl$$module$synpdf = '/assets/vendor/pdfjs/4.9.155/';
+function loadPdfjsFromBase$$module$synpdf(baseUrl) {
+    return import(baseUrl + 'pdf.min.mjs').then(function (pdfjsLib) {
+        pdfjsLib.GlobalWorkerOptions.workerSrc = baseUrl + 'pdf.worker.min.mjs';
+        window.pdfjsLib = pdfjsLib;
+        // Boot the worker during warmup so first click & part switches skip 1.4 MB worker startup.
+        getSharedPdfWorker$$module$synpdf(pdfjsLib);
+        return pdfjsLib;
+    });
+}
 function initializePDFjs() {
     if (!pdfjsReady$$module$synpdf) {
-        pdfjsReady$$module$synpdf = import(pdfjsBaseUrl$$module$synpdf + 'pdf.min.mjs')
-            .then(function (pdfjsLib) {
-                pdfjsLib.GlobalWorkerOptions.workerSrc = pdfjsBaseUrl$$module$synpdf + 'pdf.worker.min.mjs';
-                window.pdfjsLib = pdfjsLib;
-                // Boot the worker during warmup so first click & part switches skip 1.4 MB worker startup.
-                getSharedPdfWorker$$module$synpdf(pdfjsLib);
-                return pdfjsLib;
+        pdfjsReady$$module$synpdf = loadPdfjsFromBase$$module$synpdf(pdfjsBaseUrl$$module$synpdf)
+            .catch(function () {
+                return loadPdfjsFromBase$$module$synpdf(pdfjsLocalBaseUrl$$module$synpdf);
             })
             .catch(function (error) {
                 pdfjsReady$$module$synpdf = null; // Allow Retry after a failed import.
@@ -497,172 +503,7 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
     let $controls = $("#control-buttons-row");
     if (!$controls.length) {
         $controls = $(
-            `<style>
-                #control-buttons-row {
-                    position: fixed;
-                    bottom: 8px;
-                    left: 50%;
-                    transform: translateX(-50%);
-                    background: rgba(240, 240, 245, 0.95);
-                    backdrop-filter: blur(12px);
-                    -webkit-backdrop-filter: blur(12px);
-                    border-radius: 50px;
-                    padding: 8px 20px;
-                    box-shadow: 0 4px 20px rgba(0,0,0,0.18);
-                    display: flex;
-                    flex-wrap: wrap;
-                    justify-content: center;
-                    width: max-content;
-                    max-width: calc(100% - 20px);
-                    box-sizing: border-box;
-                    gap: 12px;
-                    align-items: center;
-                    z-index: 100; /* Standardized: Controls (was 10000) */
-                    border: 1px solid rgba(0,0,0,0.08);
-                    transition: opacity 0.25s ease;
-                }
-                #control-buttons-row.toolbar-hidden {
-                    opacity: 0;
-                    pointer-events: none;
-                }
-                #control-buttons-row .toolbar-btn {
-                    background: transparent;
-                    border: none;
-                    cursor: pointer;
-                    padding: 8px;
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: background 0.15s ease;
-                }
-                #control-buttons-row .toolbar-btn:hover {
-                    background: rgba(0,0,0,0.08);
-                }
-                #control-buttons-row .toolbar-btn.copied {
-                    background: rgba(33,150,243,0.18);
-                }
-                #control-buttons-row #more-tools-btn-mobile {
-                    display: none;
-                }
-                #control-buttons-row .toolbar-btn svg {
-                    width: 20px;
-                    height: 20px;
-                    fill: #333;
-                    stroke: #333;
-                }
-                /* Favorited star styling */
-                #control-buttons-row #favorite-btn.favorited #star-filled {
-                    fill: #f4c542;
-                    stroke: #f4c542;
-                }
-                #control-buttons-row .toolbar-divider {
-                    width: 1px;
-                    height: 24px;
-                    background: rgba(0,0,0,0.15);
-                }
-                #control-buttons-row .toolbar-speed {
-                    display: flex;
-                    align-items: center;
-                    gap: 2px;
-                }
-                #control-buttons-row .toolbar-speed button {
-                    background: rgba(0,0,0,0.06);
-                    border: none;
-                    cursor: pointer;
-                    width: 36px;
-                    height: 36px;
-                    border-radius: 50%;
-                    font-size: 18px;
-                    font-weight: 700;
-                    line-height: 1;
-                    color: #333;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    transition: background 0.15s ease, transform 0.1s ease;
-                    touch-action: manipulation;
-                }
-                #control-buttons-row .toolbar-speed button:hover {
-                    background: rgba(0,0,0,0.12);
-                }
-                #control-buttons-row .toolbar-speed button:active {
-                    background: rgba(0,0,0,0.18);
-                    transform: scale(0.92);
-                }
-                #control-buttons-row .toolbar-speed-stack {
-                    display: flex;
-                    flex-direction: column;
-                    align-items: center;
-                    line-height: 1.15;
-                }
-                #control-buttons-row .toolbar-speed-label {
-                    font-size: 7px;
-                    font-weight: 700;
-                    text-transform: uppercase;
-                    letter-spacing: 0.08em;
-                    color: #888;
-                    white-space: nowrap;
-                }
-                #control-buttons-row #toolbar-speed-val {
-                    font-size: 12px;
-                    font-weight: 600;
-                    min-width: 44px;
-                    text-align: center;
-                    color: #333;
-                }
-                /* Tablet/mobile: keep only fullscreen / fit-width / 2-up, then speed,
-                   then play / fav / share. Zoom is pinch-redundant, so the zoom
-                   buttons are desktop-only. Dividers off, spacing on. */
-                @media screen and (max-width: 1024px), screen and (max-height: 500px) and (orientation: landscape) {
-                    #control-buttons-row {
-                        gap: 6px;
-                    }
-                    #control-buttons-row .toolbar-divider {
-                        display: none !important;
-                    }
-                    #control-buttons-row .toolbar-zoom-out,
-                    #control-buttons-row .toolbar-zoom-in {
-                        display: none !important;
-                    }
-                }
-                /* Toggle Switch Styles */
-                .toggle-switch input:checked + .toggle-slider {
-                    background: #4CAF50;
-                }
-                .toggle-switch input:checked + .toggle-slider span {
-                    transform: translateX(20px);
-                }
-                @media (max-width: 600px) {
-                    #control-buttons-row {
-                        max-width: calc(100vw - 20px);
-                        padding: 6px 8px;
-                        gap: 2px;
-                        border-radius: 30px;
-                    }
-                    #control-buttons-row .toolbar-btn {
-                        padding: 5px;
-                    }
-                    #control-buttons-row .toolbar-btn svg {
-                        width: 18px;
-                        height: 18px;
-                    }
-                    #control-buttons-row .toolbar-speed button {
-                        width: 30px;
-                        height: 30px;
-                        font-size: 16px;
-                    }
-                    #control-buttons-row .toolbar-speed-label {
-                        font-size: 6px;
-                    }
-                }
-                @media (max-width: 767px) and (orientation: portrait) {
-                    #control-buttons-row #more-tools-btn-mobile {
-                        display: flex;
-                    }
-                }
-            </style>
-            <div id="control-buttons-row">
+            `<div id="control-buttons-row">
                 <button class="toolbar-btn" onclick="toggleFullscreen(event)" title="Fullscreen">
                     <svg viewBox="0 0 14 14"><path d="M2,9 L0,9 L0,14 L5,14 L5,12 L2,12 L2,9 Z M0,5 L2,5 L2,2 L5,2 L5,0 L0,0 L0,5 Z M12,12 L9,12 L9,14 L14,14 L14,9 L12,9 L12,12 Z M9,0 L9,2 L12,2 L12,5 L14,5 L14,0 L9,0 Z"/></svg>
                 </button>
@@ -831,82 +672,6 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
         });
     });
 
-    // Position toolbar centered on #notation (not viewport) when not fullscreen
-    function repositionToolbar() {
-        const toolbar = document.getElementById('control-buttons-row');
-        const notation = document.getElementById('notation');
-        if (!notation) return;
-
-        const isFullscreen = !!(document.fullscreenElement || document.webkitFullscreenElement);
-
-        if (isFullscreen) {
-            // Center on viewport
-            if (toolbar) {
-                toolbar.style.left = '50%';
-                toolbar.style.transform = 'translateX(-50%)';
-            }
-        } else {
-            // Center on #notation
-            const notationRect = notation.getBoundingClientRect();
-            const centerX = notationRect.left + (notationRect.width / 2);
-            if (toolbar) {
-                // Center on the score while keeping the complete toolbar on screen.
-                const halfWidth = toolbar.getBoundingClientRect().width / 2;
-                const viewportWidth = document.documentElement.clientWidth;
-                const safeCenterX = Math.max(halfWidth + 10,
-                    Math.min(centerX, viewportWidth - halfWidth - 10));
-                toolbar.style.left = safeCenterX + 'px';
-                toolbar.style.transform = 'translateX(-50%)';
-            }
-        }
-    }
-
-    // Initial positioning and on fullscreen change or window resize
-    repositionToolbar();
-    $(document)
-        .off('fullscreenchange.synpdfToolbar webkitfullscreenchange.synpdfToolbar')
-        .on('fullscreenchange.synpdfToolbar webkitfullscreenchange.synpdfToolbar', repositionToolbar);
-    // The canvas resize setup clears jQuery resize listeners; keep this one native.
-    if (window.__repositionPlayerToolbar) {
-        window.removeEventListener('resize', window.__repositionPlayerToolbar);
-    }
-    window.__repositionPlayerToolbar = repositionToolbar;
-    window.addEventListener('resize', repositionToolbar);
-
-    // Auto-hide the floating toolbar after a few seconds idle so it never
-    // covers the bottom measures; any activity brings it straight back.
-    if (!window.__toolbarAutohideInit) {
-        window.__toolbarAutohideInit = true;
-        const TOOLBAR_IDLE_MS = 3000;
-        let toolbarIdleTimer = null;
-        const getToolbar = () => document.getElementById('control-buttons-row');
-        function scheduleToolbarHide() {
-            clearTimeout(toolbarIdleTimer);
-            toolbarIdleTimer = setTimeout(() => {
-                const bar = getToolbar();
-                if (!bar) return;
-                // Stay visible while the pointer rests on the toolbar itself.
-                if (bar.matches(':hover')) {
-                    scheduleToolbarHide();
-                } else {
-                    bar.classList.add('toolbar-hidden');
-                }
-            }, TOOLBAR_IDLE_MS);
-        }
-        function wakeToolbar() {
-            const bar = getToolbar();
-            if (bar) bar.classList.remove('toolbar-hidden');
-            scheduleToolbarHide();
-        }
-        const notationEl = document.getElementById('notation');
-        if (notationEl) {
-            ['pointermove', 'pointerdown', 'touchstart', 'wheel', 'keydown'].forEach(evt =>
-                notationEl.addEventListener(evt, wakeToolbar, { passive: true })
-            );
-        }
-        scheduleToolbarHide();
-    }
-
     initIntersectionObserver(); // Initialize observer for page rendering 
     setupPlayPauseButton();
     this.maatloper = $('<div class="demaat" style="background:' + globalHighlightColor + '; opacity:0.2; left:0px; top:0px; width:0px; height:0px; z-index:2"></div>');
@@ -926,35 +691,6 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
     this.sinfo = $("#sync_info");
     this.paused = !0
 }
-Wijzer$$module$synpdf.prototype.drawRepTokens = function () {
-    function appendRepeatToken(measureIndex, tokenSpec, tokenCounts) {
-        var tokenLeft = tokenSpec[0],
-            tokenColor = tokenSpec[1],
-            tokenLabel = tokenSpec[2],
-            tokenSuffix = tokenSpec[3];
-        var tokenLevel = tokenCounts[measureIndex] || 1;
-        tokenCounts[measureIndex] = tokenLevel + 1;
-        var measureBox = deMaten$$module$synpdf[measureIndex];
-        const canvasX = pageLeftInNotation(measureBox.page ?? 1);
-        tokenLeft = measureBox.x + tokenLeft * measureBox.w + canvasX;
-        var tokenElement = $('<div class="reptkn">' + tokenLabel + tokenSuffix + "</div>");
-        tokenElement.css({
-            top: measureBox.y - 25 * tokenLevel,
-            left: tokenLeft,
-            position: "absolute",
-            color: tokenColor
-        });
-        $("#notation-scroll").append(tokenElement)
-    }
-    var jumpTokenCounts = [],
-        destinationTokenCounts = [];
-    $(".reptkn").remove();
-    repMaten$$module$synpdf.forEach(function (repeat) {
-        appendRepeatToken(repeat.jmp, repeat.tkj, jumpTokenCounts);
-        void 0 != repeat.dst && appendRepeatToken(repeat.dst, repeat.tkd, destinationTokenCounts)
-    });
-    $(".reptkn").toggle(!!opt$$module$synpdf.synbox)
-};
 
 Wijzer$$module$synpdf.prototype.setOffsetX = function () {
     // keep xoffset for compatibility, but compute in notation-space
@@ -1623,23 +1359,6 @@ Wijzer$$module$synpdf.prototype.goUpDown = function (isDown, isPageJump, keyEven
     this.x2time(absX, targetY, !1, false);
 };
 
-Wijzer$$module$synpdf.prototype.changeTimesKeyb = function (timeDelta) {
-    if (!(detix$$module$synpdf >= deTijden$$module$synpdf.length - 1)) {
-        var nextTimeEntry = deTijden$$module$synpdf[detix$$module$synpdf + 1];
-        nextTimeEntry.t += timeDelta;
-        nextTimeEntry.t = Math.round(1E3 * nextTimeEntry.t) / 1E3
-    }
-};
-Wijzer$$module$synpdf.prototype.changeOffset = function (offsetDelta) {
-    offset$$module$synpdf += offsetDelta;
-    offset$$module$synpdf = Math.round(1E3 * offset$$module$synpdf) / 1E3;
-    for (var timelineIndex = 1; timelineIndex < deTijden$$module$synpdf.length; ++timelineIndex) {
-        var timeEntry = deTijden$$module$synpdf[timelineIndex];
-        timeEntry.t -= offsetDelta;
-        timeEntry.t = Math.round(1E3 * timeEntry.t) / 1E3
-    }
-};
-
 Wijzer$$module$synpdf.prototype.setTmargin = function (pointerY, preserveScroll = false) {
     const scroller = document.getElementById('notation-scroll');
     const measure = deMaten$$module$synpdf[demix$$module$synpdf] || deMaten$$module$synpdf[0];
@@ -1650,20 +1369,6 @@ Wijzer$$module$synpdf.prototype.setTmargin = function (pointerY, preserveScroll 
         doeRol$$module$synpdf(layout.target, 1);
     }
 };
-
-Wijzer$$module$synpdf.prototype.compCountIn = function () {
-    var countIn = {
-        time: 2.5,
-        num: 4
-    },
-        beatSettings = opt$$module$synpdf.bpmsr.split("-").map(function (setting) {
-            return parseInt(setting)
-        });
-    countIn.time = (deTijden$$module$synpdf[detix$$module$synpdf + 1].t - deTijden$$module$synpdf[detix$$module$synpdf].t) / beatSettings[0];
-    countIn.num = beatSettings[0];
-    return arecordingFullData
-};
-
 
 function DummyPlayer$$module$synpdf() {
     this.paused = !0;
@@ -1704,15 +1409,6 @@ DummyPlayer$$module$synpdf.prototype.clearKlok = function () {
     this.paused = !0;
     tick$$module$synpdf()
 };
-
-function setPagenum$$module$synpdf(pageEvent) {
-    1 > opt$$module$synpdf.pagenum && (opt$$module$synpdf.pagenum = pdfDoc$$module$synpdf.numPages);
-    opt$$module$synpdf.pagenum > pdfDoc$$module$synpdf.numPages && (opt$$module$synpdf.pagenum = 1);
-    $("#pagenum").val(opt$$module$synpdf.pagenum);
-    elmed$$module$synpdf.currentTime = 0;
-    pageNumChanged$$module$synpdf = 1;
-    resizePdfSyn$$module$synpdf()
-}
 
 function doeRol$$module$synpdf(scrollTop, instantScroll) {
     // The first system may start above the guide even at its highest
@@ -2945,18 +2641,8 @@ function destroyPdfLoadingTask$$module$synpdf(loadingTask) {
     }
 }
 
-let activeJpegBlobUrl$$module$synpdf = null;
-
-function revokeActiveJpegBlobUrl$$module$synpdf() {
-    if (activeJpegBlobUrl$$module$synpdf && typeof URL !== 'undefined' && typeof URL.revokeObjectURL === 'function') {
-        try { URL.revokeObjectURL(activeJpegBlobUrl$$module$synpdf); } catch (e) {}
-    }
-    activeJpegBlobUrl$$module$synpdf = null;
-}
-
 function cancelPdfLoad$$module$synpdf(preservePrefetchUrl = null) {
     abortPdfPrefetch$$module$synpdf(preservePrefetchUrl);
-    revokeActiveJpegBlobUrl$$module$synpdf();
     const loadParams = lastPdfLoadParams$$module$synpdf;
     const loadingTask = currentPdfLoadingTask$$module$synpdf;
     lastPdfLoadParams$$module$synpdf = null;
@@ -4306,13 +3992,6 @@ function setPlayer$$module$synpdf(mediaUrl, srcUrl) {
     })
 }
 
-function changeStartTime(newTime) {
-    elmed$$module$synpdf.cueVideoById({
-        videoId: opt$$module$synpdf.yubvid,
-        startSeconds: newTime
-    });
-
-}
 function setNotationHeight$$module$synpdf() {
     $("#buttons").toggleClass("noheight", !!opt$$module$synpdf.noplyr);
     $("#knop").toggle(!!opt$$module$synpdf.playbtn);
@@ -4336,34 +4015,11 @@ function lijn_shift$$module$synpdf(startEvent) {
     })
 }
 
-var in_count_in$$module$synpdf = 0;
-
-function do_count_in$$module$synpdf(playSpec, startDelayMs) {
-    function clearCountIn() {
-        $("#countin").toggle(!1);
-        clearInterval(in_count_in$$module$synpdf);
-        in_count_in$$module$synpdf = 0
-    }
-
-    function advanceCountIn() {
-        $("#countin").html("<b>" + countIn.num + "</b>").toggle(!0);
-        0 == countIn.num-- && (clearCountIn(), playPause$$module$synpdf(playSpec, startDelayMs))
-    }
-    if (in_count_in$$module$synpdf) clearCountIn();
-    else {
-        playSpec = playSpec.replace(":true", ":false");
-        var countIn = msc_wz$$module$synpdf.compCountIn();
-        advanceCountIn();
-        in_count_in$$module$synpdf = setInterval(advanceCountIn, 1E3 * countIn.time)
-    }
-}
-
 function playPause$$module$synpdf(playSpec, startDelayMs) {
     if (elmed$$module$synpdf) {
         var specParts = playSpec.split(":"),
             shouldPlay = "true" == specParts[0],
             seekTimeSeconds = parseFloat(specParts[1]);
-        var wantCountIn = "true" == specParts[2];
         var playerState = yubchk$$module$synpdf ? elmed$$module$synpdf.getPlayerState() : 0,
             isPausedNeedingPlay = yubchk$$module$synpdf ? 1 != playerState : elmed$$module$synpdf.paused;
         yubchk$$module$synpdf ? 5 != playerState && elmed$$module$synpdf.seekTo(seekTimeSeconds, !0) : elmed$$module$synpdf.currentTime = seekTimeSeconds;
@@ -4375,11 +4031,6 @@ function playPause$$module$synpdf(playSpec, startDelayMs) {
         msc_wz$$module$synpdf && msc_wz$$module$synpdf.time2x(seekTimeSeconds - offset$$module$synpdf);
         if (shouldPlay) {
             if (isPausedNeedingPlay) {
-                if (wantCountIn) {
-                    do_count_in$$module$synpdf(playSpec,
-                        startDelayMs);
-                    return
-                }
                 if (startDelayMs) {
                     setTimeout(function () {
                         playPause$$module$synpdf(playSpec, 0)
@@ -4394,8 +4045,7 @@ function playPause$$module$synpdf(playSpec, startDelayMs) {
 }
 
 function playPause2$$module$synpdf(play, time) {
-    play = play + ":" + time.toFixed(2) + ":" + (play && $("#cntin").prop("checked"));
-    playPause$$module$synpdf(play, 0)
+    playPause$$module$synpdf(play + ":" + time.toFixed(2), 0)
 }
 
 function setPauseState$$module$synpdf(isPaused, buffering = false) {
@@ -4537,13 +4187,6 @@ function schaalMetriek$$module$synpdf() {
             })
         }))
     })
-}
-
-function doResize$$module$synpdf() {
-    var bodyWidth = $("body").prop("clientWidth");
-    bodyWidth == bodyWidth$$module$synpdf ? msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin() : (bodyWidth$$module$synpdf = bodyWidth, clearTimeout(resizeTimer$$module$synpdf), resizeTimer$$module$synpdf = setTimeout(function () {
-        resizePdfSyn$$module$synpdf()
-    }, 100))
 }
 
 function hideMenuHelp$$module$synpdf(togglePlayback) {

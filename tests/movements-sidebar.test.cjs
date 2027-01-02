@@ -137,12 +137,11 @@ function createSidebarHarness() {
 }
 
 test('index.php, preview-editor.php, and CSS wire the Movements heading for desktop/tablet only', () => {
-    for (const file of ['index.php', 'preview-editor.php']) {
-        const html = read(file);
-        assert.match(html, /<nav id="movements-section"[^>]*hidden>/);
-        assert.match(html, /<h3 id="movements-heading">Movements<\/h3>/);
-        assert.match(html, /<ul id="movements-list"/);
-    }
+    const html = read('index.php');
+    assert.match(html, /<nav id="movements-section"[^>]*hidden>/);
+    assert.match(html, /<h3 id="movements-heading">Movements<\/h3>/);
+    assert.match(html, /<ul id="movements-list"/);
+    assert.match(read('preview-editor.php'), /require __DIR__ \. '\/index\.php';/);
     const css = read('assets/css/stripped-synpdf-styles.css');
     assert.match(css, /body:not\(\.recording-loaded\)[\s\S]*#movements-section/);
     assert.match(css, /@media screen and \(max-width: 767px\), screen and \(max-height: 500px\) and \(orientation: landscape\)[\s\S]*#movements-section\s*\{[\s\S]*display:\s*none\s*!important/);
@@ -274,10 +273,10 @@ test('Movements sidebar publishes state and notifies mobile player-pane popover 
 
     const indexPhp = read('index.php');
     assert.match(indexPhp, /assets\/css\/homepage\.css\?v=27/);
-    assert.match(indexPhp, /assets\/css\/player-pane\.css\?v=4/);
-    assert.match(indexPhp, /stripped-synpdf-extras\.js\?v=304/);
+    assert.match(indexPhp, /assets\/css\/player-pane\.css\?v=5/);
+    assert.match(indexPhp, /stripped-synpdf-extras\.js\?v=305/);
     assert.match(indexPhp, /js\/player-pane\.js\?v=5/);
-    assert.match(read('preview-editor.php'), /stripped-synpdf-extras\.js\?v=304/);
+    assert.match(read('preview-editor.php'), /require __DIR__ \. '\/index\.php';/);
 
     const homeCss = read('assets/css/homepage.css');
     assert.match(homeCss, /@media \(max-width: 767px\)[\s\S]*body #header\s*\{\s*background:\s*linear-gradient\(180deg,\s*#f7d155 0%,\s*#f4c63a 100%\)/);
@@ -286,5 +285,5 @@ test('Movements sidebar publishes state and notifies mobile player-pane popover 
     const requestsCss = read('assets/css/requests.css');
     assert.match(requestsCss, /@media\(max-width:767px\)[\s\S]*\.request-header\{[^}]*background:linear-gradient\(180deg,#f7d155 0%,#f4c63a 100%\)/);
     assert.match(requestsCss, /@media\(max-width:767px\)[\s\S]*#mobile-header-burger\{[^}]*background:transparent;border:0;/);
-    assert.match(read('requests.php'), /assets\/css\/requests\.css\?v=7/);
+    assert.match(read('requests.php'), /assets\/css\/requests\.css\?v=8/);
 });

@@ -1,16 +1,13 @@
 <?php
-require_once 'config.php';
+require_once __DIR__ . '/bootstrap.php';
 
-// Set the response header to JSON
 header('Content-Type: application/json');
 
-// Establish the database connection
-$mysqli = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
-mysqli_set_charset($mysqli, 'utf8');
-
-if ($mysqli->connect_error) {
-    echo json_encode(['success' => false, 'message' => 'Database connection failed']);
-    exit;
+try {
+    $mysqli = mwConnectDb();
+} catch (Throwable $e) {
+    error_log('pieces-addnew DB error: ' . $e->getMessage());
+    mwJsonError('Database connection failed', 500);
 }
 
 if ($_SERVER["REQUEST_METHOD"] === "POST") {

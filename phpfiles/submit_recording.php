@@ -1,7 +1,7 @@
 <?php
 require_once 'config.php';
 require_once 'cloudflare_purge.php';
-require_once 'static_recordings.php';
+require_once __DIR__ . '/library_cache.php';
 require_once __DIR__ . '/recording_sync_contributions.php';
 
 function findTimesExportDir(): ?string
@@ -100,11 +100,7 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         die('Error exporting static times JSON: failed to write ' . $timesPath);
     }
 
-    $recordingsPath = writePieceRecordingsJson($mysqli, (int) $piece_id);
-    if (!$recordingsPath) {
-        http_response_code(500);
-        die('Error exporting static recordings JSON for piece_id ' . $piece_id);
-    }
+    mwLibraryRefresh($mysqli, (int) $piece_id, dirname($timesDir, 2));
 
     $purgeResult = purgePieceRecordingsCache((int) $piece_id);
     if (!$purgeResult['success']) {

@@ -1,24 +1,24 @@
 <?php
-require_once __DIR__ . '/piece_landing_helpers.php';
-
-if (file_exists(__DIR__ . '/../phpfiles/read_only_user_config.php')) {
-    require_once __DIR__ . '/../phpfiles/read_only_user_config.php';
-} else {
-    require_once __DIR__ . '/phpfiles/read_only_user_config.php';
-}
+require_once is_file(__DIR__ . '/../phpfiles/piece_landing_helpers.php')
+    ? __DIR__ . '/../phpfiles/piece_landing_helpers.php'
+    : __DIR__ . '/phpfiles/piece_landing_helpers.php';
 
 $pieceSlug = $_GET['piece'] ?? '';
-$pieceLanding = null;
+$pieceLanding = mwResolvePieceLandingBySlugFromCache($pieceSlug, __DIR__);
 
-mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+if ($pieceLanding === null && mwGetPieceLandingCandidatesFromCache(__DIR__) === null) {
+    require_once is_file(__DIR__ . '/../phpfiles/bootstrap.php')
+        ? __DIR__ . '/../phpfiles/bootstrap.php'
+        : __DIR__ . '/phpfiles/bootstrap.php';
 
-try {
-    $conn = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
-    $conn->set_charset('utf8mb4');
-    $pieceLanding = mwResolvePieceLandingBySlug($conn, $pieceSlug);
-    $conn->close();
-} catch (Throwable $e) {
-    error_log('piece.php error: ' . $e->getMessage());
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+    try {
+        $conn = mwConnectDb(true, __DIR__);
+        $pieceLanding = mwResolvePieceLandingBySlug($conn, $pieceSlug);
+        $conn->close();
+    } catch (Throwable $e) {
+        error_log('piece.php error: ' . $e->getMessage());
+    }
 }
 
 if (!$pieceLanding) {

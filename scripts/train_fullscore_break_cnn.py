@@ -11,7 +11,7 @@ import time
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import numpy as np
-from sklearn.metrics import accuracy_score, f1_score, log_loss, precision_score, recall_score, roc_auc_score
+from sklearn.metrics import accuracy_score, f1_score
 import tensorflow as tf
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +22,7 @@ from fullscore_cnn_common import (
     build_fullscore_break_model,
     fold_bn_into_conv,
 )
+from ml_common.training import eval_split
 
 
 def augment_break(x, y, sw):
@@ -53,26 +54,6 @@ def make_train_ds(x_tr, y_tr, sw_tr, batch_size, seed):
     ds = ds.shuffle(min(len(y_tr), 32768), seed=seed, reshuffle_each_iteration=True)
     ds = ds.map(augment_break, num_parallel_calls=tf.data.AUTOTUNE)
     return ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
-
-
-def eval_split(probs, y, threshold=0.5):
-    preds = (probs >= threshold).astype(np.uint8)
-    tp = int(np.sum((preds == 1) & (y == 1)))
-    fp = int(np.sum((preds == 1) & (y == 0)))
-    fn = int(np.sum((preds == 0) & (y == 1)))
-    tn = int(np.sum((preds == 0) & (y == 0)))
-    return {
-        "threshold": round(float(threshold), 4),
-        "total": int(len(y)),
-        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
-        "errors": fp + fn,
-        "acc": float(accuracy_score(y, preds)),
-        "precision": float(precision_score(y, preds, zero_division=0)),
-        "recall": float(recall_score(y, preds, zero_division=0)),
-        "f1": float(f1_score(y, preds, zero_division=0)),
-        "auc": float(roc_auc_score(y, probs)) if len(np.unique(y)) > 1 else 1.0,
-        "bce": float(log_loss(y, np.clip(probs, 1e-6, 1.0 - 1e-6), labels=[0, 1])),
-    }
 
 
 def calibrate_threshold_on_val(probs, y):

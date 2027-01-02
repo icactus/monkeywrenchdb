@@ -7,313 +7,13 @@
 //~ without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 //~ See the GNU General Public License for more details. <http://www.gnu.org/licenses/gpl.html>.
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
 
-
-var playing$$module$mixer = 0,
-    sampleRate$$module$mixer = 44100,
-    audioCtx$$module$mixer, urls$$module$mixer, audbuf$$module$mixer = [],
-    audnode$$module$mixer = [],
-    analyser$$module$mixer, fft_size$$module$mixer = 2048,
-    anaData$$module$mixer = new Float32Array(fft_size$$module$mixer),
-    vuMeter$$module$mixer, masterGain$$module$mixer, trackGain$$module$mixer = [],
-    trackMute$$module$mixer = [],
-    trackPan$$module$mixer = [],
-    tracksOn$$module$mixer, tracksOnPrev$$module$mixer, soloTrk$$module$mixer, startTime$$module$mixer, playPos$$module$mixer =
-        0,
-    playbtn$$module$mixer, posElm$$module$mixer, progressElm$$module$mixer, nframes$$module$mixer = 0,
-    animFrame$$module$mixer, vumax$$module$mixer = 0,
-    duration$$module$mixer, wasplaying$$module$mixer = 0,
-    trkhrz$$module$mixer = '<div class="trkblk"><span>XXX</span>\n    <div>\n        <input id="muteYYY" type="button" value="mute">\n        <input id="soloYYY" type="button" value="solo">\n    </div>\n    <div><span>vol</span><input id="volYYY" type="range"></div>\n    <div><span>pan</span><input id="panYYY" type="range"></div>\n</div>',
-    trkvrt$$module$mixer = '<div class="trkblk"><span>XXX</span>\n    <div>\n        <input id="muteYYY" type="button" value="mute">\n        <input id="soloYYY" type="button" value="solo">\n    </div>\n    <div class="volpan">vol pan</div>\n    <div>\n        <input id="volYYY" type="range" orient="vertical" class="vert">\n        <input id="panYYY" type="range" orient="vertical" class="vert">\n    </div>\n</div>',
-    mstvrt$$module$mixer = '<div class="mstvrt"><span><b>master</b></span>\n    <div><input id="mute5" type="button" value="mute"></div>\n    <div>vol VU</div>\n    <div>\n        <input id="mstr" type="range" orient="vertical" class="vert">\n        <meter id="vu" class="mtrvrt" max="2" value="0" high="1.5">VU</meter>\n    </div>\n</div>',
-    msthrz$$module$mixer = '<div class="trkblk"><span><b>Master</b></span>\n    <div><input id="mute5" type="button" value="mute"></div>\n    <div><span>vol</span><input id="mstr" type="range"></div>\n    <div><span>VU</span><meter id="vu" class="mtrhrz" max="2" value="0" high="1.5">VU</meter></div>\n</div>',
-    posblk$$module$mixer = '<div class="posblk">\n    <div><span>time: </span><span id="pos"></span></div>\n    <input type="range" id="pro2" min="0" max="1" step="0.01">\n    <input id="play" type="button" value="play">\n</div>',
-    CSSmixer$$module$mixer = "\n.trkblk { display: flex; flex-direction: column; justify-content: space-around; align-items: center;\n    border: solid black 1px; padding: 5px; }\n.trkblk > div { margin-top: 5px; }\n.mstvrt { display: flex; flex-direction: column; justify-content: space-around; align-items: center;\n    padding: 3px; border: solid black 1px; min-width: 80px; }\n.mstvrt > div { margin-top: 5px; }\n.mstvrt #mstr { margin-left: -20px; }\n.msthrz { display: flex; flex-direction: column; align-items: center; margin: 7px; }\n#play { margin: 5px; width: 4em; }\n#pos  { width: 4em; }\n.vert { appearance: slider-vertical; width: 20px }\n.mtrhrz { width: 120px; }\n.mtrvrt { position: absolute; width: 130px; margin-left: 10px; transform-origin: 100% 0; \n          transform: translate(-100%,10%) rotate(-90deg); }\n.posblk { margin-top: 10px; padding: 3px; text-align: center;\n          display:flex; flex-direction: column; justify-content: center; align-items: center; }\n";
 
 function logerr$$module$mixer(a) {
     const err = document.getElementById("err");
     if (err) err.innerText += a + "\n";
 }
-
-function readAudio$$module$mixer(a) {
-    return $jscomp.asyncExecutePromiseGeneratorProgram(function (b) {
-        return b.return(new Promise(function (b, d) {
-            var c = new XMLHttpRequest;
-            c.open("GET", a, !0);
-            c.responseType = "arraybuffer";
-            c.onload = function () {
-                audioCtx$$module$mixer.decodeAudioData(c.response, function (c) {
-                    logerr$$module$mixer("url: " + a + ", duration: " + c.duration.toFixed(3) + " seconds");
-                    $("#loadmsg").append("<br>url: " + a + ", duration: " + c.duration.toFixed(3) + " seconds");
-                    b(c)
-                }, function (a) {
-                    d("decode audio error or file missing")
-                })
-            };
-            c.onerror = function (a) {
-                d("XHR read error")
-            };
-            c.send()
-        }))
-    })
-}
-
-function mkAudBuffers$$module$mixer() {
-    var a, b, c, d, e;
-    return $jscomp.asyncExecutePromiseGeneratorProgram(function (f) {
-        switch (f.nextAddress) {
-            case 1:
-                a = duration$$module$mixer = 0;
-            case 2:
-                if (!(a < urls$$module$mixer.length)) {
-                    f.jumpTo(4);
-                    break
-                }
-                f.setCatchFinallyBlocks(5);
-                b = audbuf$$module$mixer;
-                c = a;
-                return f.yield(readAudio$$module$mixer(urls$$module$mixer[a]), 7);
-            case 7:
-                b[c] = f.yieldResult;
-                d = audbuf$$module$mixer[a].duration;
-                d > duration$$module$mixer && (duration$$module$mixer = d);
-                f.leaveTryBlock(3);
-                break;
-            case 5:
-                return e =
-                    f.enterCatchBlock(), logerr$$module$mixer(e), f.return(0);
-            case 3:
-                ++a;
-                f.jumpTo(2);
-                break;
-            case 4:
-                return f.return(1)
-        }
-    })
-}
-
-function startstop$$module$mixer(a) {
-    for (var b = 0; b < urls$$module$mixer.length; ++b)
-        if (playing$$module$mixer) audnode$$module$mixer[b].stop(), audnode$$module$mixer[b].disconnect();
-        else {
-            var c = audioCtx$$module$mixer.createBufferSource();
-            c.buffer = audbuf$$module$mixer[b];
-            c.connect(trackMute$$module$mixer[b]);
-            c.start(0, a);
-            audnode$$module$mixer[b] = c
-        } playing$$module$mixer ? (playing$$module$mixer = 0, playbtn$$module$mixer.value = "play", playPos$$module$mixer = audioCtx$$module$mixer.currentTime - startTime$$module$mixer,
-            cancelAnimationFrame(animFrame$$module$mixer)) : (playing$$module$mixer = 1, playbtn$$module$mixer.value = "pause", startTime$$module$mixer = audioCtx$$module$mixer.currentTime - a, peakMeter$$module$mixer())
-}
-
-function peakMeter$$module$mixer() {
-    analyser$$module$mixer.getFloatTimeDomainData(anaData$$module$mixer);
-    for (var a = $jscomp.makeIterator(anaData$$module$mixer), b = a.next(); !b.done; b = a.next()) b = b.value, 0 > b && (b = -b), b > vumax$$module$mixer && (vumax$$module$mixer = b);
-    playPos$$module$mixer = audioCtx$$module$mixer.currentTime - startTime$$module$mixer;
-    nframes$$module$mixer += 1;
-    playing$$module$mixer && (animFrame$$module$mixer = requestAnimationFrame(peakMeter$$module$mixer));
-    tick$$module$synpdf(nframes$$module$mixer);
-    0 == nframes$$module$mixer % 4 && (vuMeter$$module$mixer.value = vumax$$module$mixer, vumax$$module$mixer = 0, posElm$$module$mixer.innerHTML = playPos$$module$mixer.toFixed(1), progressElm$$module$mixer.value = playPos$$module$mixer / duration$$module$mixer)
-}
-
-function setButtons$$module$mixer() {
-    for (var a = 0; a < tracksOn$$module$mixer.length; ++a) {
-        var b = document.getElementById("mute" + a);
-        b.style.background = tracksOn$$module$mixer[a] ? "" : "red";
-        trackMute$$module$mixer[a].gain.value = tracksOn$$module$mixer[a] ? 1 : 0;
-        b = document.getElementById("solo" + a);
-        b.style.background = a == soloTrk$$module$mixer ? "lightgreen" : ""
-    }
-}
-
-function mute$$module$mixer(a) {
-    a = 1 * a.target.id.replace("mute", "");
-    tracksOn$$module$mixer[a] = 1 == tracksOn$$module$mixer[a] ? 0 : 1;
-    soloTrk$$module$mixer == a && (soloTrk$$module$mixer = -1);
-    setButtons$$module$mixer()
-}
-
-function solo$$module$mixer(a) {
-    var b = 1 * a.target.id.replace("solo", "");
-    b == soloTrk$$module$mixer ? (tracksOn$$module$mixer = tracksOnPrev$$module$mixer.slice(), tracksOnPrev$$module$mixer = null, soloTrk$$module$mixer = -1) : (tracksOnPrev$$module$mixer || (tracksOnPrev$$module$mixer = tracksOn$$module$mixer.slice()), tracksOn$$module$mixer = tracksOn$$module$mixer.map(function (a, d) {
-        return d == b ? 1 : 0
-    }), soloTrk$$module$mixer = b);
-    setButtons$$module$mixer()
-}
-
-function setvol$$module$mixer(a) {
-    a = 1 * a.target.id.replace("vol", "");
-    var b = document.getElementById("vol" + a);
-    trackGain$$module$mixer[a].gain.value = Math.pow(100, (1 * b.value - 50) / 166)
-}
-
-function setmstr$$module$mixer() {
-    var a = document.getElementById("mstr");
-    masterGain$$module$mixer.gain.value = Math.pow(100, (1 * a.value - 50) / 166)
-}
-
-function mutemstr$$module$mixer() {
-    var a = document.getElementById("mute5");
-    "red" == a.style.background ? (a.style.background = "", setmstr$$module$mixer()) : (a.style.background = "red", masterGain$$module$mixer.gain.value = 0)
-}
-
-function setpan$$module$mixer(a) {
-    a = 1 * a.target.id.replace("pan", "");
-    var b = (1 * document.getElementById("pan" + a).value - 50) / 50;
-    trackPan$$module$mixer[a].pan.value = b
-}
-
-function setTrkNames$$module$mixer(a) {
-    for (var b = urls$$module$mixer.map(function (a) {
-        return a.split("/").pop().split(".")[0]
-    }), c = document.getElementById("buttons"), d = 0; d < b.length; ++d) {
-        var e = "hrz" == a || "left" == a ? trkhrz$$module$mixer : trkvrt$$module$mixer;
-        e = e.replace("XXX", "<b>" + b[d] + "</b>").replace(/YYY/g, d);
-        c.insertAdjacentHTML("beforeend", e)
-    }
-    "hrz" == a || "left" == a ? c.insertAdjacentHTML("beforeend", msthrz$$module$mixer + posblk$$module$mixer) : c.insertAdjacentHTML("beforeend", mstvrt$$module$mixer + posblk$$module$mixer);
-    tracksOn$$module$mixer = b.map(function (a) {
-        return 1
-    });
-    "left" == a && (document.body.style["flex-direction"] = "row", c.style["flex-direction"] = "column");
-    media_file$$module$synpdf && (document.querySelector(".posblk").style.display = "none")
-}
-
-function setTrkHandlers$$module$mixer() {
-    playbtn$$module$mixer = document.getElementById("play");
-    playbtn$$module$mixer.disabled = "true";
-    playbtn$$module$mixer.addEventListener("click", function (a) {
-        return keyDown$$module$synpdf({
-            key: " "
-        })
-    });
-    vuMeter$$module$mixer = document.getElementById("vu");
-    posElm$$module$mixer = document.getElementById("pos");
-    posElm$$module$mixer.innerHTML = "0";
-    progressElm$$module$mixer = document.getElementById("pro2");
-    progressElm$$module$mixer.value = 0;
-    progressElm$$module$mixer.addEventListener("input",
-        function (a) {
-            playing$$module$mixer && (wasplaying$$module$mixer = 1, startstop$$module$mixer(0));
-            playPos$$module$mixer = a = duration$$module$mixer * progressElm$$module$mixer.value;
-            posElm$$module$mixer.innerHTML = a.toFixed(1);
-            tick$$module$synpdf()
-        });
-    progressElm$$module$mixer.addEventListener("change", function (a) {
-        wasplaying$$module$mixer && startstop$$module$mixer(playPos$$module$mixer);
-        wasplaying$$module$mixer = 0;
-        progressElm$$module$mixer.blur()
-    });
-    for (var a = 0; a < urls$$module$mixer.length; ++a) {
-        var b = document.getElementById("mute" +
-            a);
-        b.addEventListener("click", function (a) {
-            return mute$$module$mixer(a)
-        });
-        b = document.getElementById("solo" + a);
-        b.addEventListener("click", function (a) {
-            return solo$$module$mixer(a)
-        });
-        b = document.getElementById("vol" + a);
-        b.addEventListener("input", function (a) {
-            return setvol$$module$mixer(a)
-        });
-        b = document.getElementById("pan" + a);
-        b.addEventListener("input", function (a) {
-            return setpan$$module$mixer(a)
-        })
-    }
-    b = document.getElementById("mstr");
-    b.addEventListener("input", function (a) {
-        return setmstr$$module$mixer()
-    });
-    (b =
-        document.getElementById("mute5")) && b.addEventListener("click", function (a) {
-            return mutemstr$$module$mixer()
-        })
-}
-
-function setTrkOrient$$module$mixer(a) {
-    var b = playbtn$$module$mixer.value;
-    document.getElementById("buttons").replaceChildren();
-    var c = document.querySelector(".msthrz");
-    c && c.remove();
-    setTrkNames$$module$mixer(a);
-    setTrkHandlers$$module$mixer();
-    playbtn$$module$mixer.disabled = "";
-    playbtn$$module$mixer.value = b
-}
-
-function initMixer$$module$mixer(a, b) {
-    var c, d, e;
-    return $jscomp.asyncExecutePromiseGeneratorProgram(function (f) {
-        if (1 == f.nextAddress) {
-            urls$$module$mixer = a;
-            c = document.querySelector("style");
-            c.insertAdjacentHTML("beforeend", CSSmixer$$module$mixer);
-            setTrkNames$$module$mixer(b);
-            setTrkHandlers$$module$mixer();
-            d = window.AudioContext || window.webkitAudioContext;
-            (audioCtx$$module$mixer = void 0 != d ? new d({
-                sampleRate: sampleRate$$module$mixer
-            }) : null) || alert("Your browser does not support the Web Audio API");
-            analyser$$module$mixer =
-                audioCtx$$module$mixer.createAnalyser();
-            analyser$$module$mixer.fftSize = fft_size$$module$mixer;
-            masterGain$$module$mixer = audioCtx$$module$mixer.createGain();
-            masterGain$$module$mixer.gain.value = 1;
-            masterGain$$module$mixer.connect(analyser$$module$mixer);
-            masterGain$$module$mixer.connect(audioCtx$$module$mixer.destination);
-            for (e = 0; e < urls$$module$mixer.length; ++e) trackMute$$module$mixer[e] = audioCtx$$module$mixer.createGain(), trackGain$$module$mixer[e] = audioCtx$$module$mixer.createGain(), trackPan$$module$mixer[e] =
-                audioCtx$$module$mixer.createStereoPanner(), trackMute$$module$mixer[e].connect(trackGain$$module$mixer[e]), trackGain$$module$mixer[e].connect(trackPan$$module$mixer[e]), trackPan$$module$mixer[e].connect(masterGain$$module$mixer);
-            $("#loadmsg").html("Loading audio files");
-            $("#loadmsg").css({
-                display: "block"
-            });
-            $("#noklik").css({
-                display: "block"
-            });
-            return f.yield(mkAudBuffers$$module$mixer(a), 2)
-        }
-        $("#loadmsg").css({
-            display: "none"
-        });
-        $("#noklik").css("display", "none");
-        playbtn$$module$mixer = document.getElementById("play");
-        playbtn$$module$mixer.disabled = "";
-        f.jumpToEnd()
-    })
-}
-var mixplayer$$module$mixer = {
-    get currentTime() {
-        return playPos$$module$mixer
-    },
-    set currentTime(a) {
-        playing$$module$mixer && (startstop$$module$mixer(0), startstop$$module$mixer(a));
-        playPos$$module$mixer = a;
-        posElm$$module$mixer.innerHTML = a.toFixed(1);
-        progressElm$$module$mixer.value = a / duration$$module$mixer
-    },
-    get paused() {
-        return !playing$$module$mixer
-    },
-    init: function (a, b, c) {
-        return initMixer$$module$mixer(a, b, c)
-    },
-    setTrkOrient: function (a) {
-        return setTrkOrient$$module$mixer(a)
-    },
-    play: function () {
-        playing$$module$mixer ||
-            startstop$$module$mixer(playPos$$module$mixer)
-    },
-    pause: function () {
-        playing$$module$mixer && startstop$$module$mixer(0)
-    }
-},
-    module$mixer = {
-        mixplayer: mixplayer$$module$mixer
-    };
 var msc_VERSION$$module$synpdf = 182,
     opt$$module$synpdf, msc_credits$$module$synpdf, times_arr$$module$synpdf, offset_js$$module$synpdf, pdf_file$$module$synpdf, media_file$$module$synpdf, pdf_data$$module$synpdf, jpg_data$$module$synpdf, tix_lb$$module$synpdf, annots$$module$synpdf, lpRec$$module$synpdf, metric_arr$$module$synpdf, play_list$$module$synpdf, adv_settings$$module$synpdf, msc_tracks$$module$synpdf, media_dir$$module$synpdf, pdfDoc$$module$synpdf, pdfData$$module$synpdf, jpgData$$module$synpdf, nPage$$module$synpdf =
         1,
@@ -1592,7 +1292,9 @@ function disableScrolling() {
 function compPage$$module$synpdf(a, b, c, layoutOnly = false) {
     var d = deMetriek$$module$synpdf[b];
     if (!d || opt$$module$synpdf.advncd && !pageNumChanged$$module$synpdf) {
-        d = countPix$$module$synpdf(a, parseInt(opt$$module$synpdf.seln));
+        d = typeof countPix$$module$synpdf === 'function'
+            ? countPix$$module$synpdf(a, parseInt(opt$$module$synpdf.seln))
+            : { cxs: [], bxs: [] };
         if (0 == d.cxs.length) return {
             height: 0
         };
@@ -1792,258 +1494,6 @@ function resizePdfSyn$$module$synpdf() {
     })) : resizePdf$$module$synpdf()
 }
 
-function drawRes$$module$synpdf(a, b, c) {
-    function d(a, b) {
-        for (var c, d; 5 < a.length;)
-            if (c = a.length - 1, d = a[1] - a[0], c = a[c] - a[c - 1], d > b + 1 || d < b - 1) a.shift();
-            else if (c > b + 1 || c < b - 1) a.pop();
-            else break;
-        a[a.length - 1] - a[0] < 2 * b && (a = []);
-        return a
-    }
-    a = function (a) {
-        var b, c = a[0],
-            d = 0,
-            e = 0,
-            f = 0,
-            h = 0,
-            k = [];
-        a.push(a[a.length - 1] - 2);
-        for (b = 0; b < a.length; b++) {
-            var r = a[b];
-            var q = r - c;
-            1 > q && -1 < q || (0 < q ? q > d && (d = q, f = b) : (0 == d && q < e && (e = q, h = b), 0 < d && (-e > d && (d = -e), k.push({
-                y: f,
-                t: d,
-                d: f - h
-            }), d = 0, e = q, f = h = b)), c = r)
-        }
-        return k
-    }(a);
-    var e = a.map(function (a) {
-        return a.t
-    }).sort(function (a,
-        b) {
-        return b - a
-    }).slice(0, 10).reduce(function (a, b) {
-        return a + b
-    }, 0) / 10 * opt$$module$synpdf.drmpl;
-    a = a.filter(function (a) {
-        return a.t >= e
-    });
-    b = function (a, b) {
-        var c = 0,
-            d = {};
-        for (b = 0; b < a.length; ++b) {
-            var e = a[b].y;
-            c = e - c;
-            d[c] = (d[c] || 0) + 1;
-            c = e
-        }
-        a = Object.keys(d).sort(function (a, b) {
-            return d[b] - d[a]
-        });
-        return parseInt(a[0])
-    }(a, b);
-    annot_fontpx$$module$synpdf = 4 * b;
-    spatium$$module$synpdf = b;
-    b = function (a, b) {
-        var c = 4,
-            e, f = a[0].y,
-            g = [],
-            h = [f];
-        for (e = 1; e < a.length; ++e) {
-            var k = a[e].y;
-            if (k - f <= c * b + 2) switch (h.push(k), h.length) {
-                case 1:
-                    break;
-                case 2:
-                    c = 3;
-                    break;
-                case 3:
-                    c = 2;
-                    break;
-                default:
-                    c = 1
-            } else h = d(h, b), h.length && g.push(h), c = 3, h = [k];
-            f = k
-        }
-        h = d(h, b);
-        h.length && g.push(d(h, b));
-        return g
-    }(a, b);
-    b.map(function (a) {
-        return a.reduce(function (a, b) {
-            return a + b
-        }) / a.length
-    });
-    return b
-}
-
-function countPix$$module$synpdf(image, sliceIndex) {
-    var pixelIndex, avgRowColor;  // Define the local variables
-    var imageWidth = image.width;  // Get the width of the image
-    var g = 4 * imageWidth;  // Multiply width by 4 for later calculations
-    var imageHeight = image.height;  // Get the height of the image
-    var imagePixelData = image.getContext("2d").getImageData(0, 0, imageWidth, imageHeight).data;  // Extract the image data (RGBA values for each pixel)
-    var currentPixelOffset = 0;  // Initialize variables for the upcoming loop
-    var colorIntensityArray = [];
-    var loopStartOffset = 3 * g / 4, loopEndOffset = g;  // Some calculations for the loop parameters
-    opt$$module$synpdf.eerst && (loopStartOffset = 0, loopEndOffset = g / 4);  // Change loop offsets based on opt$$module$synpdf.eerst
-    for (currentRow = 0; currentRow < imageHeight; currentRow++) {  // Go through each row in the image
-        var colorSum = 0;  // Initialize colorSum, which will contain sum of pixels' color
-        for (pixelIndex = currentPixelOffset + loopStartOffset; pixelIndex < currentPixelOffset + loopEndOffset; pixelIndex += 4)
-            colorSum += imagePixelData[pixelIndex], colorSum += imagePixelData[pixelIndex + 1], colorSum += imagePixelData[pixelIndex + 2];  // Calculate the average color value in each row
-        avgRowColor = colorSum / (3 * (loopEndOffset - loopStartOffset));  // Get an average color value
-        colorIntensityArray.push(avgRowColor);  // Add this value into colorIntensityArray
-        currentPixelOffset += g  // Increase currentPixelOffset for the next iteration
-    }
-    let drawResResult = drawRes$$module$synpdf(colorIntensityArray, imageWidth, imageHeight);  // Draw the results of the pixel analysis
-    for (drawResResult = countVsys$$module$synpdf(drawResResult, g, imagePixelData); drawResResult.length && skipn$$module$synpdf;) drawResResult.shift(), --skipn$$module$synpdf;  // Further process the image data
-    sliceIndex && (drawResResult = drawResResult.slice(sliceIndex - 1, sliceIndex));  // Slice the results based on parameter 'b'
-    sliceIndex = findBarLines$$module$synpdf(drawResResult, g, imagePixelData);  // Find bar lines
-    return {
-        cxs: drawResResult,  // Return the results
-        bxs: sliceIndex
-    }
-}
-
-function countVsys$$module$synpdf(a, b, c) {
-    var d, e, f, g = [],
-        p = [],
-        m = [];
-    for (f = 0; f < a.length; ++f) {
-        var n = a[f][0];
-        var l = a[f][a[f].length - 1];
-        var h = [];
-        for (d = 0; d < b; d += 4) {
-            var k = 0;
-            for (e = n * b + d; e < l * b + d; e += b) k += c[e], k += c[e + 1], k += c[e + 2];
-            h.push(k / (3 * (l - n)))
-        }
-        for (d = k = 0; d < h.length; ++d) h[d] > k && (k = h[d]);
-        witArr$$module$synpdf[f] = k * opt$$module$synpdf.zwgrens;
-        d = Math.floor(h.length / 2);
-        e = d + d / 2;
-        for (n = 0; d < e; d++) l = h[d], l > k - 10 && (n += 1);
-        if (!(5 < n) || opt$$module$synpdf.eerst) {
-            g.push(a[f]);
-            l = [];
-            for (d = 0; d < h.length;)
-                if (h[d] > k - 15) d += 1;
-                else {
-                    for (e =
-                        d; d < h.length && h[d] <= k - 5;) d += 1;
-                    l.push([e, d - 1])
-                } l.sort(function (a, b) {
-                    return b[1] - b[0] - (a[1] - a[0])
-                });
-            h = l[0][0];
-            d = l[0][1];
-            m.push({
-                x1: h,
-                x2: d
-            })
-        }
-    }
-    a = g;
-    g = [];
-    if (0 == a.length) return a;
-    for (f = 0; f < a.length - 1; ++f) {
-        l = a[f][a[f].length - 1];
-        n = a[f + 1][0];
-        h = [];
-        for (d = 0; d < b; d += 4) {
-            k = 0;
-            for (e = l * b + d; e < n * b + d; e += b) k += c[e], k += c[e + 1], k += c[e + 2];
-            h.push(k / (3 * (n - l)))
-        }
-        e = h[0];
-        for (d = k = 0; d < h.length; d++) l = h[d], e = Math.abs(l - e), 10 < e && e > k && (k = e), e = l;
-        0 < k && p.push(k)
-    }
-    f = p.slice();
-    f.sort(function (a, b) {
-        return a - b
-    });
-    d = f[0];
-    h = f[f.length - 1];
-    b = d;
-    c = h;
-    d = [d];
-    l = [h];
-    $("#sysprf").prop("checked") && f.reverse();
-    for (k = 1; k < f.length - 1; ++k) h = f[k], h - b > c - h ? l.push(h) : d.push(h), b = d.reduce(function (a, b) {
-        return a + b
-    }, 0) / d.length, c = l.reduce(function (a, b) {
-        return a + b
-    }, 0) / l.length;
-    d = c > opt$$module$synpdf.drmpl2 * b && 5 * l.length > d.length && !opt$$module$synpdf.onestf;
-    for (f = 0; f < a.length - 1; ++f) h = p[f], d & h - b > c - h || 0 == opt$$module$synpdf.drmpl2 ? a[f + 1] = a[f].concat(a[f + 1]) : g.push({
-        cs: a[f],
-        xs: m[f]
-    });
-    g.push({
-        cs: a[f],
-        xs: m[f]
-    });
-    return g
-}
-
-function findBarLines$$module$synpdf(a, b, c) {
-    var d, e, f, g, p = opt$$module$synpdf.mtdrmpl,
-        m = opt$$module$synpdf.voorna,
-        n = 1 * opt$$module$synpdf.dx,
-        l = 2 * spatium$$module$synpdf,
-        h = [];
-    for (d = 0; d < a.length; ++d) {
-        var k = 3 * witArr$$module$synpdf[d];
-        var r = a[d].xs;
-        var q = r.x1 + 50;
-        var u = r.x2 - 20;
-        q >= u && (q = r.x1, u = r.x2);
-        var t = a[d].cs;
-        var v = t[0];
-        var w = t[t.length - 1];
-        var C = (v - l) * b;
-        var z = v * b;
-        var A = w * b;
-        var D = (w + l) * b;
-        t = [];
-        var y = [];
-        for (f = 0; f < b; f += 4) {
-            var B = e = 0;
-            for (g = C + f; g < z + f; g += b) {
-                var x = c[g] + c[g + 1] + c[g + 2];
-                e += x
-            }
-            for (g = z + f; g < A + f; g += b) {
-                x =
-                    c[g] + c[g + 1] + c[g + 2];
-                var E = c[g + 4] + c[g + 5] + c[g + 6];
-                B += Math.min(x, E) < k ? 1 : 0;
-                e += x
-            }
-            for (g = A + f; g < D + f; g += b) x = c[g] + c[g + 1] + c[g + 2], e += x;
-            t.push(e / (3 * (w - v + 2 * l)));
-            y.push(B)
-        }
-        f = y.slice(q, u);
-        f.sort(function (a, b) {
-            return b - a
-        });
-        k = f[0];
-        w = v = 0;
-        for (f = q; f < u; f++) q = y[f], q > k * p && (t[f - n] > v && (v = t[f - n]), t[f + n] > w && (w = t[f + n]));
-        e = [r.x1];
-        u = e[0];
-        for (f = 5; f < t.length - 5; f++) q = y[f], q > k * p && t[f - n] > v * m && t[f + n] > w * m && f - u > 3 * spatium$$module$synpdf && (e.push(f), u = f);
-        r.x2 - u > 3 * spatium$$module$synpdf && e.push(r.x2);
-        h.push(e)
-    }
-    return h
-}
-
 function maatStrepen$$module$synpdf() {
     $(".maten").remove();
     if (opt$$module$synpdf.advncd)
@@ -2077,26 +1527,6 @@ function maatStrepen$$module$synpdf() {
                 }
             }
         }
-}
-
-function readDbxFile$$module$synpdf(a) {
-    $("#err").text("");
-    metric_arr$$module$synpdf = tix_lb$$module$synpdf = offset_js$$module$synpdf = times_arr$$module$synpdf = void 0;
-    deMetriek$$module$synpdf = [opt$$module$synpdf.pagewd];
-    adv_settings$$module$synpdf = void 0;
-    annots$$module$synpdf = [];
-    initLoopRec$$module$synpdf();
-    var b = a[0].link;
-    b = b.replace("www.dropbox", "dl.dropboxusercontent").split("?")[0];
-    a = a[0].name.split(".");
-    scoreFnm$$module$synpdf = a[0];
-    $("#wait").html("Loading ...");
-    $("#wait").toggle(!0);
-    $("#err").text("link: " +
-        b + "\n");
-    /(pdf$)|(jpe?g$)/i.test(a[1]) ? (pdfFnm$$module$synpdf = b, readPdf$$module$synpdf(b, "url")) : get_file$$module$synpdf(b, function (a) {
-        0 <= a.indexOf("//# This page") || 0 <= xs.indexOf("play_list") ? (initPreload$$module$synpdf(), evalPreload$$module$synpdf(a), msc_check_preload$$module$synpdf()) : $("#wait").append("<br>not a preload file")
-    })
 }
 
 function readPdfOrJs$$module$synpdf(a) {
@@ -2789,18 +2219,7 @@ function saveTiming$$module$synpdf() {
             ";\n");
         l = '//########################################\n//# This page contains score data, timing data and the media file path. Save it as a javascipt file in\n//# the same folder as synpdf.html. Synpdf preloads score and media when it is opened with the\n//# file name as parameter in the url, for example: http://your.domain.org/synpdf.html?file_name.js\n//# Also works locally with file:///path/to/synpdf.html?file_name.js\n//# **** You may have to correct the path to the media file below! (media_file="...";) ****\n//########################################\n//#\n' +
             (b + d + e + f + g + p + m + n + l + k + h + c + "\n");
-        var r = !localBackup && $("#drpuse").prop("checked") ? "data:text/plain;charset=utf-8;base64," + btoa(unescape(encodeURIComponent(l))) : "";
-        !localBackup && $("#drpuse").prop("checked") ? ($("#err").text(""), Dropbox.save(r, scoreFnm$$module$synpdf + ".js", {
-            success: function () {
-                $("#err").text('"' + scoreFnm$$module$synpdf + '.js" saved to your Dropbox.\n')
-            },
-            progress: function (a) { },
-            cancel: function () { },
-            error: function (a) {
-                $("#err").text("Error: " + a + "\n");
-                $("#err").append("fnm: " + scoreFnm$$module$synpdf + ", len: " + r.length + "\n")
-            }
-        })) : ["save", "download-sync"].includes($(this).attr("id")) ?
+        ["save", "download-sync"].includes($(this).attr("id")) ?
             downloadSyncFile$$module$synpdf(l) : ($("#saveDlg pre").text(l), $("#saveDlg").css("display", "block"))
     }
 }
@@ -2887,70 +2306,6 @@ function evalPreload$$module$synpdf(a) {
                 pdf_data$$module$synpdf = b
         }
     })
-}
-
-
-async function evalPreloadNoFile(pieceId) {
-    try {
-        // Fetch times_arr from your PHP endpoint
-        const response = await fetch(`./get_times_arr.php?piece_id=${encodeURIComponent(pieceId)}`);
-        if (!response.ok) {
-            throw new Error(`Failed to fetch times_arr. Status: ${response.status}`);
-        }
-        const timesArrData = await response.json();
-
-        // Set default values for all other variables
-        pdf_file$$module$synpdf = `${window.location.hostname === "localhost" ? "../../pdfs/" : "../pdfs/"}${pieceId}.pdf`;
-        media_file$$module$synpdf = ""; // Default empty
-        msc_tracks$$module$synpdf = ""; // Default empty
-        offset_js$$module$synpdf = 0; // Default offset
-        opt$$module$synpdf = {}; // Default empty options
-        lpRec$$module$synpdf = {}; // Default empty lpRec
-        times_arr$$module$synpdf = timesArrData; // Set from the PHP response
-        adv_settings$$module$synpdf = {}; // Default empty advanced settings
-        metric_arr$$module$synpdf = []; // Default empty metric array
-
-        console.log("Preload data set:", {
-            pdf_file: pdf_file$$module$synpdf,
-            times_arr: times_arr$$module$synpdf,
-        });
-
-    } catch (error) {
-        console.error("Error in evalPreload$$module$synpdf:", error);
-        $("#err").text(`Error loading preload data: ${error.message}`);
-    }
-}
-
-//REPLACE PRELOAD WITH MYSQL DATABASE VIA PHP
-function getPreloadFromDB() {
-    return new Promise((resolve, reject) => {
-        $.ajax({
-            url: 'get_preload.php',
-            success: function (response) {
-                try {
-                    response = JSON.parse(response); // Parse the JSON string
-                } catch (error) {
-                    console.error('Error parsing JSON:', error);
-                }
-                resolve(response);
-            },
-            error: function (error) {
-                reject(error);
-            }
-        });
-    });
-}
-
-function fetchDataFromDB() {
-    return getPreloadFromDB()
-        .then(function (response) {
-            // Return the response to be handled in the chain
-            return response;
-        })
-        .catch(function (error) {
-            // Handle any errors that occurred during the AJAX call
-            console.error(error);
-        });
 }
 
 
@@ -3067,10 +2422,6 @@ function msc_check_preload$$module$synpdf() {
         pdf_data$$module$synpdf ? (a = txt2pdf$$module$synpdf(pdf_data$$module$synpdf), readPdf$$module$synpdf(a, "pdfbin")) : jpg_data$$module$synpdf ? (a = txt2pdf$$module$synpdf(jpg_data$$module$synpdf), readPdf$$module$synpdf(a, "jpgbin")) : pdf_file$$module$synpdf && readPdf$$module$synpdf(pdf_file$$module$synpdf, "url");
         offset_js$$module$synpdf && (offset$$module$synpdf = offset_js$$module$synpdf);
         media_file$$module$synpdf && !opt$$module$synpdf.nomed && (media_dir$$module$synpdf && (media_file$$module$synpdf = media_dir$$module$synpdf + media_file$$module$synpdf), setPlayer$$module$synpdf(media_file$$module$synpdf, media_file$$module$synpdf));
-        msc_tracks$$module$synpdf && msc_tracks$$module$synpdf.length && (media_dir$$module$synpdf && (msc_tracks$$module$synpdf = msc_tracks$$module$synpdf.map(function (a) {
-            return media_dir$$module$synpdf +
-                a
-        })), mixplayer$$module$mixer.init(msc_tracks$$module$synpdf, opt$$module$synpdf.hrz), hasMixer$$module$synpdf = 1);
         void 0 == msc_tracks$$module$synpdf && (lpRec$$module$synpdf.atag && (lpRec$$module$synpdf.atag.y -= 500, lpRec$$module$synpdf.btag.y -= 500), annots$$module$synpdf && annots$$module$synpdf.forEach(function (a) {
             return a.y -= 500
         }));
@@ -3136,14 +2487,9 @@ function refreshMetricGeometry$$module$synpdf() {
 
 function resetIntf$$module$synpdf(a) {
     for (var b in opt_url$$module$synpdf) opt$$module$synpdf[b] = opt_url$$module$synpdf[b];
-    opt$$module$synpdf.ipadr && webSokOpen$$module$synpdf(opt$$module$synpdf.ipadr);
-    //Commenting out below - We don't need space for buttons since player is to the side.
-    //opt$$module$synpdf.media_height && $("#buttons").css("left" == opt$$module$synpdf.hrz ? "width" : "height", opt$$module$synpdf.media_height);
     opt$$module$synpdf.mmin && !fullmenu$$module$synpdf && opt$$module$synpdf.mmin.split(",").forEach(function (a) {
         return $("#" + a).toggle(0)
     });
-    hasMixer$$module$synpdf && (opt$$module$synpdf.spdctl =
-        0, opt$$module$synpdf.speed = 1, setSpeed$$module$synpdf(0), document.getElementById("spdctl").disabled = !0);
     for (b in opt$$module$synpdf) {
         a = $("#" + b);
         var c = a.attr("type");
@@ -3162,24 +2508,6 @@ function resetIntf$$module$synpdf(a) {
 
 function logerr$$module$synpdf(a) {
     $("#err").append(a + "\n")
-}
-
-function webSokOpen$$module$synpdf(a) {
-    sok$$module$synpdf ? logerr$$module$synpdf("websocket already open") : (sok$$module$synpdf = new WebSocket("ws://" + a + ":8091/"), sok$$module$synpdf.onmessage = function (a) {
-        "master" == a.data ? $("#mbar").css("background", "rgba(255,0,0,0.2)") : playPause$$module$synpdf(a.data, 100 * opt$$module$synpdf.delay)
-    }, sok$$module$synpdf.onerror = function (a) {
-        logerr$$module$synpdf("socket error (server inaccessible?)");
-        sok$$module$synpdf = null
-    }, sok$$module$synpdf.onopen = function (a) {
-        $("#mbar").css("background",
-            "rgba(0,255,0,0.2)");
-        opt$$module$synpdf.mstr && sok$$module$synpdf.send("master");
-        logerr$$module$synpdf("connection opened")
-    }, sok$$module$synpdf.onclose = function (a) {
-        $("#mbar").css("background", "");
-        logerr$$module$synpdf("connection closed: " + a.code);
-        sok$$module$synpdf = null
-    })
 }
 
 function checkMenu$$module$synpdf(a) {
@@ -3327,52 +2655,6 @@ function doResize$$module$synpdf() {
     }, 200))
 }
 
-function loaddrop$$module$synpdf() {
-    var a = Dropbox.createChooseButton({
-        success: readDbxFile$$module$synpdf,
-        cancel: function () { },
-        linkType: "preview",
-        multiselect: !1,
-        extensions: [".pdf", ".txt", ".js", ".jpg"]
-    }),
-        b = Dropbox.createChooseButton({
-            success: function (a) {
-                readMedia$$module$synpdf("dbx", a)
-            },
-            cancel: function () { },
-            linkType: "preview",
-            multiselect: !1,
-            extensions: [".ogg", ".mp3", ".webm", ".mp4"]
-        });
-    $("#pdffile").append(a);
-    $("#mediafile").append(b)
-}
-
-function dropuse$$module$synpdf() {
-    function a(a) {
-        $("#drpuse").prop("checked", !a);
-        $("#drpuse").attr("disabled", a);
-        $("#drplbl").css("color", a ? "#aaa" : "#000")
-    }
-    if ("undefined" == typeof Dropbox) a(!0), $.ajax({
-        url: "https://www.dropbox.com/static/api/2/dropins.js",
-        dataType: "script",
-        cache: !0
-    }).done(function () {
-        a(!1);
-        Dropbox.init({
-            appKey: "ckknarypgq10318"
-        });
-        loaddrop$$module$synpdf();
-        dropuse$$module$synpdf()
-    });
-    else {
-        var b = $("#drpuse").prop("checked");
-        $(".dropbox-dropin-btn").css("display", b ? "inline-block" : "none");
-        $("#fknp, #mknp").css("display", b ? "none" : "inline-block")
-    }
-}
-
 function addtips$$module$synpdf() {
     $("#snclbl").attr("title", "enter synchronization mode and show the submenu");
     $("#implbl").attr("title", "import timing data from another preload file into this document");
@@ -3466,7 +2748,6 @@ $(document).ready(function () {
     //hide yublbl but keep it checked for functionality since always use youtube
     $("#yubuse").prop("checked", true);
     $("#yublbl").hide();
-    $("#drpuse").click(dropuse$$module$synpdf);
     $("#notation").mousedown(function (a) {
         hideMenuHelp$$module$synpdf(a.clientX < this.clientWidth)
     });

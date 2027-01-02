@@ -54,9 +54,10 @@ function setup({blank = false,slope = 0,divisi = false,sparse = false,notes = fa
         'systemSupportsRenderGeometryFit','refitDetectedStaves',
         'findStaffAtPoint','findClickedStaffGeometry','collectMergedSystemBarlineCandidates','detectMergedSystemBarlines',
         'normalizeDetectedSystemBarlines','staffEditNeighborBars','saveStaffEdit','insertClickedStaff',
+        'detectSingleStaffBarlines','detectDrawnGroupBarlines','getSystemHitBounds','handleWCxs','editCxsGroups$$module$synpdf',
         'handleDeleteStaffClick','handleSCxs','handleYCxs']) {
         const code = definition(name);
-        vm.runInContext(name === 'insertClickedStaff' ? 'async ' + code : code,c);
+        vm.runInContext(tools.includes('async function ' + name + '(') ? 'async ' + code : code,c);
     }
     return {c,width,pixels,bars,writes,alerts,original,metrics:()=>metrics,
         click:(x,y,mode='$')=>c[mode==='$'?'handleSCxs':'handleYCxs']({clientX:x,clientY:y})};
@@ -342,30 +343,96 @@ test('a page structure edit keeps unrelated reading-order marks aligned', async 
     assert.deepEqual(h.metrics(), data);
 });
 
-test('leaving W after one click discards the corner before the next redraw', () => {
-    for (const mode of ['w', 'W']) {
-        const {c, writes, metrics} = setup({existing: []});
-        Object.assign(c, {
-            WisActive: false, startPoint: null, endPoint: null, indicatorElement: null,
-            hideSplitSelectionBox() {}, hideYSelectionBox() {}, cancelPendingSplitInput() {}
-        });
-        c.document.getElementById = id => id === 'pagenum' ? {value: '1'} : null;
-        for (const name of ['getActiveModeTooltipLabel', 'refreshModeTooltip', 'clearExclusiveModeState',
-            'activateExclusiveMode', 'toggleExclusiveMode', 'handleWCxs', 'editCxsGroups$$module$synpdf']) {
-            vm.runInContext(definition(name), c);
-        }
+function setupW(options) {
+    const h = setup(options);
+    const { c } = h;
+    const snap = core.indexOf('function getDrawnStaffLines(');
+    vm.runInContext(core.slice(snap, core.indexOf('\n}', snap) + 2), c);
+    vm.runInContext(fs.readFileSync(path.join(folder, 'onnx-runtime-helpers.js'), 'utf8'), c);
+    vm.runInContext(fs.readFileSync(path.join(folder, 'staff-geometry.js'), 'utf8'), c);
+    vm.runInContext(fs.readFileSync(path.join(folder, 'fullscore-cnn-detect.js'), 'utf8'), c);
+    Object.assign(c, {
+        WisActive: false, startPoint: null, indicatorElement: null,
+        hideSplitSelectionBox() {}, hideYSelectionBox() {}, cancelPendingSplitInput() {}
+    });
+    c.document.getElementById = id => id === 'pagenum' ? {value: '1'} : null;
+    for (const name of ['getActiveModeTooltipLabel', 'refreshModeTooltip', 'clearExclusiveModeState',
+        'activateExclusiveMode', 'toggleExclusiveMode']) vm.runInContext(definition(name), c);
+    h.draw = (x, y) => c.editCxsGroups$$module$synpdf({clientX: x, clientY: y});
+    return h;
+}
 
+test('leaving W after one click discards the corner before the next redraw', async () => {
+    for (const mode of ['w', 'W']) {
+        const {c, writes, metrics, draw} = setupW({existing: []});
         c.toggleExclusiveMode(mode);
         c.handleWCxs({clientX: 15, clientY: 20});
         c.toggleExclusiveMode('q');
         c.toggleExclusiveMode(mode);
         c.handleWCxs({clientX: 50, clientY: 100});
         assert.equal(writes.length, 0, 'the first click back in W should only start a box');
-        c.handleWCxs({clientX: 750, clientY: 132});
+        await draw(750, 132);
         assert.equal(writes.length, 1);
-        assert.deepEqual(metrics()[1].cxs[0].cs, [100, 132]);
+        assert.deepEqual(metrics()[1].cxs[0].cs, mode === 'W' ? [100, 132] : [100, 108, 116, 124, 132]);
         assert.deepEqual(metrics()[1].cxs[0].xs, {x1: 50, x2: 750});
     }
+});
+
+test('W uses the divisi CNN on a hand-selected pair, replacing only the enclosed staves', async () => {
+    for (const mode of ['w', 'W']) {
+        const h = setupW({existing: [staff(20), staff(100), staff(200), staff(290)], printed: [20, 100, 200, 290]});
+        const {c, draw} = h;
+        let pair;
+        c.SynpdfDivisiCnn = {
+            isAvailable: () => true,
+            async detectDivisiBarlinesCnnAsync(gray, width, height, upper, lower) {
+                pair = [gray.length, width * height, lower.ltop - upper.ltop];
+                return {barlines: [50, 288, 513, 750], diagnostics: [], threshold: 0.57};
+            }
+        };
+        c.toggleExclusiveMode(mode);
+        draw(39, 93);
+        await draw(764, 236);
+        assert.deepEqual(h.alerts, []);
+        assert.deepEqual(pair, [pair[1], pair[1], 100]);
+        const page = h.metrics()[1];
+        assert.deepEqual(page.bxs, [h.bars, [39, 288, 513, 764], h.bars]);
+        assert.deepEqual(page.cxs[1].xs, {x1: 39, x2: 764});
+        assert.equal(page.cxs[1].cs[0], 93);
+        assert.equal(page.cxs[1].cs.at(-1), 236);
+        assert.deepEqual([page.cxs[0], page.cxs[2]], [staff(20), staff(290)]);
+    }
+});
+
+test('W sends larger selections as one group to the full-score CNN', async () => {
+    const {c, draw, metrics} = setupW({existing: [], printed: [55, 135, 215]});
+    c.SynpdfFullScoreCnn.isAvailable = () => true;
+    c.SynpdfFullScoreCnn.detectFullScoreGroupsAsync = async (_gray, _w, _h, groups) => {
+        assert.equal(groups.length, 1);
+        assert.equal(groups[0].length, 3);
+        return {bxs: [[50, 350, 490, 750]], diagnostics: [[]], threshold: 0.3};
+    };
+    c.toggleExclusiveMode('w');
+    draw(42, 52);
+    await draw(763, 249);
+    assert.deepEqual(metrics()[1].bxs, [[42, 350, 490, 763]]);
+});
+
+test('W shares single-staff inference with $ and discards a late result after navigation', async () => {
+    const {c, draw, metrics, original} = setupW({existing: []});
+    let finish;
+    c.BarlineFcnCNN = {isOnnxConfigured: () => true, loadAsync: async () => ({})};
+    c.BarlineDetectV2 = {...detector, findBarLinesFcnAsync: () => new Promise(resolve => { finish = resolve; })};
+    c.toggleExclusiveMode('w');
+    draw(50, 100);
+    const pending = draw(750, 132);
+    await new Promise(setImmediate);
+    assert.equal(c.startPoint, null);
+    c.getDisplayedPageNumber = () => 2;
+    finish([50, 320]);
+    await pending;
+    assert.deepEqual(metrics(), original);
+    assert.equal(c.staffAddInProgress, false);
 });
 
 test('X toggles an exclusive staff removal mode and ignores typing in form fields', () => {

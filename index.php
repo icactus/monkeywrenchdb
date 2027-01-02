@@ -12,7 +12,9 @@ if (file_exists(__DIR__ . '/session_config.php')) {
     session_start();
 }
 
-require_once __DIR__ . '/piece_landing_helpers.php';
+require_once is_file(__DIR__ . '/../phpfiles/piece_landing_helpers.php')
+    ? __DIR__ . '/../phpfiles/piece_landing_helpers.php'
+    : __DIR__ . '/phpfiles/piece_landing_helpers.php';
 $siteName = 'Monkey Wrench Database';
 $siteUrl = mwGetBaseUrl() . '/';
 $homeMetaDescription = 'Free sheet music synced with YouTube performances. Follow scores and instrumental parts, jump to any measure, and compare recordings as you practice.';
@@ -121,9 +123,27 @@ if ($hasInitialRecordingTarget) {
     <link rel="manifest" href="/manifest.json" />
     <link rel="apple-touch-icon" href="/assets/img/pwa-icon-192-v3.png" />
     <link rel="stylesheet" href="assets/css/fonts.css?v=35" />
-    <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=291" />
+    <link rel="stylesheet" href="assets/css/site-shell.css?v=1" />
+    <link rel="stylesheet" type="text/css" href="assets/css/stripped-synpdf-styles.css?v=292" />
     <link rel="stylesheet" href="assets/css/homepage.css?v=27" />
-    <link rel="stylesheet" href="assets/css/player-pane.css?v=4" />
+    <link rel="stylesheet" href="assets/css/player-pane.css?v=5" />
+    <?php if (!empty($mwPreviewEditorMode)): ?>
+    <style>
+        /* Keep the preview-editor sidebar scrollable so Quick Fix + controls are never clipped by section2 overflow:hidden */
+        @media (min-width: 768px) {
+            sidecontentbar {
+                box-sizing: border-box;
+                height: calc(100vh - 200px);
+                height: calc(100dvh - 200px);
+                overflow-y: auto;
+                padding-bottom: 2.5em;
+            }
+            .quickfix-list {
+                max-height: 320px;
+            }
+        }
+    </style>
+    <?php endif; ?>
     <link rel="stylesheet" href="assets/css/request-notifications.css?v=2" />
     <link rel="stylesheet" href="assets/css/leaderboard.css?v=1" />
     <link rel="icon" type="image/png" sizes="32x32" href="assets/img/favicon-32x32.png">
@@ -192,9 +212,7 @@ if ($hasInitialRecordingTarget) {
             margin: 6px auto 8px;
         }
 
-        body.seo-landing-entry:not(.recording-loaded) #notation-scroll > .tabs,
-        body.seo-landing-entry:not(.recording-loaded) #notation-scroll > .tab-contents,
-        body.seo-landing-entry:not(.recording-loaded) #starter-browser {
+        body.seo-landing-entry:not(.recording-loaded) #notation-scroll > .tabs {
             display: none;
         }
     </style>
@@ -323,35 +341,14 @@ if ($hasInitialRecordingTarget) {
         <div class="notation" id="notation"><!--width needed for editmode pixel mapping -->
             <pre id="yubload" class="dlog">Youtube player loading, please wait ...</pre>
             <div id="notation-scroll" tabindex="-1">
-                <?php require __DIR__ . '/homepage.php'; ?>
+                <?php require is_file(__DIR__ . '/../phpfiles/homepage.php')
+                    ? __DIR__ . '/../phpfiles/homepage.php'
+                    : __DIR__ . '/phpfiles/homepage.php'; ?>
             </div>
         </div>
 
         <sidecontentbar>
             <div id="sidecontent" data-nosnippet>
-                <div class="homepage-sidecontent-copy">
-                    <div class="homepage-sidecontent-title">Practice Better</div>
-                    <ul class="homepage-sidecontent-list">
-                        <li>Clickable measures</li>
-                        <li>Score/part follows playback</li>
-                        <li>Switch recordings in place</li>
-                        <li>No YouTube ad breaks</li>
-                        <li>100% free</li>
-                    </ul>
-                    <div class="homepage-sidecontent-secondary">
-                        <ul class="homepage-sidecontent-list homepage-sidecontent-list-secondary">
-                            <li>Create a <a href="auth_login.php?provider=google">free account</a> to save history and favorites</li>
-                            <li>
-                                Share links to specific measures
-                                <div class="homepage-sidecontent-example">
-                                    <span class="homepage-sidecontent-example-prefix">ex:</span>
-                                    <a href="https://monkeywrenchdb.org/?metricArrId=5&recordingId=661&t=1086.2">Beethoven 5 - Trio - bass part</a>
-                                </div>
-                            </li>
-                        </ul>
-                    </div>
-                </div>
-
                 <div id="composer-toggle-wrapper">
                     <div id="composer-piece-name"></div>
                     <button class="mobile-only mobile-drawer-close" onclick="toggleMobileDrawer()"
@@ -407,7 +404,6 @@ if ($hasInitialRecordingTarget) {
             <div id="div2">
                 <pre></pre>
             </div>
-            <div id="div1"></div>
             <div id="div3">
                 <button id="saveok">Close</button><button id="save">Save</button>
                 <span>When the save button gives a (false) security error, select and save all text above as .js
@@ -445,11 +441,11 @@ if ($hasInitialRecordingTarget) {
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=12"></script>
     <script src="js/system-alignment.js?v=2"></script>
-    <script src="stripped-synpdf.js?v=376"></script>
+    <script src="stripped-synpdf.js?v=377"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=304"></script>
+    <script src="stripped-synpdf-extras.js?v=305"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
-    <script src="js/homepage.js?v=32"></script>
+    <script src="js/homepage.js?v=33"></script>
     <script src="js/player-pane.js?v=5"></script>
     <script>
         // Dark Mode: mobile menu toggle + desktop floating button, persisted in localStorage
@@ -536,6 +532,9 @@ if ($hasInitialRecordingTarget) {
             });
         }
     </script>
+    <?php if (!empty($mwPreviewEditorMode)): ?>
+    <script src="synpdf-editor-extension.js?v=19"></script>
+    <?php endif; ?>
 </body>
 
 </html>

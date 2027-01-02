@@ -70,7 +70,7 @@ test('a late part list cannot overwrite the next piece dropdown', async () => {
     assert.equal(h.dropdown.value, '819');
 });
 
-test('saving a part purges all recordings of its piece, including legacy dropdown URLs', () => {
+test('saving a part purges its metric JSON URLs', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-parts-purge-'));
     try {
         fs.copyFileSync(path.join(root, 'phpfiles/cloudflare_purge.php'), path.join(dir, 'helper.php'));
@@ -89,24 +89,14 @@ test('saving a part purges all recordings of its piece, including legacy dropdow
             require 'helper.php';
             $result = purgeMetricArrCache(819, 108, 2, [201, 202, 602]);
             $urls = array_merge(...$GLOBALS['batches']);
-            $GLOBALS['batches'] = [];
-            $largeResult = purgeMetricArrCache(819, 108, 2, range(201, 240));
-            echo json_encode(['result' => $result, 'urls' => $urls, 'largeResult' => $largeResult, 'batches' => $GLOBALS['batches']]);
+            echo json_encode(['result' => $result, 'urls' => $urls]);
         `;
         const run = spawnSync('php', ['-n', '-r', code], { cwd: dir, encoding: 'utf8' });
         assert.equal(run.status, 0, run.stderr);
-        const { result, urls, largeResult, batches } = JSON.parse(run.stdout);
+        const { result, urls } = JSON.parse(run.stdout);
         assert.equal(result.success, true);
-        for (const id of [201, 202, 602]) {
-            assert.ok(urls.includes(`https://example.test/get_recording_instruments.php?recordingId=${id}`));
-            assert.ok(urls.includes(`https://example.test/get_recording_instruments.php?recordingId=${id}&v=parts-2`));
-        }
-        assert.equal(urls.filter(url => url.includes('get_recording_instruments.php')).length, 6);
-        assert.ok(urls.includes('https://example.test/fetch_catalog.php'));
-        assert.equal(largeResult.success, true);
-        assert.ok(batches.length > 1);
-        assert.ok(batches.every(batch => batch.length <= 30));
-        assert.equal(batches.flat().filter(url => url.includes('get_recording_instruments.php')).length, 80);
+        assert.ok(urls.includes('https://example.test/data/metrics/819.json'));
+        assert.ok(urls.includes('https://example.test/data/metrics/819.json?v=2'));
     } finally {
         fs.rmSync(dir, { recursive: true, force: true });
     }

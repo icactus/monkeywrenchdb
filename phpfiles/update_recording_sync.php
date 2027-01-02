@@ -1,7 +1,7 @@
 <?php
 require_once 'config.php';
 require_once 'cloudflare_purge.php';
-require_once 'static_recordings.php';
+require_once __DIR__ . '/library_cache.php';
 require_once __DIR__ . '/recording_sync_contributions.php';
 
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
@@ -191,10 +191,10 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         }
     }
 
-    $recordingsPath = writePieceRecordingsJson($mysqli, $piece_id);
-    if (!$recordingsPath) {
-        die('Updated database but failed to rewrite static recordings JSON for piece_id ' . $piece_id);
-    }
+    $webroot = !empty($_SERVER['DOCUMENT_ROOT'])
+        ? rtrim($_SERVER['DOCUMENT_ROOT'], '/')
+        : (is_dir(__DIR__ . '/../public_html') ? __DIR__ . '/../public_html' : dirname(__DIR__));
+    mwLibraryRefresh($mysqli, $piece_id, $webroot);
 
     $purgeResult = purgePieceRecordingsCache($piece_id);
     if (!$purgeResult['success']) {

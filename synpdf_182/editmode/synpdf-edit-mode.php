@@ -30,9 +30,9 @@ $mwEditCsrfToken = mwCsrfToken();
     <link rel="stylesheet" href="exception-review.css?v=7">
     <script src="part-pdf-queue.js?v=27" defer></script>
     <script src="auto-barline-detection.js?v=14" defer></script>
-    <link rel="icon" type="image/png" sizes="32x32" href="../favicon-32x32.png">
-    <script src="jquery.min.js"></script>
-    <script src="pdf.min.js"></script>
+    <link rel="icon" type="image/png" sizes="32x32" href="/assets/img/favicon-32x32.png">
+    <script src="/jquery.min.js"></script>
+    <script src="/pdf.min.js"></script>
 
     <?php
     $ortJsVer = file_exists('vendor/onnxruntime/ort.wasm.min.js') ? filemtime('vendor/onnxruntime/ort.wasm.min.js') : time();
@@ -87,7 +87,8 @@ $mwEditCsrfToken = mwCsrfToken();
             modelUrl: <?php echo json_encode('../models/rest-digit-cnn.onnx?v=' . ($restDigitCnnOnnxVer ?: time())); ?>,
             presenceModelUrl: <?php echo $mmrPresenceCnnOnnxVer > 0 ? json_encode('../models/mmr-presence-cnn.onnx?v=' . $mmrPresenceCnnOnnxVer) : 'null'; ?>,
             wasmRoot: <?php echo json_encode($onnxWasmRoot); ?>,
-            wasmWorkers: 2
+            wasmWorkers: 2,
+            ortWasmScriptUrl: <?php echo json_encode($ortWasmScriptUrl); ?>
         };
         window.DivisiCnnOnnxConfig = {
             enabled: <?php echo $divisiCnnEnabled ? 'true' : 'false'; ?>,
@@ -107,12 +108,14 @@ $mwEditCsrfToken = mwCsrfToken();
         };
     </script>
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
+    <script src="onnx-runtime-helpers.js?v=1"></script>
+    <script src="staff-geometry.js?v=1"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=12"></script>
-    <script src="synpdf-edit-mode.js?v=130"></script>
+    <script src="synpdf-edit-mode.js?v=131"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
-    <script src="multimeasure-rest-detect.js?v=14"></script>
+    <script src="multimeasure-rest-detect.js?v=15"></script>
     <script src="edit-mode-tools.js?v=<?php echo $editModeToolsVer; ?>"></script>
     <script src="part-jump-editor.js?v=10" defer></script>
     <script src="part-count-check.js?v=10" defer></script>
@@ -1165,7 +1168,7 @@ $mwEditCsrfToken = mwCsrfToken();
                 <tr><th scope="row">Alt-click in Q mode</th><td>Link a measure across two lines. Alt-click the barline at the end of the first line. Alt-click it again to undo.</td></tr>
                 <tr><th scope="row">Shift-click in Q mode / S</th><td>Split a multimeasure rest.</td></tr>
                 <tr><th scope="row">t, then click</th><td>Mark a printed TACET for training and clear its virtual splits. Use s to enter the count. Repeat t and click to remove the label and keep the count.</td></tr>
-                <tr><th scope="row">W</th><td>Draw a missing staff by clicking its top-left and bottom-right corners.</td></tr>
+                <tr><th scope="row">W</th><td>Click the top-left and bottom-right corners of a staff or group of staves. The CNN detects interior barlines within your box.</td></tr>
                 <tr><th scope="row">$</th><td>Click anywhere within the five printed lines to add a missed staff or refit a detected staff.</td></tr>
                 <tr><th scope="row">X</th><td>Click inside a detected staff to remove it and its barlines.</td></tr>
                 <tr><th scope="row">Y</th><td>Refit staff geometry. Drag across staves or systems to merge them using the starting system’s barlines. Ctrl-click a system to merge the whole page.</td></tr>

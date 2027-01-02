@@ -59,9 +59,9 @@ test('preview timing and video overrides survive official metadata refreshes', a
 });
 
 test('both player shells load the shared library before recording selection', () => {
-    for (const file of ['index.php', 'preview-editor.php']) {
-        const html = fs.readFileSync(require('node:path').join(__dirname, '..', file), 'utf8');
-        const library = html.indexOf('src="js/library-data.js?');
-        assert.ok(library >= 0 && library < html.indexOf('src="stripped-synpdf-extras.js?'), file);
-    }
+    const html = fs.readFileSync(require('node:path').join(__dirname, '..', 'index.php'), 'utf8');
+    const library = html.indexOf('src="js/library-data.js?');
+    assert.ok(library >= 0 && library < html.indexOf('src="stripped-synpdf-extras.js?'), 'index.php');
+    const preview = fs.readFileSync(require('node:path').join(__dirname, '..', 'preview-editor.php'), 'utf8');
+    assert.match(preview, /require __DIR__ \. '\/index\.php';/);
 });

@@ -3,6 +3,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import math
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +23,9 @@ SPEC.loader.exec_module(DESKEW)
 WORKER_SPEC = importlib.util.spec_from_file_location('skew_queue_worker', ROOT / 'scripts/process-pdf-queue.py')
 WORKER = importlib.util.module_from_spec(WORKER_SPEC)
 WORKER_SPEC.loader.exec_module(WORKER)
+COMPRESS_SPEC = importlib.util.spec_from_file_location('pdf_compress', ROOT / 'scripts/compress-pdf-low-memory.py')
+COMPRESS = importlib.util.module_from_spec(COMPRESS_SPEC)
+COMPRESS_SPEC.loader.exec_module(COMPRESS)
 
 
 def score_fixture(path, angles=(1.7, -1.3, 0)):
@@ -149,6 +153,23 @@ class DeskewTests(unittest.TestCase):
     def convert(self, source=None, output=None, **kwargs):
         with contextlib.redirect_stdout(io.StringIO()):
             return DESKEW.deskew(source or self.source, output or self.output, **kwargs)
+
+    def assert_compressed_scan_matches(self, hd, compressed):
+        # The queue renders rotated Form XObjects in horizontal bands and
+        # upscales these low-DPI grayscale fixtures before applying the
+        # clean-paper threshold. Derive every expected pixel from the master.
+        self.assertEqual(hd.rect, compressed.rect)
+        fitz.TOOLS.store_shrink(100)
+        scale = hd.get_images()[0][2] / hd.rect.width
+        gray = COMPRESS.render_banded_gray(hd, scale, hd.number + 1)
+        size = (4000, math.ceil(4000 * hd.rect.height / hd.rect.width))
+        threshold = COMPRESS.choose_multibit_threshold(gray)
+        expected = COMPRESS._threshold_gray_image(gray.resize(size, Image.Resampling.LANCZOS), threshold)
+        image = compressed.parent.extract_image(compressed.get_images()[0][0])
+        actual = Image.open(io.BytesIO(image['image'])).convert('1')
+        self.assertEqual(actual.size, size)
+        self.assertIsNone(ImageChops.difference(expected, actual).getbbox(),
+                          'Compressed pixels must come from the corrected HD master.')
 
     def test_both_tilt_directions_correct_without_rasterizing_or_clipping_scans(self):
         original = self.source.read_bytes()
@@ -380,13 +401,9 @@ class DeskewTests(unittest.TestCase):
         self.assertEqual((job / 'hd.pdf').read_bytes(), raw)
         self.assertEqual(item['original_sha256'], hashlib.sha256((job / 'deskewed.pdf').read_bytes()).hexdigest())
         with fitz.open(job / 'deskewed.pdf') as master, fitz.open(job / 'optimized.pdf') as optimized:
+            self.assertEqual(len(master), len(optimized))
             for hd, compressed in zip(master, optimized):
-                self.assertEqual(hd.rect, compressed.rect)
-                pix = hd.get_pixmap(matrix=fitz.Matrix(hd.get_images()[0][2] / hd.rect.width, hd.get_images()[0][2] / hd.rect.width), colorspace=fitz.csGRAY)
-                expected = Image.frombytes('L', [pix.width, pix.height], pix.samples).convert('1', dither=Image.Dither.NONE)
-                actual = Image.open(io.BytesIO(optimized.extract_image(compressed.get_images()[0][0])['image'])).convert('1')
-                self.assertEqual(actual.size, expected.size)
-                self.assertIsNone(ImageChops.difference(expected, actual).getbbox())
+                self.assert_compressed_scan_matches(hd, compressed)
 
     def test_queue_compresses_corrected_master_and_retries_from_the_upload(self):
         queue = self.root / 'queue'
@@ -409,14 +426,10 @@ class DeskewTests(unittest.TestCase):
             self.assertFalse(list(job.glob('.mw-*.pdf')))
             self.assertEqual(item['original_sha256'], hashlib.sha256((job / 'deskewed.pdf').read_bytes()).hexdigest())
             with fitz.open(job / 'deskewed.pdf') as master, fitz.open(job / 'optimized.pdf') as optimized:
+                self.assertEqual(len(master), len(optimized))
                 for hd, compressed in zip(master, optimized):
-                    self.assertEqual(hd.rect, compressed.rect)
+                    self.assert_compressed_scan_matches(hd, compressed)
                     self.assertAlmostEqual(DESKEW.staff_angle(hd), 0, delta=.15)
-                    pix = hd.get_pixmap(matrix=fitz.Matrix(hd.get_images()[0][2] / hd.rect.width, hd.get_images()[0][2] / hd.rect.width), colorspace=fitz.csGRAY)
-                    expected = Image.frombytes('L', [pix.width, pix.height], pix.samples).convert('1', dither=Image.Dither.NONE)
-                    actual = Image.open(io.BytesIO(optimized.extract_image(compressed.get_images()[0][0])['image'])).convert('1')
-                    self.assertEqual(actual.size, expected.size)
-                    self.assertIsNone(ImageChops.difference(expected, actual).getbbox(), 'Compressed pixels must come from the corrected HD master.')
             if not attempt:
                 item['status'] = 'processing'  # Simulate interrupted work with outputs left behind.
                 (job / 'item.json').write_text(json.dumps(item))

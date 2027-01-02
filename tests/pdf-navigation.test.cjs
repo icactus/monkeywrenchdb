@@ -92,8 +92,8 @@ function setup({ twoUp = false, paused = false, measures, storage = new Map() } 
         pauseer$$module$synpdf() {},
         isSwitchingRecording: false, blockTime2x: false
     });
-    vm.runInContext(section('Wijzer$$module$synpdf.prototype.time2x =', 'Wijzer$$module$synpdf.prototype.changeTimesKeyb ='), context);
-    vm.runInContext(section('Wijzer$$module$synpdf.prototype.setTmargin =', 'Wijzer$$module$synpdf.prototype.compCountIn ='), context);
+    vm.runInContext(section('Wijzer$$module$synpdf.prototype.time2x =', 'Wijzer$$module$synpdf.prototype.setTmargin ='), context);
+    vm.runInContext(section('Wijzer$$module$synpdf.prototype.setTmargin =', 'function DummyPlayer$$module$synpdf('), context);
     vm.runInContext(section('function doeRol$$module$synpdf(', 'function knip$$module$synpdf('), context);
     vm.runInContext(alignmentSource, context);
     context.initScoreSettings();

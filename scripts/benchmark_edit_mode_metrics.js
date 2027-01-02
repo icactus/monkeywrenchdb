@@ -1,5 +1,5 @@
 (async()=>{
- pdfjsLib.GlobalWorkerOptions.workerSrc='/synpdf_182/editmode/pdf.worker.min.js';
+ pdfjsLib.GlobalWorkerOptions.workerSrc='/pdf.worker.min.js';
  const config=window.metricsBenchmarkConfig;
  const sources=await Promise.all(['/__baseline_metrics.js','/synpdf_182/editmode/synpdf-edit-mode.js'].map(async u=>(await fetch(u)).text()));
  const detectorBlocks=sources.map(s=>s.slice(s.indexOf('function drawRes$$module$synpdf('),s.indexOf('function maatStrepen$$module$synpdf(')));

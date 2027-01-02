@@ -8,6 +8,7 @@ const path = require('node:path');
 test('Add Piece accepts Bach (composer 0) and identifies missing or invalid form fields', t => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'mw-add-piece-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    fs.copyFileSync(path.join(__dirname, '../phpfiles/bootstrap.php'), path.join(dir, 'bootstrap.php'));
     fs.copyFileSync(path.join(__dirname, '../phpfiles/pieces-addnew.php'), path.join(dir, 'pieces-addnew.php'));
     // Stop at the prepared statement so the test never connects to a database.
     fs.writeFileSync(path.join(dir, 'config.php'), `<?php
@@ -15,6 +16,7 @@ test('Add Piece accepts Bach (composer 0) and identifies missing or invalid form
         function mysqli_set_charset($db, $charset) {}
         class mysqli {
             public $connect_error = null;
+            function set_charset($charset) {}
             function prepare($sql) { return $this; }
             function bind_param($types, ...$values) { exit(json_encode(['bound' => $values])); }
         }

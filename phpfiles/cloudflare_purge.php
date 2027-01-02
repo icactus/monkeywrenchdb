@@ -109,58 +109,20 @@ function purgeMetricJsonCache(int $metricArrId): array
     return purgeCloudflareCache([$url, $url . '?v=2']);
 }
 
-/** Purge a metric array and its related metadata endpoints. */
+/** Purge a metric array's legacy static JSON URLs. */
 function purgeMetricArrCache(int $metricArrId, int $pieceId, int $instrumentId, array $recordingIds = []): array
 {
-    $baseUrl = SITE_BASE_URL;
-    if ($baseUrl === '') {
-        return ['success' => false, 'message' => 'Cloudflare purge skipped: SITE_BASE_URL is empty'];
-    }
-
-    $urlsToPurge = [
-        // Direct metric arr endpoints
-        "{$baseUrl}/fetchrecordings_data.php?metricArrId={$metricArrId}",
-        "{$baseUrl}/get_new_instrument_data.php?metricId={$metricArrId}",
-
-        // Static JSON file
-        "{$baseUrl}/data/metrics/{$metricArrId}.json",
-        "{$baseUrl}/data/metrics/{$metricArrId}.json?v=2",
-
-        // Pieces list (will include this metric_arr in parts)
-        "{$baseUrl}/fetch_pieces.php?instrumentIds={$instrumentId}",
-        "{$baseUrl}/fetch_catalog.php",
-        "{$baseUrl}/fetchinstruments_data.php",
-    ];
-
-    // Every recording of this piece shares its available parts. Purge both
-    // existing clients' URLs and the new URL that bypasses old browser entries.
-    foreach (array_unique(array_map('intval', $recordingIds)) as $recordingId) {
-        if ($recordingId <= 0) continue;
-        $url = "{$baseUrl}/get_recording_instruments.php?recordingId={$recordingId}";
-        $urlsToPurge[] = $url;
-        $urlsToPurge[] = $url . '&v=parts-2';
-    }
-
-    return purgeCloudflareCache($urlsToPurge);
+    return purgeMetricJsonCache($metricArrId);
 }
 
 /**
- * Purge cache for the static recording metadata for a piece.
+ * Piece recordings are now served from content-hashed immutable library cache assets.
+ * Retained as a no-op helper for callers.
  *
- * @param int $pieceId The piece_id to purge
+ * @param int $pieceId The piece_id
  * @return array Result with 'success' boolean and 'message' string
  */
 function purgePieceRecordingsCache(int $pieceId): array
 {
-    $baseUrl = SITE_BASE_URL;
-    if ($baseUrl === '') {
-        return ['success' => false, 'message' => 'Cloudflare purge skipped: SITE_BASE_URL is empty'];
-    }
-
-    $urlsToPurge = [
-        "{$baseUrl}/data/recordings/by-piece/{$pieceId}.json",
-        "{$baseUrl}/fetchrecordings_data.php?pieceId={$pieceId}",
-    ];
-
-    return purgeCloudflareCache($urlsToPurge);
+    return ['success' => true, 'message' => 'Skipped: piece recordings are served from immutable library cache'];
 }

@@ -7,7 +7,6 @@ $fixture = sys_get_temp_dir() . '/mw-library-' . bin2hex(random_bytes(6));
 mkdir($fixture, 0700); mkdir($fixture . '/phpfiles');
 define('MW_LIBRARY_CACHE_DIR', $fixture . '/phpfiles/cache/library');
 require_once $root . '/phpfiles/library_cache.php';
-require_once $root . '/phpfiles/static_recordings.php';
 mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
 $admin = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
 $database = 'mw_library_test_' . bin2hex(random_bytes(6));
@@ -56,7 +55,7 @@ try {
     checkLibrary(!in_array(3, array_column($publicCatalog['pieces'], 'piece_id'), true), 'Tutorial preparation is absent from the library catalog.');
     checkLibrary(mwLibraryBuildPiece($db, 3, $fixture) === null, 'Direct publication cannot create a public tutorial snapshot.');
     checkLibrary(mwLibraryRefresh($db, 3, $fixture) === $first, 'Saving tutorial recordings or barlines keeps the public index unchanged.');
-    require_once $root . '/piece_landing_helpers.php';
+    require_once $root . '/phpfiles/piece_landing_helpers.php';
     checkLibrary(!in_array(3, array_column(mwGetPieceLandingCandidates($db), 'piece_id'), true), 'Tutorial preparation has no public landing page or sitemap entry.');
     $piece = mwLibraryReadSnapshot($first['pieces'][1], $fixture);
     checkLibrary($piece['composer_last'] === 'Dvořák', 'Preserve international metadata.');
@@ -66,7 +65,7 @@ try {
     $oldTimes = $piece['recordings'][0]['times_url']; $oldMetrics = $piece['parts'][0]['metric_url'];
     $oldBytes = file_get_contents($fixture . '/' . $oldTimes);
     $db->query("UPDATE recordings SET times_arr_data = '[{\"t\":5,\"mix\":0}]', offset_js = 4 WHERE recording_id = 91");
-    checkLibrary(writePieceRecordingsJson($db, 1, $fixture) !== null, 'Normal recording saves refresh the library through the shared writer.');
+    checkLibrary(mwLibraryRefresh($db, 1, $fixture) !== null, 'Normal recording saves refresh the library snapshot.');
     $second = mwLibraryReadIndex();
     $changed = mwLibraryReadSnapshot($second['pieces'][1], $fixture);
     checkLibrary($changed['recordings'][0]['times_url'] !== $oldTimes, 'Timing edits receive a new immutable path.');
@@ -92,7 +91,7 @@ try {
     catch (JsonException $e) { checkLibrary(mwLibraryReadIndex() === $third, 'Failed publication retains the last complete index.'); }
     $db->query("UPDATE metric_arr SET metric_arr_data = '[1000,{\"x\":2}]' WHERE metric_arr_id = 42");
     // Reader HTTP server has no configuration and no mysqli extension at all.
-    foreach (['library-manifest.php', 'fetch_catalog.php', 'fetchrecordings_data.php', 'get_recording_instruments.php'] as $name) copy($root . '/' . $name, $fixture . '/' . $name);
+    copy($root . '/library-manifest.php', $fixture . '/library-manifest.php');
     copy($root . '/phpfiles/library_cache.php', $fixture . '/phpfiles/library_cache.php');
     $socket = stream_socket_server('tcp://127.0.0.1:0'); $address = stream_socket_get_name($socket, false); fclose($socket);
     $port = (int) substr(strrchr($address, ':'), 1);
@@ -103,9 +102,9 @@ try {
     preg_match('/^ETag: (.+)\r?$/mi', $headers, $match); $etag = trim($match[1]);
     checkLibrary(libraryRequest($port, 'library-manifest.php?pieceId=1', 'GET', $etag)[0] === 304, 'GET manifests support conditional revalidation.');
     checkLibrary(libraryRequest($port, 'library-manifest.php?pieceId=1', 'POST', $etag)[0] === 200, 'POST freshness checks bypass cached GET responses.');
-    foreach (['fetch_catalog.php', 'get_recording_instruments.php?recordingId=91', 'fetchrecordings_data.php?metricArrId=42'] as $route) {
+    foreach (['library-manifest.php', 'library-manifest.php?recordingId=91', 'library-manifest.php?metricArrId=42'] as $route) {
         [$status, , $body] = libraryRequest($port, $route);
-        checkLibrary($status === 200 && is_array(json_decode($body, true)), 'Legacy metadata reads work with no database configuration or extension: ' . $route);
+        checkLibrary($status === 200 && is_array(json_decode($body, true)), 'Manifest metadata reads work with no database configuration or extension: ' . $route);
     }
     checkLibrary(libraryRequest($port, 'library-manifest.php?pieceId=999')[0] === 404, 'Unknown IDs do not trigger a database fallback.');
     proc_terminate($server); proc_close($server); $server = null;
@@ -198,7 +197,6 @@ try {
     copy($root . '/session_config.php', $fixture . '/public/session_config.php');
     copy($root . '/phpfiles/yubsync_access.php', $fixture . '/phpfiles/yubsync_access.php');
     copy($root . '/synpdf_182/editmode/get_parts.php', $fixture . '/public/editmode/get_parts.php');
-    copy($root . '/fetch_pieces.php', $fixture . '/fetch_pieces.php');
     copy($fixture . '/phpfiles/config.php', $fixture . '/phpfiles/read_only_user_config.php');
     $adminSid = bin2hex(random_bytes(16));
     file_put_contents($fixture . '/public/sessions/sess_' . $adminSid, 'user_id|i:1;user_role|s:5:"admin";');
@@ -210,9 +208,6 @@ try {
     checkLibrary($status === 200 && array_column($editorParts, 'part_id') === [39, ...$scoreOrder]
         && $editorParts[1]['label'] === 'Violin 1 & 2' && $editorParts[1]['suggested_pdf'] === '2-105.pdf',
         'The editor follows score order and keeps the combined violin PDF tied to its existing ID.');
-    [$status, , $body] = libraryRequest($port, 'fetch_pieces.php?instrumentIds=5,98,99,100,101,105');
-    checkLibrary($status === 200 && array_column(json_decode($body, true)['pieces'][0]['parts'], 'instrument_id') === $scoreOrder,
-        'Legacy instrument-filtered results list the strings in score order.');
 
     $db->query('UPDATE pieces SET solo_instrument_id = 101 WHERE piece_id = 2');
     $solo = mwLibraryBuildPiece($db, 2, $fixture);
@@ -280,10 +275,6 @@ try {
     [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=4', 'GET', null, null, $adminCookie);
     checkLibrary($status === 200 && array_column(json_decode($body, true), 'part_id') === $expectedOrchOrder,
         'Edit Mode part loader sorts full orchestral parts in score order and leads with Full Score.');
-    [$status, , $body] = libraryRequest($port, 'fetch_pieces.php?instrumentIds=' . implode(',', $orchIds));
-    $orchLegacyParts = array_column(json_decode($body, true)['pieces'], 'parts', 'piece_id')[4];
-    checkLibrary($status === 200 && array_column($orchLegacyParts, 'instrument_id') === $expectedOrchOrder,
-        'Legacy fetch_pieces endpoint sorts full orchestral parts in score order and leads with Full Score.');
 
     $operaPiece = mwLibraryBuildPiece($db, 5, $fixture);
     checkLibrary(array_column($operaPiece['parts'], 'instrument_id') === [82, 49, 1],

@@ -1,32 +1,34 @@
 <?php
 header('Content-Type: application/xml; charset=utf-8');
 
-require_once __DIR__ . '/piece_landing_helpers.php';
-
-if (file_exists(__DIR__ . '/../phpfiles/read_only_user_config.php')) {
-    require_once __DIR__ . '/../phpfiles/read_only_user_config.php';
-} else {
-    require_once __DIR__ . '/phpfiles/read_only_user_config.php';
-}
+require_once is_file(__DIR__ . '/../phpfiles/piece_landing_helpers.php')
+    ? __DIR__ . '/../phpfiles/piece_landing_helpers.php'
+    : __DIR__ . '/phpfiles/piece_landing_helpers.php';
 
 $baseUrl = mwGetBaseUrl();
 $urls = [
     $baseUrl . '/',
 ];
 
-mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+$candidates = mwGetPieceLandingCandidatesFromCache(__DIR__);
+if ($candidates === null) {
+    require_once is_file(__DIR__ . '/../phpfiles/bootstrap.php')
+        ? __DIR__ . '/../phpfiles/bootstrap.php'
+        : __DIR__ . '/phpfiles/bootstrap.php';
 
-try {
-    $conn = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
-    $conn->set_charset('utf8mb4');
-
-    foreach (mwGetPieceLandingCandidates($conn) as $piece) {
-        $urls[] = $baseUrl . $piece['piece_path'];
+    mysqli_report(MYSQLI_REPORT_ERROR | MYSQLI_REPORT_STRICT);
+    try {
+        $conn = mwConnectDb(true, __DIR__);
+        $candidates = mwGetPieceLandingCandidates($conn);
+        $conn->close();
+    } catch (Throwable $e) {
+        error_log('sitemap.php error: ' . $e->getMessage());
+        $candidates = [];
     }
+}
 
-    $conn->close();
-} catch (Throwable $e) {
-    error_log('sitemap.php error: ' . $e->getMessage());
+foreach ($candidates as $piece) {
+    $urls[] = $baseUrl . $piece['piece_path'];
 }
 
 echo "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";

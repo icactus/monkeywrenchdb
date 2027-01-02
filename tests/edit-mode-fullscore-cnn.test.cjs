@@ -4,6 +4,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 
+const onnxHelpersSource = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/onnx-runtime-helpers.js'), 'utf8');
+const staffGeomSource = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/staff-geometry.js'), 'utf8');
 const fsDetectSource = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/fullscore-cnn-detect.js'), 'utf8');
 const erSource = fs.readFileSync(path.join(__dirname, '../synpdf_182/editmode/exception-review.js'), 'utf8');
 
@@ -14,6 +16,8 @@ function loadFullScoreModule() {
     });
     ctx.self = ctx;
     ctx.window = ctx;
+    vm.runInContext(onnxHelpersSource, ctx);
+    vm.runInContext(staffGeomSource, ctx);
     vm.runInContext(fsDetectSource, ctx);
     return ctx.SynpdfFullScoreCnn;
 }

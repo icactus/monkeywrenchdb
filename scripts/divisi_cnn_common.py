@@ -6,6 +6,7 @@ synpdf_182/editmode/barline-detect-v2.js and barline-patch-cnn-runtime.js.
 """
 
 import numpy as np
+from ml_common.score_geometry import bilinear_sample_ink, interp_staff_at_x
 
 BARLINE_BANDS = (36, 24, 36)  # 96 rows total: upper(36) + gap(24) + lower(36)
 BARLINE_H = sum(BARLINE_BANDS)
@@ -21,18 +22,6 @@ MMR_W = 96
 MMR_BANDS = (22, 16, 26, 16, 16)  # above-upper, upper, full-gap, lower, below-lower
 
 
-def interp_staff_at_x(staff, x):
-    """Linearly interpolate (top, bot, sp) for a fitted member staff at horizontal coordinate x."""
-    x1 = float(staff["x1"])
-    x2 = float(staff["x2"])
-    t = (float(x) - x1) / (x2 - x1) if abs(x2 - x1) > 1e-6 else 0.0
-    t = max(0.0, min(1.0, t))
-    top = float(staff["ltop"]) + t * (float(staff["rtop"]) - float(staff["ltop"]))
-    bot = float(staff["lbot"]) + t * (float(staff["rbot"]) - float(staff["lbot"]))
-    sp = max(2.0, (bot - top) / 4.0)
-    return top, bot, sp
-
-
 def estimate_pair_slope(upper, lower):
     """Estimate local page slope dy/dx (radians/ratio) from the two member staves."""
     slopes = []
@@ -45,31 +34,6 @@ def estimate_pair_slope(upper, lower):
         return 0.0
     slope = float(np.mean(slopes))
     return max(-0.08, min(0.08, slope))
-
-
-def bilinear_sample_ink(gray, sx, sy):
-    """Vectorized bilinear sample of normalized ink (255 - gray) / 255.0 with white (0.0 ink) out-of-bounds."""
-    gh, gw = gray.shape
-    x0 = np.floor(sx).astype(np.int32)
-    y0 = np.floor(sy).astype(np.int32)
-    fx = (sx - x0).astype(np.float32)
-    fy = (sy - y0).astype(np.float32)
-
-    def fetch(xi, yi):
-        valid = (xi >= 0) & (xi < gw) & (yi >= 0) & (yi < gh)
-        xc = np.clip(xi, 0, gw - 1)
-        yc = np.clip(yi, 0, gh - 1)
-        vals = gray[yc, xc].astype(np.float32)
-        return np.where(valid, vals, 255.0)
-
-    v00 = fetch(x0, y0)
-    v01 = fetch(x0 + 1, y0)
-    v10 = fetch(x0, y0 + 1)
-    v11 = fetch(x0 + 1, y0 + 1)
-    top = v00 + (v01 - v00) * fx
-    bot = v10 + (v11 - v10) * fx
-    val = top + (bot - top) * fy
-    return np.clip((255.0 - val) / 255.0, 0.0, 1.0).astype(np.float32)
 
 
 def extract_3band_patch(gray, x_center, upper, lower, out_w=BARLINE_W, x_left_sp=1.5, x_right_sp=1.5,

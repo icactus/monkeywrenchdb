@@ -178,7 +178,7 @@ try {
     // The router supplies trusted session identities; the page must still check DB roles.
     file_put_contents("$fixture/session_config.php", '<?php // Fixture session is supplied by the router.');
     file_put_contents("$fixture/phpfiles/cloudflare_purge.php", '<?php function purgePieceRecordingsCache($id) { return ["success" => true]; }');
-    file_put_contents("$fixture/phpfiles/static_recordings.php", '<?php function writePieceRecordingsJson($db, $id) { return "fixture"; }');
+    file_put_contents("$fixture/phpfiles/library_cache.php", '<?php function mwLibraryRefresh($db, $id, $root) { return []; }');
     file_put_contents("$fixture/router.php", '<?php require __DIR__ . "/phpfiles/config.php"; if ($_SERVER["REQUEST_URI"] === "/ready") { echo "ready"; return; } ' .
         'if (str_starts_with($_SERVER["REQUEST_URI"], "/leaderboard")) { ' .
         '$_SESSION = str_contains($_SERVER["REQUEST_URI"], "guest") ? [] : ["user_id" => (str_contains($_SERVER["REQUEST_URI"], "forged") || str_contains($_SERVER["REQUEST_URI"], "regular")) ? 2 : 1, "user_role" => str_contains($_SERVER["REQUEST_URI"], "regular") ? "user" : "admin"]; ' .

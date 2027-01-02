@@ -110,9 +110,7 @@ function mwResolvePieceLandingBySlug(mysqli $conn, string $slug): ?array
             continue;
         }
 
-        require_once is_file(__DIR__ . '/../phpfiles/metric-arr-functions.php')
-            ? __DIR__ . '/../phpfiles/metric-arr-functions.php'
-            : __DIR__ . '/phpfiles/metric-arr-functions.php';
+        require_once __DIR__ . '/metric-arr-functions.php';
 
         $metricStmt = $conn->prepare("
             SELECT
@@ -164,6 +162,92 @@ function mwResolvePieceLandingBySlug(mysqli $conn, string $slug): ?array
             'instrument_id' => (int) $metricRow['instrument_id'],
             'instrument_name' => $metricRow['instrument_name'],
             'edition_label' => $metricRow['edition_label'],
+            'recording_id' => (int) $recordingRow['recording_id'],
+        ];
+    }
+
+    return null;
+}
+
+function mwGetPieceLandingCandidatesFromCache(?string $webRoot = null): ?array
+{
+    require_once __DIR__ . '/library_cache.php';
+    $manifest = mwLibraryManifest([], $webRoot);
+    if (!$manifest || empty($manifest['url'])) {
+        return null;
+    }
+    $catalog = mwLibraryReadSnapshot($manifest['url'], $webRoot);
+    if (!is_array($catalog) || !isset($catalog['pieces']) || !is_array($catalog['pieces'])) {
+        return null;
+    }
+
+    $rows = [];
+    foreach ($catalog['pieces'] as $piece) {
+        if (empty($piece['parts']) || (int) ($piece['recording_count'] ?? 0) <= 0) {
+            continue;
+        }
+        $pieceName = (string) ($piece['piece_name'] ?? '');
+        if (strcasecmp($pieceName, 'bachsuite1-tutorial') === 0) {
+            continue;
+        }
+        $composerLast = (string) ($piece['composer_last'] ?? '');
+        $rows[] = [
+            'piece_id' => (int) $piece['piece_id'],
+            'piece_name' => $pieceName,
+            'composer_last' => $composerLast,
+            'piece_slug' => mwBuildPieceSlug($composerLast, $pieceName),
+            'piece_path' => mwBuildPiecePath($composerLast, $pieceName),
+        ];
+    }
+
+    usort($rows, static function (array $a, array $b): int {
+        return strcasecmp($a['composer_last'], $b['composer_last'])
+            ?: strcasecmp($a['piece_name'], $b['piece_name'])
+            ?: ($a['piece_id'] <=> $b['piece_id']);
+    });
+
+    return $rows;
+}
+
+function mwResolvePieceLandingBySlugFromCache(string $slug, ?string $webRoot = null): ?array
+{
+    $slug = trim($slug, "/ \t\n\r\0\x0B");
+    if ($slug === '') {
+        return null;
+    }
+    $candidates = mwGetPieceLandingCandidatesFromCache($webRoot);
+    if ($candidates === null) {
+        return null;
+    }
+
+    foreach ($candidates as $piece) {
+        if ($piece['piece_slug'] !== $slug) {
+            continue;
+        }
+        $manifest = mwLibraryManifest(['pieceId' => $piece['piece_id']], $webRoot);
+        if (!$manifest || empty($manifest['url'])) {
+            return null;
+        }
+        $snapshot = mwLibraryReadSnapshot($manifest['url'], $webRoot);
+        if (!is_array($snapshot) || empty($snapshot['parts']) || empty($snapshot['recordings'])) {
+            return null;
+        }
+        $metricRow = $snapshot['parts'][0];
+        $recordings = $snapshot['recordings'];
+        usort($recordings, static fn(array $a, array $b): int => ((int) $a['recording_id']) <=> ((int) $b['recording_id']));
+        $recordingRow = $recordings[0];
+
+        return [
+            'piece_id' => $piece['piece_id'],
+            'piece_name' => $piece['piece_name'],
+            'composer_last' => $piece['composer_last'],
+            'piece_slug' => $piece['piece_slug'],
+            'piece_path' => $piece['piece_path'],
+            'piece_url' => mwGetBaseUrl() . $piece['piece_path'],
+            'metric_arr_id' => (int) $metricRow['metric_arr_id'],
+            'instrument_id' => (int) $metricRow['instrument_id'],
+            'instrument_name' => (string) ($metricRow['instrument_name'] ?? ''),
+            'edition_label' => $metricRow['edition_label'] ?? null,
             'recording_id' => (int) $recordingRow['recording_id'],
         ];
     }

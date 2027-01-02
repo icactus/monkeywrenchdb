@@ -65,8 +65,27 @@
     if (typeof document === 'undefined') return;
 
     const get = name => window[name + '$$module$synpdf'];
+    const set = (name, value) => { window[name + '$$module$synpdf'] = value; };
     const notation = document.getElementById('notation');
     const status = document.getElementById('yubsync-progress-status');
+    function restoreSessionState(state, metrics) {
+        set('deMetriek', metrics); set('metric_arr', metrics);
+        window.yubsyncMetricContext.metrics = metrics;
+        set('deTijden', copy(state.times)); set('repMaten', copy(state.repeats));
+        set('offset', state.offset); set('lastSynced', state.lastSynced);
+        set('detix', state.detix); set('demix', state.demix);
+        get('opt').synbox = state.sync;
+        const synbox = document.getElementById('synbox');
+        if (synbox) synbox.checked = !!state.sync;
+        get('refreshMetricGeometry')();
+        get('msc_wz').cursorTime = state.cursor;
+        const box = get('deMaten')[state.demix];
+        get('msc_wz').maatloper.css(box ? { left: box.x, top: box.y, width: box.w, height: box.h } : { width: 0 });
+        get('msc_wz').showSyncInfo();
+        cancelAnimationFrame(get('msc_wz').__stm_raf || 0);
+        notation.scrollTop = state.scrollTop; notation.scrollLeft = state.scrollLeft;
+        window.scrollTo(state.windowX, state.windowY);
+    }
     let checkedContext = null, checkedKey = '', generation = 0, checkedGeneration = -1, pendingSeek = null;
     let suppressedKey = '', scheduled = false, freshVideo = false;
     let lastSavedKey = '', lastSavedPayload = '', recoveryFailed = false;
@@ -122,12 +141,20 @@
             return true;
         } catch (_) { message('Progress could not be saved in this browser. Keep this page open and try again.'); return false; }
     }
+    function applyRestoredState(state, metrics, editor) {
+        if (window.YubSyncLiveEdit?.restoreProgress) {
+            window.YubSyncLiveEdit.restoreProgress(state, metrics, editor);
+            return;
+        }
+        if (editor) throw new Error('Only the superuser can restore unsaved score corrections. Sign in with that account to continue.');
+        restoreSessionState(state, metrics);
+    }
     function resume(saved) {
         const width = get('deMetriek')[0], scale = width / saved.metrics[0];
         const metrics = scaleMetrics(saved.metrics, width);
         const editor = saved.editor ? { baseline: scaleMetrics(saved.editor.baseline, width), lineage: saved.editor.lineage } : null;
         const state = { ...saved, scrollTop: saved.scrollTop * scale, scrollLeft: saved.scrollLeft * scale, windowX: 0, windowY: 0 };
-        window.YubSyncLiveEdit.restoreProgress(state, metrics, editor);
+        applyRestoredState(state, metrics, editor);
         const player = get('elmed');
         player.pauseVideo();
         player.seekTo(saved.mediaTime, true);
@@ -141,8 +168,8 @@
     }
     function startVideo() {
         // Timings belong to a video; score corrections can be reused with another one.
-        const editor = window.YubSyncLiveEdit.exportProgress();
-        window.YubSyncLiveEdit.restoreProgress({ times: [], repeats: [], offset: 0, lastSynced: -1,
+        const editor = window.YubSyncLiveEdit?.exportProgress() ?? null;
+        applyRestoredState({ times: [], repeats: [], offset: 0, lastSynced: -1,
             detix: -1, demix: -1, cursor: 0, sync: true, scrollTop: 0, scrollLeft: 0,
             windowX: 0, windowY: 0 }, get('deMetriek'), editor);
         // Restoring a blank timeline resets scrollTop. Reapply the first system

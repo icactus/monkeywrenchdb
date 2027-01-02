@@ -46,7 +46,7 @@ if (isset($options['config'])) {
 if (isset($options['config']) && !defined('MW_LIBRARY_CACHE_DIR')) {
     define('MW_LIBRARY_CACHE_DIR', dirname(realpath($options['config'])) . '/cache/library');
 }
-require_once $root . '/phpfiles/static_recordings.php';
+require_once $root . '/phpfiles/library_cache.php';
 
 $conn = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
 if ($conn->connect_error) {
@@ -60,14 +60,11 @@ $pieceIdFilter = isset($options['piece-id']) ? (int) $options['piece-id'] : null
 // --- Ensure directories exist ---
 $metricsDir = $webroot . '/data/metrics';
 $timesDir = $webroot . '/data/times';
-$recordingsDir = $webroot . '/data/recordings/by-piece';
 
 if (!is_dir($metricsDir))
     mkdir($metricsDir, 0755, true);
 if (!is_dir($timesDir))
     mkdir($timesDir, 0755, true);
-if (!is_dir($recordingsDir))
-    mkdir($recordingsDir, 0755, true);
 
 // --- Normalize metric_arr: strip cs to [first, last], round to 1 decimal ---
 function normalizeMetricArr($jsonStr)
@@ -172,40 +169,8 @@ echo "  Done: $countTimes files written, $errorsTimes errors.\n\n";
 // --- Export lightweight recordings by piece ---
 echo "Exporting recordings by piece...\n";
 $pieceIds = [];
-if ($pieceIdFilter > 0) {
-    $pieceIds[] = $pieceIdFilter;
-} elseif ($recordingIdFilter > 0) {
-    $pieceStmt = $conn->prepare("SELECT DISTINCT piece_id FROM recordings WHERE recording_id = ?");
-    $pieceStmt->bind_param('i', $recordingIdFilter);
-    $pieceStmt->execute();
-    $pieceResult = $pieceStmt->get_result();
-    while ($row = $pieceResult->fetch_assoc()) {
-        $pieceIds[] = (int) $row['piece_id'];
-    }
-    $pieceStmt->close();
-} else {
-    $pieceResult = $conn->query("SELECT DISTINCT piece_id FROM recordings ORDER BY piece_id ASC");
-    while ($row = $pieceResult->fetch_assoc()) {
-        $pieceIds[] = (int) $row['piece_id'];
-    }
-}
-
-$countRecordings = 0;
-$errorsRecordings = 0;
-foreach ($pieceIds as $pieceId) {
-    $path = writePieceRecordingsJson($conn, $pieceId, $webroot, false);
-    if ($path === null) {
-        echo "  ERROR writing recordings JSON for piece_id {$pieceId}\n";
-        $errorsRecordings++;
-    } else {
-        $countRecordings++;
-    }
-}
-echo "  Done: $countRecordings files written, $errorsRecordings errors.\n\n";
-
 mwLibraryRefresh($conn, null, $webroot);
 $conn->close();
 echo "Export complete.\n";
 echo "Metrics: $metricsDir/ ($countMetrics files)\n";
 echo "Times:   $timesDir/ ($countTimes files)\n";
-echo "Recordings: $recordingsDir/ ($countRecordings files)\n";

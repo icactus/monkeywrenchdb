@@ -5,6 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const folder = path.join(__dirname, '../synpdf_182/editmode');
+const onnxHelpersSource = fs.readFileSync(path.join(folder, 'onnx-runtime-helpers.js'), 'utf8');
+const staffGeomSource = fs.readFileSync(path.join(folder, 'staff-geometry.js'), 'utf8');
 const runtimeSource = fs.readFileSync(path.join(folder, 'barline-patch-cnn-runtime.js'), 'utf8');
 const mmrSource = fs.readFileSync(path.join(folder, 'multimeasure-rest-detect.js'), 'utf8');
 const fullScoreSource = fs.readFileSync(path.join(folder, 'fullscore-cnn-detect.js'), 'utf8');
@@ -172,6 +174,8 @@ test('MultimeasureRestDetect, FullScoreCnn, and DivisiCnn release workers and se
         console: { log() {}, warn() {}, error() {} }
     });
     context.window = context;
+    vm.runInContext(onnxHelpersSource, context);
+    vm.runInContext(staffGeomSource, context);
     vm.runInContext(mmrSource, context);
     vm.runInContext(fullScoreSource, context);
     vm.runInContext(divisiSource, context);
@@ -526,6 +530,8 @@ test('ONNX inference explicitly disposes input and output tensors in main thread
         console: { log() {}, warn() {}, error() {} }
     });
     context.window = context;
+    vm.runInContext(onnxHelpersSource, context);
+    vm.runInContext(staffGeomSource, context);
     vm.runInContext(fullScoreSource, context);
 
     const probs = await context.SynpdfFullScoreCnn.predictBreaksAsync(new Float32Array(96 * 64), 1);

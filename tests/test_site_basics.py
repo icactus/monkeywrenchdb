@@ -15,7 +15,9 @@ _CATALOG = None
 def catalog():
     global _CATALOG
     if _CATALOG is None:
-        _CATALOG = php_json("fetch_catalog.php")
+        manifest = php_json("library-manifest.php")
+        asset = ROOT / manifest["url"]
+        _CATALOG = json.loads(asset.read_text(encoding="utf-8"))
     return _CATALOG
 
 
@@ -78,7 +80,8 @@ class CatalogLiveTests(unittest.TestCase):
         names = self.catalog["instruments"]
         self.assertEqual(len(names), len(set(names)))
         self.assertTrue(all(name.strip() for name in names))
-        again = php_json("fetch_catalog.php")["instruments"]
+        manifest = php_json("library-manifest.php")
+        again = json.loads((ROOT / manifest["url"]).read_text(encoding="utf-8"))["instruments"]
         self.assertEqual(names, again)
 
     def test_instruments_exclude_scores(self):
@@ -86,80 +89,21 @@ class CatalogLiveTests(unittest.TestCase):
             self.assertNotIn("score", name.lower())
 
     def test_never_embeds_sync_payloads(self):
-        raw = subprocess.run(["php", "fetch_catalog.php"], cwd=ROOT,
-                             capture_output=True, text=True, timeout=120).stdout
+        manifest = php_json("library-manifest.php")
+        raw = (ROOT / manifest["url"]).read_text(encoding="utf-8")
         self.assertNotIn("metric_arr_data", raw)
         self.assertNotIn("times_arr_data", raw)
         self.assertLess(len(raw), 512 * 1024)
 
-    def test_recording_count_matches_recordings_endpoint(self):
+    def test_recording_count_matches_piece_snapshot(self):
         piece = next(p for p in self.catalog["pieces"] if p["recording_count"] > 0)
-        rows = php_json("fetchrecordings_data.php", {"pieceId": piece["piece_id"]})
-        rows = rows if isinstance(rows, list) else rows.get("recordings", [])
-        self.assertEqual(len(rows), piece["recording_count"])
-
-
-class RecordingsEndpointTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not db_available():
-            raise unittest.SkipTest("local database unavailable")
-
-    def test_missing_params_returns_error(self):
-        data = php_json("fetchrecordings_data.php")
-        self.assertIn("error", data)
-
-    def test_unknown_piece_returns_empty_list(self):
-        self.assertEqual(php_json("fetchrecordings_data.php", {"pieceId": 999999}), [])
-
-    def test_valid_piece_returns_metadata_only(self):
-        cat = catalog()
-        piece = next(p for p in cat["pieces"] if p["recording_count"] > 0)
-        data = php_json("fetchrecordings_data.php", {"pieceId": piece["piece_id"]})
-        rows = data if isinstance(data, list) else data["recordings"]
-        self.assertGreater(len(rows), 0)
-        for row in rows:
+        manifest = php_json("library-manifest.php", {"pieceId": piece["piece_id"]})
+        snap = json.loads((ROOT / manifest["url"]).read_text(encoding="utf-8"))
+        self.assertEqual(len(snap["recordings"]), piece["recording_count"])
+        for row in snap["recordings"]:
             self.assertIn("recording_id", row)
             self.assertNotIn("times_arr_data", row)
             self.assertNotIn("metric_arr_data", row)
-
-
-class PieceSearchEndpointTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not db_available():
-            raise unittest.SkipTest("local database unavailable")
-        cat = catalog()
-        cls.instrument_id = cat["pieces"][0]["parts"][0]["instrument_id"]
-
-    def test_empty_instrument_ids_returns_empty_list(self):
-        self.assertEqual(php_json("fetch_pieces.php"), [])
-
-    def test_garbage_instrument_ids_returns_empty_list(self):
-        self.assertEqual(php_json("fetch_pieces.php", {"instrumentIds": "abc"}), [])
-
-    def test_valid_instrument_returns_playable_rows(self):
-        data = php_json("fetch_pieces.php", {"instrumentIds": str(self.instrument_id)})
-        rows = data if isinstance(data, list) else data.get("pieces", [])
-        self.assertGreater(len(rows), 0)
-        for row in rows:
-            self.assertIn("piece_id", row)
-            self.assertIn("metric_arr_id", row)
-            self.assertGreater(len(row["parts"]), 0)
-            self.assertIn("instrument_name", row["parts"][0])
-            self.assertGreaterEqual(int(row.get("total_recordings_value", 0)), 0)
-
-
-class InstrumentsEndpointTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        if not db_available():
-            raise unittest.SkipTest("local database unavailable")
-
-    def test_instrument_groups_shape(self):
-        data = php_json("fetchinstruments_data.php")
-        groups = data if isinstance(data, list) else list(data.values())
-        self.assertGreater(len(groups), 0)
 
 
 class CatalogHttpHeadersTests(unittest.TestCase):
@@ -190,13 +134,13 @@ class CatalogHttpHeadersTests(unittest.TestCase):
 
     def test_catalog_serves_json_with_revalidation(self):
         with urllib.request.urlopen(
-                "http://127.0.0.1:%d/fetch_catalog.php" % self.port, timeout=60) as res:
+                "http://127.0.0.1:%d/library-manifest.php" % self.port, timeout=60) as res:
             self.assertIn("application/json", res.headers.get("Content-Type", ""))
             cache = res.headers.get("Cache-Control", "")
             self.assertIn("no-cache", cache)
             self.assertIn("must-revalidate", cache)
             body = json.load(res)
-        self.assertIn("pieces", body)
+        self.assertIn("url", body)
 
 
 class HomepageWiringTests(unittest.TestCase):
@@ -212,7 +156,7 @@ class HomepageWiringTests(unittest.TestCase):
                 self.assertEqual(bool(re.search(r'<body[^>]*initial-recording-target', page.stdout)), bool(extra))
 
     def test_homepage_php_provides_every_id_the_js_expects(self):
-        php = self.src("homepage.php")
+        php = self.src("phpfiles/homepage.php")
         for name in set(re.findall(r"\$\('([a-z-]+)'\)", self.src("js/homepage.js"))):
             self.assertIn('id="study-%s"' % name, php, "study-" + name)
 

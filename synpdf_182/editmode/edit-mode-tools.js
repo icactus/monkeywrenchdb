@@ -77,7 +77,6 @@ function clearExclusiveModeState() {
     if (divisiStatus) divisiStatus.hidden = true;
     WisActive = false;
     startPoint = null;
-    endPoint = null;
     exactBoundariesMode = false;
     hideSplitSelectionBox();
     hideYSelectionBox();
@@ -2339,7 +2338,6 @@ document.addEventListener('keydown', function (event) {
             } else {
                 // Clear points if already active
                 startPoint = null;
-                endPoint = null;
             }
             break;
         case 'w':
@@ -2583,143 +2581,88 @@ function handleWCxs(event) {
 
 
 let startPoint = null;
-let endPoint = null;
-let exactBoundariesMode = false; // true = use exact clicked points, false = auto-adjust to staff lines
+let exactBoundariesMode = false;
 
 function editCxsGroups$$module$synpdf(event) {
-    var point = getNotationPoint(event);
-
-    if (!startPoint) {
-        startPoint = {
-            x: point.x,
-            y: Math.round(point.y),
-        };
-    } else {
-        endPoint = {
-            x: point.x,
-            y: Math.round(point.y),
-            shiftKey: event.shiftKey  // Track if shift was held for snapping
-        };
-        console.log(startPoint.y, endPoint.y, 'shift:', endPoint.shiftKey);
-        let cxsBxsData = MetricStore.getMetricData() || [];
-
-        let pagenum = parseInt(document.getElementById('pagenum').value);
-        if (pagenum < 0 || pagenum >= cxsBxsData.length) {
-            alert('Invalid page number');
-            return;
-        }
-        const beforePartJumps = typeof SynpdfPartJumps !== 'undefined' && cxsBxsData?.[1]?.partJumps &&
-            (SynpdfPartJumps.hasValidJumps ? SynpdfPartJumps.hasValidJumps(cxsBxsData) : true)
-            ? MetricStore.getMetricData() : null;
-
-        if (!cxsBxsData[pagenum].cxs) {
-            cxsBxsData[pagenum].cxs = [];
-        }
-        if (!cxsBxsData[pagenum].bxs) {
-            cxsBxsData[pagenum].bxs = [];
-        }
-
-        let overlappingGroupsIndexes = [];
-
-        for (let j = 0; j < cxsBxsData[pagenum].cxs.length; j++) {
-            let cs_group = cxsBxsData[pagenum].cxs[j].cs;
-            let midX = Math.round((startPoint.x + endPoint.x) / 2);
-            let hitBounds = getSystemHitBounds(pagenum, j, cs_group, midX);
-
-            if (hitBounds.bottom >= startPoint.y && hitBounds.top <= endPoint.y) {
-                overlappingGroupsIndexes.push(j);
-            }
-        }
-
-        // Remove overlapping cxs and bxs groups
-        for (let i = overlappingGroupsIndexes.length - 1; i >= 0; i--) {
-            let index = overlappingGroupsIndexes[i];
-            cxsBxsData[pagenum].cxs.splice(index, 1);
-            cxsBxsData[pagenum].bxs.splice(index, 1);
-        }
-
-        // Auto-detect barlines for the new system
-        var newBarlines = [];
-        var optimizedCs = null;
-
-        try {
-            if (window.detectBarlinesInRect) {
-                const modeInfo = exactBoundariesMode ? " (exact boundaries)" : " (auto-adjust)";
-                console.log("Auto-detecting barlines for w-mode..." + modeInfo + (endPoint.shiftKey ? " (with snapping)" : ""));
-                var res = window.detectBarlinesInRect(startPoint.y, endPoint.y, startPoint.x, endPoint.x, endPoint.shiftKey);
-
-                // Handle new return format (Object) vs old (Array)
-                if (res && res.barlines) {
-                    newBarlines = res.barlines;
-                    // Only use optimized CS if NOT in exact boundaries mode
-                    if (!exactBoundariesMode) {
-                        optimizedCs = res.cs;
-                    }
-                    console.log("Auto-detection finished. Found: " + newBarlines.length);
-                    console.log("Optimized CS: " + (exactBoundariesMode ? "skipped (exact mode)" : JSON.stringify(optimizedCs)));
-                } else if (Array.isArray(res)) {
-                    newBarlines = res; // Fallback for safety
-                }
-            } else {
-                console.log("window.detectBarlinesInRect not found.");
-            }
-        } catch (e) {
-            console.error("Auto-detection failed:", e);
-        }
-
-        // In exact boundaries mode, always use raw click coordinates
-        var finalCs = [startPoint.y, endPoint.y]; // Default: exact clicked points
-
-        if (!exactBoundariesMode && optimizedCs && optimizedCs.length === 5) {
-            finalCs = optimizedCs; // Use optimized staff line positions
-        }
-
-        cxsBxsData[pagenum].cxs.push({
-            cs: finalCs,
-            csl: finalCs.slice(),
-            csr: finalCs.slice(),
-            xs: { x1: startPoint.x, x2: endPoint.x }
-        });
-
-        // If detection returned lines, use them. Otherwise fallback to start/end.
-        if (newBarlines && newBarlines.length > 0) {
-            cxsBxsData[pagenum].bxs.push(newBarlines);
-        } else {
-            cxsBxsData[pagenum].bxs.push([startPoint.x, endPoint.x]);
-        }
-
-        let oldCxsOrder = [...cxsBxsData[pagenum].cxs];
-        cxsBxsData[pagenum].cxs.sort((a, b) => getSystemSortTop(a) - getSystemSortTop(b));
-        let newBxsOrder = [];
-        for (let i = 0; i < cxsBxsData[pagenum].cxs.length; i++) {
-            let oldIndex = oldCxsOrder.indexOf(cxsBxsData[pagenum].cxs[i]);
-            newBxsOrder[i] = cxsBxsData[pagenum].bxs[oldIndex];
-        }
-        cxsBxsData[pagenum].bxs = newBxsOrder;
-
-        if (beforePartJumps) {
-            try {
-                SynpdfPartJumps.rebase(beforePartJumps, cxsBxsData);
-            } catch (error) {
-                startPoint = null;
-                endPoint = null;
-                alert(error.message);
-                return;
-            }
-        }
-        MetricStore.setMetricData(cxsBxsData, { clone: false });
-        if (typeof document !== 'undefined' && typeof document.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
-            document.dispatchEvent(new CustomEvent('synpdf:part-jumps-changed'));
-        }
-        console.log("System saved to localStorage.");
-
-        // Reset the start and end points
-        startPoint = null;
-        endPoint = null;
-
-        // Auto-refresh execution
-        requestRefresh();
+    if (staffAddInProgress) return;
+    const point = getNotationPoint(event);
+    const pageNumber = getDisplayedPageNumber();
+    const canvas = getCurrentPageCanvas();
+    if (!startPoint || startPoint.pageNumber !== pageNumber || startPoint.canvas !== canvas) {
+        startPoint = { x: point.x, y: Math.round(point.y), pageNumber, canvas };
+        return;
     }
+    const start = startPoint;
+    startPoint = null;
+    const metrics = MetricStore.getMetricData();
+    const page = metrics?.[pageNumber];
+    const image = getCurrentPageImageData();
+    if (!page || !image) return;
+
+    const top = Math.min(start.y, Math.round(point.y));
+    const bottom = Math.max(start.y, Math.round(point.y));
+    const xs = { x1: Math.min(start.x, point.x), x2: Math.max(start.x, point.x) };
+    if (bottom <= top || xs.x2 <= xs.x1) return;
+    const cs = exactBoundariesMode ? [top, bottom] : getDrawnStaffLines(image, top, bottom, event.shiftKey);
+    const system = { cs, csl: cs.slice(), csr: cs.slice(), xs };
+    const midX = Math.round((xs.x1 + xs.x2) / 2);
+    let index = page.cxs.length;
+    let removeCount = 0;
+    for (let i = 0; i < page.cxs.length; i++) {
+        const bounds = getSystemHitBounds(pageNumber, i, page.cxs[i].cs, midX);
+        if (bounds.bottom < top) continue;
+        if (index === page.cxs.length) index = i;
+        if (bounds.top > bottom) break;
+        removeCount++;
+    }
+    return insertClickedStaff(metrics, pageNumber, system, image, { index, removeCount });
+}
+
+// Use the printed staves only for inference. W already specifies the grouping
+// and boundaries, so neither the pairing model nor the page layout can veto it.
+async function detectDrawnGroupBarlines(system, image) {
+    const score = window.SynpdfFullScoreCnn;
+    if (!score?.discoverFullScoreStaves) return null;
+    const { width, stride, pixelData } = image;
+    const { x1, x2 } = system.xs;
+    const top = system.cs[0], bottom = system.cs.at(-1);
+    const padding = Math.max(16, Math.round(width * 0.02));
+    const y0 = Math.max(0, Math.floor(top) - padding);
+    const height = Math.min(Math.floor(pixelData.length / stride), Math.ceil(bottom) + padding) - y0;
+    if (height <= 0) return null;
+    // Keep the page's horizontal coordinates and scale, but read only the
+    // selected strip. Padding lets the staff finder see the outermost lines.
+    const gray = new Uint8Array(width * height).fill(255);
+    const left = Math.max(0, Math.floor(x1)), right = Math.min(width, Math.ceil(x2) + 1);
+    for (let y = 0; y < height; y++) {
+        let src = (y0 + y) * stride + left * 4;
+        for (let x = left; x < right; x++, src += 4) {
+            gray[y * width + x] = (pixelData[src] * 77 + pixelData[src + 1] * 150 + pixelData[src + 2] * 29) >> 8;
+        }
+    }
+    const staves = score.discoverFullScoreStaves(gray, width, height).filter(staff => {
+        const center = y0 + (staff.ltop + staff.rtop + staff.lbot + staff.rbot) / 4;
+        return center >= top && center <= bottom;
+    });
+    if (staves.length < 2) return null;
+
+    const divisi = window.SynpdfDivisiCnn;
+    let result;
+    if (staves.length === 2 && divisi?.isAvailable()) {
+        result = await divisi.detectDivisiBarlinesCnnAsync(gray, width, height, staves[0], staves[1]);
+    } else if (score.isAvailable()) {
+        const group = await score.detectFullScoreGroupsAsync(gray, width, height, [staves], {
+            piano: window.SynpdfAutoBarlines?.isPiano?.()
+        });
+        result = { barlines: group.bxs[0], diagnostics: group.diagnostics[0], threshold: group.threshold };
+    }
+    if (!result?.barlines?.length) throw new Error('Group barline detection unavailable');
+    // Both detectors return their own endpoints. Keep only interior strokes.
+    return {
+        bars: normalizeDetectedSystemBarlines(system, result.barlines.slice(1, -1)),
+        diagnostics: result.diagnostics,
+        reviewThreshold: result.threshold
+    };
 }
 
 function requestRefresh(options) {
@@ -2991,24 +2934,6 @@ function expandSystemsToStaffItems(cxs, bxsGroups) {
     });
 }
 
-function isDarkAtColumn(pageImageData, x, y, threshold) {
-    var pixelData = pageImageData.pixelData;
-    var stride = pageImageData.stride;
-    var width = pageImageData.width;
-    var col = Math.round(x);
-    var row = Math.round(y);
-    if (row < 0 || col < 0 || col >= width) return false;
-
-    for (var driftX = -1; driftX <= 1; driftX++) {
-        var cx = col + driftX;
-        if (cx < 0 || cx >= width) continue;
-        var idx = row * stride + cx * 4;
-        if (idx < 0 || idx + 2 >= pixelData.length) continue;
-        var brightness = (pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2]) / 3;
-        if (brightness < threshold) return true;
-    }
-    return false;
-}
 
 function isDarkInVerticalBand(pageImageData, x, y, threshold, halfWidth, driftRadius) {
     var pixelData = pageImageData.pixelData;
@@ -3057,515 +2982,23 @@ function averageColumnBrightness(pageImageData, x, y1, y2) {
     return count ? sum / count : 255;
 }
 
-function detectFullScoreVerticalClusters(pageImageData, staffItems) {
-    var width = pageImageData.width;
-    var height = Math.floor(pageImageData.pixelData.length / pageImageData.stride);
-    var dominantSp = staffItems.reduce(function (maxSp, item) {
-        return Math.max(maxSp, getSystemEstimatedSpatium(item.system));
-    }, 8);
-    var threshold = 170;
-    var maxHole = Math.max(2, Math.round(0.75 * dominantSp));
-    var minDensity = 0.28;
-    var minSegmentHeight = Math.max(Math.round(10 * dominantSp), Math.round(height * 0.08));
-    var xTolerance = Math.max(2, Math.round(0.45 * dominantSp));
-    var maxWidth = Math.max(3, Math.round(0.75 * dominantSp));
-    var bandHalfWidth = Math.max(1, Math.round(0.28 * dominantSp));
-    var driftRadius = Math.max(1, Math.round(0.35 * dominantSp));
-    var segments = [];
-
-    for (var x = 1; x < width - 1; x++) {
-        var y = 0;
-        while (y < height) {
-            while (y < height && !isDarkInVerticalBand(pageImageData, x, y, threshold, bandHalfWidth, driftRadius)) {
-                y++;
-            }
-            if (y >= height) break;
-
-            var startY = y;
-            var lastDarkY = y;
-            var darkCount = 0;
-            while (y < height && (y - lastDarkY) <= maxHole) {
-                if (isDarkInVerticalBand(pageImageData, x, y, threshold, bandHalfWidth, driftRadius)) {
-                    darkCount++;
-                    lastDarkY = y;
-                }
-                y++;
-            }
-
-            var endY = lastDarkY;
-            var runHeight = endY - startY + 1;
-            var density = darkCount / Math.max(1, runHeight);
-            if (runHeight >= minSegmentHeight && density >= minDensity) {
-                segments.push({
-                    x: x,
-                    y1: startY,
-                    y2: endY,
-                    height: runHeight,
-                    density: density
-                });
-            }
-        }
-    }
-
-    if (!segments.length) return [];
-
-    segments.sort(function (a, b) { return a.x - b.x || a.y1 - b.y1; });
-    var clusters = [];
-    var current = {
-        segments: [segments[0]],
-        xMin: segments[0].x,
-        xMax: segments[0].x
-    };
-
-    for (var i = 1; i < segments.length; i++) {
-        if (segments[i].x - current.xMax <= xTolerance) {
-            current.segments.push(segments[i]);
-            current.xMax = segments[i].x;
-        } else {
-            clusters.push(current);
-            current = {
-                segments: [segments[i]],
-                xMin: segments[i].x,
-                xMax: segments[i].x
-            };
-        }
-    }
-    clusters.push(current);
-
-    return clusters.map(function (cluster) {
-        var weightedX = 0;
-        var weightSum = 0;
-        var yMin = Infinity;
-        var yMax = -Infinity;
-        var strongestSeg = null;
-        cluster.segments.forEach(function (seg) {
-            weightedX += seg.x * seg.height;
-            weightSum += seg.height;
-            if (seg.y1 < yMin) yMin = seg.y1;
-            if (seg.y2 > yMax) yMax = seg.y2;
-            if (!strongestSeg || seg.height > strongestSeg.height) strongestSeg = seg;
-        });
-
-        var centerX = Math.round(weightedX / Math.max(1, weightSum));
-        var support = [];
-        for (var si = 0; si < staffItems.length; si++) {
-            var item = staffItems[si];
-            var score = scoreClusterSupportForStaff({
-                x: centerX,
-                segments: cluster.segments
-            }, item);
-            if (score >= 0.72) {
-                support.push({ index: si, score: score });
-            }
-        }
-
-        var longestContiguousRun = support.length ? 1 : 0;
-        var currentRun = support.length ? 1 : 0;
-        support.sort(function (a, b) { return a.index - b.index; });
-        for (var si = 1; si < support.length; si++) {
-            if (support[si].index === support[si - 1].index + 1) {
-                currentRun++;
-                if (currentRun > longestContiguousRun) longestContiguousRun = currentRun;
-            } else {
-                currentRun = 1;
-            }
-        }
-
-        return {
-            x: centerX,
-            xMin: cluster.xMin,
-            xMax: cluster.xMax,
-            yMin: yMin,
-            yMax: yMax,
-            totalHeight: yMax - yMin + 1,
-            width: cluster.xMax - cluster.xMin + 1,
-            strongSupportCount: support.length,
-            longestContiguousRun: longestContiguousRun,
-            support: support,
-            supportIndices: support.map(function (entry) { return entry.index; }),
-            segments: cluster.segments
-        };
-    }).filter(function (cluster) {
-        return cluster.width <= maxWidth
-            && cluster.totalHeight >= minSegmentHeight
-            && cluster.supportIndices.length >= 2
-            && cluster.longestContiguousRun >= 2;
-    });
-}
 
 function getVerticalOverlapLength(y1, y2, targetTop, targetBottom) {
     return Math.max(0, Math.min(y2, targetBottom) - Math.max(y1, targetTop) + 1);
 }
 
-function getBestClusterSupportMetrics(cluster, item) {
-    var spatium = getSystemEstimatedSpatium(item.system);
-    var bounds = getSystemTopBottomAtX(item.system, cluster.x);
-    var targetTop = Math.round(bounds.top - 0.20 * spatium);
-    var targetBottom = Math.round(bounds.bottom + 0.20 * spatium);
-    var targetHeight = Math.max(1, targetBottom - targetTop + 1);
-    var edgeWindow = Math.max(2, Math.round(0.75 * spatium));
-    var topEdgeTop = Math.round(bounds.top - 0.35 * spatium);
-    var topEdgeBottom = topEdgeTop + edgeWindow - 1;
-    var bottomEdgeBottom = Math.round(bounds.bottom + 0.35 * spatium);
-    var bottomEdgeTop = bottomEdgeBottom - edgeWindow + 1;
-    var best = {
-        score: 0,
-        overlapRatio: 0,
-        segmentRatio: 0,
-        topTouch: 0,
-        bottomTouch: 0,
-        edgeCoverage: 0,
-        segmentHeight: 0
-    };
 
-    for (var i = 0; i < cluster.segments.length; i++) {
-        var seg = cluster.segments[i];
-        var overlap = getVerticalOverlapLength(seg.y1, seg.y2, targetTop, targetBottom);
-        if (overlap <= 0) continue;
 
-        var overlapRatio = overlap / targetHeight;
-        var segmentRatio = seg.height / targetHeight;
-        var topTouch = getVerticalOverlapLength(seg.y1, seg.y2, topEdgeTop, topEdgeBottom) / edgeWindow;
-        var bottomTouch = getVerticalOverlapLength(seg.y1, seg.y2, bottomEdgeTop, bottomEdgeBottom) / edgeWindow;
-        var edgeCoverage = Math.min(topTouch, bottomTouch);
-        var score = overlapRatio * 0.50 + Math.min(1, segmentRatio) * 0.15 + edgeCoverage * 0.35;
 
-        // Short aligned stems can overlap part of a staff, but they usually do not
-        // reach both outer staff edges the way a true barline does.
-        if (topTouch < 0.20 || bottomTouch < 0.20) {
-            score = Math.min(score, 0.54);
-        } else if (topTouch < 0.45 || bottomTouch < 0.45) {
-            score *= 0.85;
-        }
 
-        if (score > best.score) {
-            best = {
-                score: score,
-                overlapRatio: overlapRatio,
-                segmentRatio: segmentRatio,
-                topTouch: topTouch,
-                bottomTouch: bottomTouch,
-                edgeCoverage: edgeCoverage,
-                segmentHeight: seg.height
-            };
-        }
-    }
 
-    return best;
-}
 
-function scoreClusterSupportForStaff(cluster, item) {
-    return getBestClusterSupportMetrics(cluster, item).score;
-}
 
-function annotateFullScoreClusters(clusters, staffItems) {
-    return clusters.map(function (cluster) {
-        var support = [];
-        for (var i = 0; i < staffItems.length; i++) {
-            var score = scoreClusterSupportForStaff(cluster, staffItems[i]);
-            if (score >= 0.72) {
-                support.push({ index: i, score: score });
-            }
-        }
-        cluster.support = support;
-        cluster.supportIndices = support.map(function (s) { return s.index; });
-        cluster.strongSupportCount = support.length;
-        return cluster;
-    });
-}
 
-function getClusterSupportScore(cluster, staffIndex) {
-    if (!cluster || !Array.isArray(cluster.support)) return 0;
-    for (var i = 0; i < cluster.support.length; i++) {
-        if (cluster.support[i].index === staffIndex) {
-            return cluster.support[i].score || 0;
-        }
-    }
-    return 0;
-}
 
-function shouldMergeAdjacentFullScoreStaffsFromSegments(indexA, indexB, annotatedClusters, staffItems) {
-    var shared = 0;
-    var sharedStrong = 0;
-    var countA = 0;
-    var countB = 0;
 
-    for (var i = 0; i < annotatedClusters.length; i++) {
-        var cluster = annotatedClusters[i];
-        if ((cluster.strongSupportCount || 0) < 2) continue;
-        var scoreA = getClusterSupportScore(cluster, indexA);
-        var scoreB = getClusterSupportScore(cluster, indexB);
-        var hasA = scoreA >= 0.55;
-        var hasB = scoreB >= 0.55;
-        if (hasA) countA++;
-        if (hasB) countB++;
-        if (hasA && hasB) {
-            shared++;
-            if (Math.min(scoreA, scoreB) >= 0.72) {
-                sharedStrong++;
-            }
-        }
-    }
 
-    if (shared < 2) return false;
-    var ratio = shared / Math.max(1, Math.min(countA, countB));
-    if (ratio < 0.18) return false;
-    if (sharedStrong < 1 && shared < 3) return false;
 
-    var upper = staffItems[indexA].system;
-    var lower = staffItems[indexB].system;
-    var sampleX = Math.round((Math.max(upper.xs.x1, lower.xs.x1) + Math.min(upper.xs.x2, lower.xs.x2)) / 2);
-    var upperBounds = getSystemTopBottomAtX(upper, sampleX);
-    var lowerBounds = getSystemTopBottomAtX(lower, sampleX);
-    var dominantSp = Math.max(getSystemEstimatedSpatium(upper), getSystemEstimatedSpatium(lower), 4);
-    var gapSp = (lowerBounds.top - upperBounds.bottom) / dominantSp;
-    if (gapSp < -0.75 || gapSp > 18.0) return false;
-
-    return true;
-}
-
-function buildFullScoreBxsFromSegments(group, annotatedClusters, mergedSystem) {
-    return buildFullScoreBxsFromSegmentsWithDebug(group, annotatedClusters, mergedSystem, null);
-}
-
-function buildFullScoreBxsFromSegmentsWithDebug(group, annotatedClusters, mergedSystem, debugCollector) {
-    var dominantSp = group.reduce(function (maxSp, item) {
-        return Math.max(maxSp, getSystemEstimatedSpatium(item.system));
-    }, 4);
-
-    if (group.length === 1) {
-        if (debugCollector) {
-            debugCollector.push({
-                x: Math.round(mergedSystem.xs.x1),
-                decision: 'anchor_start',
-                groupSize: group.length
-            });
-            debugCollector.push({
-                x: Math.round(mergedSystem.xs.x2),
-                decision: 'anchor_end',
-                groupSize: group.length
-            });
-        }
-        return [
-            Math.round(mergedSystem.xs.x1),
-            Math.round(mergedSystem.xs.x2)
-        ];
-    }
-
-    var accepted = [Math.round(mergedSystem.xs.x1)];
-    if (debugCollector) {
-        debugCollector.push({
-            x: Math.round(mergedSystem.xs.x1),
-            decision: 'anchor_start',
-            groupSize: group.length
-        });
-    }
-
-    annotatedClusters.forEach(function (cluster) {
-        var entry = debugCollector ? {
-            x: Math.round(cluster.x),
-            strongSupportCount: cluster.strongSupportCount || 0,
-            supportIndices: Array.isArray(cluster.supportIndices) ? cluster.supportIndices.slice() : [],
-            groupSize: group.length
-        } : null;
-        if ((cluster.strongSupportCount || 0) < 2) {
-            if (entry) {
-                entry.decision = 'reject_not_multistaff';
-                debugCollector.push(entry);
-            }
-            return;
-        }
-        var supportedCount = 0;
-        var supportedStrong = 0;
-        var supportIndices = [];
-        for (var gi = 0; gi < group.length; gi++) {
-            var supportScore = getClusterSupportScore(cluster, group[gi].groupIndex);
-            if (supportScore >= 0.55) {
-                supportedCount++;
-                supportIndices.push(gi);
-            }
-            if (supportScore >= 0.72) {
-                supportedStrong++;
-            }
-        }
-        var longestRun = 0;
-        var currentRun = 0;
-        for (var si = 0; si < supportIndices.length; si++) {
-            if (si === 0 || supportIndices[si] === supportIndices[si - 1] + 1) {
-                currentRun++;
-            } else {
-                currentRun = 1;
-            }
-            if (currentRun > longestRun) longestRun = currentRun;
-        }
-        var requiredSupport = Math.max(2, Math.min(5, Math.ceil(group.length * 0.6)));
-        var requiredRun = Math.max(2, Math.min(3, Math.ceil(group.length * 0.5)));
-        if (entry) {
-            entry.supportedCount = supportedCount;
-            entry.supportedStrong = supportedStrong;
-            entry.localSupportIndices = supportIndices.slice();
-            entry.longestRun = longestRun;
-            entry.requiredSupport = requiredSupport;
-            entry.requiredRun = requiredRun;
-        }
-        if (supportedCount < requiredSupport && longestRun < requiredRun) {
-            if (entry) {
-                entry.decision = 'reject_support';
-                debugCollector.push(entry);
-            }
-            return;
-        }
-        if (supportedStrong < 1) {
-            if (entry) {
-                entry.decision = 'reject_no_strong';
-                debugCollector.push(entry);
-            }
-            return;
-        }
-        accepted.push(cluster.x);
-        if (entry) {
-            entry.decision = 'accept';
-            debugCollector.push(entry);
-        }
-    });
-
-    accepted.push(Math.round(mergedSystem.xs.x2));
-    if (debugCollector) {
-        debugCollector.push({
-            x: Math.round(mergedSystem.xs.x2),
-            decision: 'anchor_end',
-            groupSize: group.length
-        });
-    }
-    return clusterBarlineXs(accepted, Math.max(3, Math.round(2.0 * dominantSp)));
-}
-
-function getInteriorBxsValues(bxs) {
-    if (!Array.isArray(bxs) || bxs.length <= 2) return [];
-    return bxs.slice(1, -1).map(function (x) { return Math.round(x); });
-}
-
-function countAlignedBarlines(bxsA, bxsB, tolerance) {
-    var barsA = getInteriorBxsValues(bxsA);
-    var barsB = getInteriorBxsValues(bxsB);
-    if (!barsA.length || !barsB.length) {
-        return {
-            shared: 0,
-            ratio: 0,
-            minCount: Math.min(barsA.length, barsB.length)
-        };
-    }
-
-    var used = new Set();
-    var shared = 0;
-    for (var i = 0; i < barsA.length; i++) {
-        var bestIndex = -1;
-        var bestDist = Infinity;
-        for (var j = 0; j < barsB.length; j++) {
-            if (used.has(j)) continue;
-            var dist = Math.abs(barsA[i] - barsB[j]);
-            if (dist <= tolerance && dist < bestDist) {
-                bestIndex = j;
-                bestDist = dist;
-            }
-        }
-        if (bestIndex >= 0) {
-            used.add(bestIndex);
-            shared++;
-        }
-    }
-
-    return {
-        shared: shared,
-        ratio: shared / Math.max(1, Math.min(barsA.length, barsB.length)),
-        minCount: Math.min(barsA.length, barsB.length)
-    };
-}
-
-function getGroupClusterXs(group, annotatedClusters) {
-    var indices = new Set(group.map(function (item) { return item.groupIndex; }));
-    var xs = [];
-    annotatedClusters.forEach(function (cluster) {
-        if ((cluster.strongSupportCount || 0) < 2) return;
-        var hit = false;
-        for (var i = 0; i < cluster.support.length; i++) {
-            if (indices.has(cluster.support[i].index)) {
-                hit = true;
-                break;
-            }
-        }
-        if (hit) xs.push(Math.round(cluster.x));
-    });
-    return clusterBarlineXs(xs, 4);
-}
-
-function countAlignedXs(xsA, xsB, tolerance) {
-    if (!Array.isArray(xsA) || !Array.isArray(xsB) || !xsA.length || !xsB.length) {
-        return { shared: 0, ratio: 0, minCount: Math.min(xsA ? xsA.length : 0, xsB ? xsB.length : 0) };
-    }
-
-    var used = new Set();
-    var shared = 0;
-    for (var i = 0; i < xsA.length; i++) {
-        var bestIndex = -1;
-        var bestDist = Infinity;
-        for (var j = 0; j < xsB.length; j++) {
-            if (used.has(j)) continue;
-            var dist = Math.abs(xsA[i] - xsB[j]);
-            if (dist <= tolerance && dist < bestDist) {
-                bestIndex = j;
-                bestDist = dist;
-            }
-        }
-        if (bestIndex >= 0) {
-            used.add(bestIndex);
-            shared++;
-        }
-    }
-
-    return {
-        shared: shared,
-        ratio: shared / Math.max(1, Math.min(xsA.length, xsB.length)),
-        minCount: Math.min(xsA.length, xsB.length)
-    };
-}
-
-function shouldMergeAdjacentFullScoreGroupsByBarlines(groupA, barsA, groupB, barsB, annotatedClusters) {
-    var dominantSp = Math.max(
-        groupA.reduce(function (maxSp, item) { return Math.max(maxSp, getSystemEstimatedSpatium(item.system)); }, 4),
-        groupB.reduce(function (maxSp, item) { return Math.max(maxSp, getSystemEstimatedSpatium(item.system)); }, 4)
-    );
-    var tolerance = Math.max(4, Math.round(0.6 * dominantSp));
-    var clusterXsA = getGroupClusterXs(groupA, annotatedClusters);
-    var clusterXsB = getGroupClusterXs(groupB, annotatedClusters);
-    var aligned = countAlignedXs(clusterXsA, clusterXsB, tolerance);
-    if (aligned.shared < 3 || aligned.ratio < 0.55) {
-        aligned = countAlignedBarlines(barsA, barsB, tolerance);
-    }
-    if (aligned.shared < 3) return false;
-    if (aligned.ratio < 0.55) return false;
-
-    var upper = groupA[groupA.length - 1].system;
-    var lower = groupB[0].system;
-    var sampleX = Math.round((Math.max(upper.xs.x1, lower.xs.x1) + Math.min(upper.xs.x2, lower.xs.x2)) / 2);
-    var upperBounds = getSystemTopBottomAtX(upper, sampleX);
-    var lowerBounds = getSystemTopBottomAtX(lower, sampleX);
-    var gapSp = (lowerBounds.top - upperBounds.bottom) / dominantSp;
-    if (gapSp < -0.75 || gapSp > 18.0) {
-        if (!(aligned.shared >= 4 && aligned.ratio >= 0.75 && gapSp <= 24.0)) {
-            return false;
-        }
-    }
-
-    return true;
-}
-
-function formatFullScoreMergeDecision(kind, indexA, indexB, details) {
-    return Object.assign({
-        kind: kind,
-        pair: [indexA, indexB]
-    }, details || {});
-}
 
 function emitFullScoreDebugReport(pagenum, debugInfo) {
     if (!debugInfo) return;
@@ -3654,194 +3087,10 @@ function getSystemVerticalEnvelope(system, sampleXs) {
     return { top: top, bottom: bottom };
 }
 
-function scoreRowDarkness(pixelData, stride, width, row, x0, x1) {
-    var y = Math.round(row);
-    if (y < 1) y = 1;
-    var dark = 0;
-    var samples = 0;
-    for (var x = Math.max(0, x0); x <= Math.min(width - 1, x1); x += 2) {
-        var isDark = false;
-        for (var dy = -1; dy <= 1; dy++) {
-            var sy = y + dy;
-            var idx = sy * stride + x * 4;
-            if (idx < 0 || idx + 2 >= pixelData.length) continue;
-            var bright = (pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2]) / 3;
-            if (bright < 150) {
-                isDark = true;
-                break;
-            }
-        }
-        samples++;
-        if (isDark) dark++;
-    }
-    return samples > 0 ? dark / samples : 0;
-}
 
-function fitLineThroughSamples(points, x1, x2) {
-    if (!Array.isArray(points) || !points.length) return null;
-    if (points.length === 1) {
-        return {
-            y1: points[0].y,
-            y2: points[0].y
-        };
-    }
 
-    var weightSum = 0;
-    var meanX = 0;
-    var meanY = 0;
-    for (var i = 0; i < points.length; i++) {
-        var weight = typeof points[i].weight === 'number' ? points[i].weight : 1;
-        weightSum += weight;
-        meanX += points[i].x * weight;
-        meanY += points[i].y * weight;
-    }
-    if (weightSum <= 0) return null;
-    meanX /= weightSum;
-    meanY /= weightSum;
 
-    var numerator = 0;
-    var denominator = 0;
-    for (var j = 0; j < points.length; j++) {
-        var pointWeight = typeof points[j].weight === 'number' ? points[j].weight : 1;
-        var dx = points[j].x - meanX;
-        numerator += pointWeight * dx * (points[j].y - meanY);
-        denominator += pointWeight * dx * dx;
-    }
 
-    var slope = denominator > 1e-6 ? numerator / denominator : 0;
-    var intercept = meanY - slope * meanX;
-    return {
-        y1: slope * x1 + intercept,
-        y2: slope * x2 + intercept
-    };
-}
-
-function findBestOuterBoundaryRow(pixelData, stride, width, centerX, seedY, spatium) {
-    var searchRadius = Math.max(4, Math.round(1.5 * spatium));
-    var bandHalfWidth = Math.max(12, Math.round(2.2 * spatium));
-    var maxRow = Math.floor(pixelData.length / stride) - 1;
-    var startRow = Math.max(2, Math.round(seedY - searchRadius));
-    var endRow = Math.min(maxRow - 2, Math.round(seedY + searchRadius));
-    var best = null;
-
-    for (var row = startRow; row <= endRow; row++) {
-        var darkness = scoreRowDarkness(pixelData, stride, width, row, centerX - bandHalfWidth, centerX + bandHalfWidth);
-        var distancePenalty = Math.abs(row - seedY) / Math.max(1, searchRadius);
-        var score = darkness - distancePenalty * 0.10;
-        if (!best || score > best.score) {
-            best = {
-                y: row,
-                score: score,
-                darkness: darkness
-            };
-        }
-    }
-
-    if (!best || best.darkness < 0.16) {
-        return {
-            y: Math.round(seedY),
-            score: 0
-        };
-    }
-
-    return best;
-}
-
-function buildPianoOuterBoxGeometry(system, pageImageData) {
-    if (!system || !pageImageData || !pageImageData.pixelData || !system.xs) {
-        return null;
-    }
-
-    var xs = system.xs || { x1: 0, x2: 0 };
-    var widthSpan = Math.max(1, xs.x2 - xs.x1);
-    var spatium = Math.max(4, getSystemEstimatedSpatium(system) || 8);
-    var sampleXs = [
-        Math.round(xs.x1 + widthSpan * 0.08),
-        Math.round(xs.x1 + widthSpan * 0.30),
-        Math.round(xs.x1 + widthSpan * 0.50),
-        Math.round(xs.x1 + widthSpan * 0.70),
-        Math.round(xs.x1 + widthSpan * 0.92)
-    ].map(function (probeX) {
-        return Math.max(xs.x1, Math.min(xs.x2, probeX));
-    });
-
-    var topPoints = [];
-    var bottomPoints = [];
-    sampleXs.forEach(function (probeX) {
-        var bounds = getSystemTopBottomAtX(system, probeX);
-        var topFit = findBestOuterBoundaryRow(pageImageData.pixelData, pageImageData.stride, pageImageData.width, probeX, bounds.top, spatium);
-        var bottomFit = findBestOuterBoundaryRow(pageImageData.pixelData, pageImageData.stride, pageImageData.width, probeX, bounds.bottom, spatium);
-        topPoints.push({ x: probeX, y: topFit.y, weight: Math.max(0.25, topFit.score + 0.25) });
-        bottomPoints.push({ x: probeX, y: bottomFit.y, weight: Math.max(0.25, bottomFit.score + 0.25) });
-    });
-
-    var topLine = fitLineThroughSamples(topPoints, xs.x1, xs.x2);
-    var bottomLine = fitLineThroughSamples(bottomPoints, xs.x1, xs.x2);
-    if (!topLine || !bottomLine) return null;
-
-    if (bottomLine.y1 - topLine.y1 < spatium * 6 || bottomLine.y2 - topLine.y2 < spatium * 6) {
-        return null;
-    }
-
-    return {
-        left: {
-            x: Math.round(xs.x1),
-            lines: [Math.round(topLine.y1), Math.round(bottomLine.y1)]
-        },
-        right: {
-            x: Math.round(xs.x2),
-            lines: [Math.round(topLine.y2), Math.round(bottomLine.y2)]
-        },
-        xs: {
-            x1: Math.round(xs.x1),
-            x2: Math.round(xs.x2)
-        }
-    };
-}
-
-function fitPianoSystemsOnPage(pageData, pageImageData) {
-    if (!pageData || !Array.isArray(pageData.cxs) || !pageData.cxs.length) {
-        return false;
-    }
-
-    var changed = false;
-    for (var i = 0; i < pageData.cxs.length; i++) {
-        var system = pageData.cxs[i];
-        if (!Array.isArray(system.cs) || system.cs.length !== 2) {
-            continue;
-        }
-        var xs = system.xs || { x1: 0, x2: 0 };
-        var probeX = Math.round((xs.x1 + xs.x2) / 2);
-        var probeBounds = getSystemTopBottomAtX(system, probeX);
-        var probeSpatium = Math.max(4, getSystemEstimatedSpatium(system) || 8);
-        var heightInSp = (probeBounds.bottom - probeBounds.top) / probeSpatium;
-        if (!isFinite(heightInSp) || heightInSp < 8.0 || heightInSp > 17.0) {
-            continue;
-        }
-
-        var fittedGeometry = buildPianoOuterBoxGeometry(system, pageImageData);
-        if (!fittedGeometry) continue;
-
-        var updatedSystem = applyRenderGeometryToSystem(cloneSystemForGeometrySeed(system), fittedGeometry, {
-            fixedXs: getSystemBoundaryXs(system, pageData.bxs && pageData.bxs[i])
-        });
-
-        var beforeTop = getSystemTopBottomAtX(system, system.xs.x1 || 0);
-        var beforeBottom = getSystemTopBottomAtX(system, system.xs.x2 || 0);
-        var afterTop = getSystemTopBottomAtX(updatedSystem, updatedSystem.xs.x1 || 0);
-        var afterBottom = getSystemTopBottomAtX(updatedSystem, updatedSystem.xs.x2 || 0);
-        if (Math.round(beforeTop.top) !== Math.round(afterTop.top) ||
-            Math.round(beforeTop.bottom) !== Math.round(afterTop.bottom) ||
-            Math.round(beforeBottom.top) !== Math.round(afterBottom.top) ||
-            Math.round(beforeBottom.bottom) !== Math.round(afterBottom.bottom)) {
-            changed = true;
-        }
-
-        pageData.cxs[i] = updatedSystem;
-    }
-
-    return changed;
-}
 
 function detectStaffBundleAroundPoint(pixelData, stride, width, x, y, seedSpatium, staffHint) {
     const spacing = Math.max(3, Number(seedSpatium) || 8);
@@ -4034,24 +3283,7 @@ function detectMergedSystemBarlines(pageImageData, mergedSystem, dominantSpatium
     return accepted.sort(function (a, b) { return a - b; });
 }
 
-function getInteriorBarlines(bxs) {
-    if (!Array.isArray(bxs) || bxs.length <= 2) return [];
-    return bxs.slice(1, -1).map(function (x) { return Math.abs(Math.round(x)); });
-}
 
-function findNearestInteriorBarlineX(bxs, targetX, tolerance) {
-    var bars = getInteriorBarlines(bxs);
-    var best = null;
-    var bestDist = Infinity;
-    for (var i = 0; i < bars.length; i++) {
-        var dist = Math.abs(bars[i] - targetX);
-        if (dist <= tolerance && dist < bestDist) {
-            bestDist = dist;
-            best = bars[i];
-        }
-    }
-    return best;
-}
 
 function averageBrightnessInColumnBand(pageImageData, x, top, bottom) {
     var pixelData = pageImageData.pixelData;
@@ -4073,106 +3305,10 @@ function averageBrightnessInColumnBand(pageImageData, x, top, bottom) {
     return count ? sum / count : 255;
 }
 
-function scoreSystemVerticalEvidence(pageImageData, system, x) {
-    var bounds = getSystemTopBottomAtX(system, x);
-    var top = Math.round(bounds.top);
-    var bottom = Math.round(bounds.bottom);
-    var height = bottom - top + 1;
-    if (height < 8) return 0;
 
-    var pixelData = pageImageData.pixelData;
-    var stride = pageImageData.stride;
-    var width = pageImageData.width;
-    var col = Math.max(0, Math.min(width - 1, Math.round(x)));
-    var darkCount = 0;
-    var consecutiveDark = 0;
-    var maxConsecutive = 0;
 
-    for (var row = top; row <= bottom; row++) {
-        var dark = false;
-        for (var drift = -1; drift <= 1; drift++) {
-            var cx = col + drift;
-            if (cx < 0 || cx >= width) continue;
-            var idx = row * stride + cx * 4;
-            if (idx < 0 || idx + 2 >= pixelData.length) continue;
-            if ((pixelData[idx] + pixelData[idx + 1] + pixelData[idx + 2]) / 3 < 170) {
-                dark = true;
-                break;
-            }
-        }
-        if (dark) {
-            darkCount++;
-            consecutiveDark++;
-            if (consecutiveDark > maxConsecutive) maxConsecutive = consecutiveDark;
-        } else {
-            consecutiveDark = 0;
-        }
-    }
 
-    var connectivity = maxConsecutive / Math.max(1, height);
-    var blackRatio = darkCount / Math.max(1, height);
-    return connectivity * 0.7 + blackRatio * 0.3;
-}
 
-function buildDefaultBarlineProfile() {
-    return {
-        usableMin: 0.58,
-        strongMin: 0.72,
-        bridgeMin: 0.58
-    };
-}
-
-function quantileValue(values, q) {
-    if (!Array.isArray(values) || !values.length) return null;
-    var sorted = values.slice().sort(function (a, b) { return a - b; });
-    var pos = Math.max(0, Math.min(sorted.length - 1, (sorted.length - 1) * q));
-    var low = Math.floor(pos);
-    var high = Math.ceil(pos);
-    if (low === high) return sorted[low];
-    var t = pos - low;
-    return sorted[low] * (1 - t) + sorted[high] * t;
-}
-
-function deriveFullScoreBarlineProfile(pageImageData, items) {
-    var defaultProfile = buildDefaultBarlineProfile();
-    if (!Array.isArray(items) || items.length < 2) return defaultProfile;
-
-    var recurringEvidence = [];
-    var bridgeEvidence = [];
-
-    for (var i = 0; i < items.length - 1; i++) {
-        var evidence = computeAdjacentAlignmentEvidence(pageImageData, items[i], items[i + 1], defaultProfile);
-        if (!evidence || !Array.isArray(evidence.samples)) continue;
-        evidence.samples.forEach(function (sample) {
-            if (sample.supportCount >= 2 || sample.bridgeEvidence >= 0.45) {
-                recurringEvidence.push(sample.anchorScore);
-                bridgeEvidence.push(sample.bridgeEvidence);
-            }
-        });
-    }
-
-    if (recurringEvidence.length < 3) {
-        return defaultProfile;
-    }
-
-    var medianAnchor = quantileValue(recurringEvidence, 0.5);
-    var lowerAnchor = quantileValue(recurringEvidence, 0.25);
-    var medianBridge = bridgeEvidence.length ? quantileValue(bridgeEvidence, 0.5) : defaultProfile.bridgeMin;
-
-    return {
-        usableMin: Math.max(0.52, Math.min(0.68, lowerAnchor - 0.03)),
-        strongMin: Math.max(0.64, Math.min(0.82, medianAnchor - 0.01)),
-        bridgeMin: Math.max(0.52, Math.min(0.72, medianBridge - 0.02))
-    };
-}
-
-function classifySystemVerticalEvidence(score, profile) {
-    profile = profile || buildDefaultBarlineProfile();
-    if (!isFinite(score)) return 'none';
-    if (score >= profile.strongMin) return 'strong';
-    if (score >= profile.usableMin) return 'usable';
-    return 'weak';
-}
 
 function scoreInterSystemBridge(pageImageData, upperSystem, lowerSystem, x) {
     if (!upperSystem || !lowerSystem) return 0;
@@ -4194,220 +3330,9 @@ function scoreInterSystemBridge(pageImageData, upperSystem, lowerSystem, x) {
     return darkness * 0.65 + contrast * 0.35;
 }
 
-function clusterFullScoreCandidates(candidates, tolerance) {
-    if (!candidates.length) return [];
-    var sorted = candidates.slice().sort(function (a, b) { return a.x - b.x; });
-    var clusters = [{ members: [sorted[0]] }];
-    for (var i = 1; i < sorted.length; i++) {
-        var cluster = clusters[clusters.length - 1];
-        var lastX = cluster.members[cluster.members.length - 1].x;
-        if (Math.abs(sorted[i].x - lastX) <= tolerance) {
-            cluster.members.push(sorted[i]);
-        } else {
-            clusters.push({ members: [sorted[i]] });
-        }
-    }
-    return clusters;
-}
 
-function computeAdjacentAlignmentEvidence(pageImageData, upperItem, lowerItem, profile) {
-    profile = profile || buildDefaultBarlineProfile();
-    var upperBars = getInteriorBarlines(upperItem.bxs);
-    var lowerBars = getInteriorBarlines(lowerItem.bxs);
-    var dominantSp = Math.max(getSystemEstimatedSpatium(upperItem.system), getSystemEstimatedSpatium(lowerItem.system), 4);
-    var tolerance = Math.max(4, Math.round(0.75 * dominantSp));
-    if (!upperBars.length || !lowerBars.length) {
-        return {
-            matchedCount: 0,
-            minCount: Math.min(upperBars.length, lowerBars.length),
-            ratio: 0,
-            tolerance: tolerance,
-            matchedXs: [],
-            bridgeCount: 0,
-            weightedScore: 0
-        };
-    }
 
-    var usedLower = new Set();
-    var matches = [];
-    var bridgeCount = 0;
-    var weightedScore = 0;
-    var strongAnchorCount = 0;
-    var usableAnchorCount = 0;
-    var samples = [];
 
-    for (var i = 0; i < upperBars.length; i++) {
-        var bestIndex = -1;
-        var bestDist = Infinity;
-        for (var j = 0; j < lowerBars.length; j++) {
-            if (usedLower.has(j)) continue;
-            var dist = Math.abs(upperBars[i] - lowerBars[j]);
-            if (dist <= tolerance && dist < bestDist) {
-                bestDist = dist;
-                bestIndex = j;
-            }
-        }
-        if (bestIndex < 0) continue;
-
-        usedLower.add(bestIndex);
-        var canonicalX = Math.round((upperBars[i] + lowerBars[bestIndex]) / 2);
-        var upperEvidence = scoreSystemVerticalEvidence(pageImageData, upperItem.system, canonicalX);
-        var lowerEvidence = scoreSystemVerticalEvidence(pageImageData, lowerItem.system, canonicalX);
-        var bridgeEvidence = scoreInterSystemBridge(pageImageData, upperItem.system, lowerItem.system, canonicalX);
-        var upperClass = classifySystemVerticalEvidence(upperEvidence, profile);
-        var lowerClass = classifySystemVerticalEvidence(lowerEvidence, profile);
-        var hasStrongAnchor = upperClass === 'strong' || lowerClass === 'strong';
-        var hasUsableAnchor = hasStrongAnchor || upperClass === 'usable' || lowerClass === 'usable';
-        var anchorScore = Math.max(upperEvidence, lowerEvidence);
-        samples.push({
-            x: canonicalX,
-            upperEvidence: upperEvidence,
-            lowerEvidence: lowerEvidence,
-            anchorScore: anchorScore,
-            bridgeEvidence: bridgeEvidence,
-            supportCount: 2
-        });
-
-        if (!hasUsableAnchor && bridgeEvidence < profile.bridgeMin) {
-            continue;
-        }
-
-        if (bridgeEvidence >= 0.45) bridgeCount++;
-        if (hasStrongAnchor) strongAnchorCount++;
-        if (hasUsableAnchor) usableAnchorCount++;
-        weightedScore += 1 + 0.5 * upperEvidence + 0.5 * lowerEvidence + 1.25 * bridgeEvidence;
-        matches.push(canonicalX);
-    }
-
-    return {
-        matchedCount: matches.length,
-        minCount: Math.min(upperBars.length, lowerBars.length),
-        ratio: matches.length / Math.max(1, Math.min(upperBars.length, lowerBars.length)),
-        tolerance: tolerance,
-        matchedXs: matches,
-        bridgeCount: bridgeCount,
-        weightedScore: weightedScore,
-        strongAnchorCount: strongAnchorCount,
-        usableAnchorCount: usableAnchorCount,
-        samples: samples
-    };
-}
-
-function shouldMergeAdjacentFullScoreItems(pageImageData, upperItem, lowerItem, profile) {
-    var evidence = computeAdjacentAlignmentEvidence(pageImageData, upperItem, lowerItem, profile);
-    if (evidence.matchedCount === 0) return false;
-    if (evidence.strongAnchorCount === 0 && evidence.bridgeCount === 0) return false;
-    if (evidence.bridgeCount >= 2 && evidence.usableAnchorCount >= 2) return true;
-    if (evidence.strongAnchorCount >= 2 && evidence.matchedCount >= 3 && evidence.ratio >= 0.35) return true;
-    if (evidence.strongAnchorCount >= 1 && evidence.matchedCount >= 4 && evidence.ratio >= 0.45) return true;
-    return false;
-}
-
-function buildFullScoreBarlinesFromSelection(pageImageData, selected, mergedSystem, profile) {
-    profile = profile || buildDefaultBarlineProfile();
-    var dominantSp = selected.reduce(function (maxSp, item) {
-        return Math.max(maxSp, getSystemEstimatedSpatium(item.system));
-    }, 4);
-    var tolerance = Math.max(4, Math.round(0.75 * dominantSp));
-
-    if (selected.length === 1) {
-        var singleBars = [Math.round(mergedSystem.xs.x1)];
-        getInteriorBarlines(selected[0].bxs).forEach(function (x) {
-            if (classifySystemVerticalEvidence(scoreSystemVerticalEvidence(pageImageData, selected[0].system, x), profile) !== 'weak') {
-                singleBars.push(x);
-            }
-        });
-        singleBars.push(Math.round(mergedSystem.xs.x2));
-        return clusterBarlineXs(singleBars, Math.max(3, Math.round(2.0 * dominantSp)));
-    }
-
-    var candidates = [];
-
-    selected.forEach(function (item, index) {
-        getInteriorBarlines(item.bxs).forEach(function (x) {
-            candidates.push({
-                x: x,
-                itemIndex: index,
-                system: item.system,
-                verticalEvidence: scoreSystemVerticalEvidence(pageImageData, item.system, x)
-            });
-        });
-    });
-
-    var clusters = clusterFullScoreCandidates(candidates, tolerance);
-    var accepted = [Math.round(mergedSystem.xs.x1)];
-
-    clusters.forEach(function (cluster) {
-        var sourceCount = new Set(cluster.members.map(function (m) { return m.itemIndex; })).size;
-        var bridgeScore = 0;
-        for (var i = 0; i < selected.length - 1; i++) {
-            var clusterX = cluster.members.reduce(function (sum, member) { return sum + member.x; }, 0) / cluster.members.length;
-            bridgeScore = Math.max(bridgeScore, scoreInterSystemBridge(pageImageData, selected[i].system, selected[i + 1].system, clusterX));
-        }
-        var strongAnchors = 0;
-        var usableAnchors = 0;
-        cluster.members.forEach(function (member) {
-            var cls = classifySystemVerticalEvidence(member.verticalEvidence, profile);
-            if (cls === 'strong') strongAnchors++;
-            if (cls === 'strong' || cls === 'usable') usableAnchors++;
-        });
-
-        if (strongAnchors === 0 && bridgeScore < profile.bridgeMin) {
-            return;
-        }
-        if (sourceCount < 2 && bridgeScore < 0.7) {
-            return;
-        }
-        if (usableAnchors < 2 && bridgeScore < 0.62) {
-            return;
-        }
-
-        var weightedSum = 0;
-        var totalWeight = 0;
-        cluster.members.forEach(function (member) {
-            var weight = 1 + member.verticalEvidence;
-            weightedSum += member.x * weight;
-            totalWeight += weight;
-        });
-        var canonicalX = Math.round(weightedSum / Math.max(1, totalWeight));
-
-        var perStaffSupport = 0;
-        var perStaffStrong = 0;
-        var fullBridgeCount = 0;
-        for (var si = 0; si < selected.length; si++) {
-            var matchedX = findNearestInteriorBarlineX(selected[si].bxs, canonicalX, tolerance);
-            if (matchedX == null) continue;
-            var supportScore = scoreSystemVerticalEvidence(pageImageData, selected[si].system, matchedX);
-            var supportClass = classifySystemVerticalEvidence(supportScore, profile);
-            if (supportClass === 'weak' || supportClass === 'none') continue;
-            perStaffSupport++;
-            if (supportClass === 'strong') perStaffStrong++;
-        }
-        for (var bi = 0; bi < selected.length - 1; bi++) {
-            if (scoreInterSystemBridge(pageImageData, selected[bi].system, selected[bi + 1].system, canonicalX) >= profile.bridgeMin) {
-                fullBridgeCount++;
-            }
-        }
-
-        var requiredStaffSupport = selected.length <= 3 ? selected.length : selected.length - 1;
-        var hasFullBridge = fullBridgeCount >= selected.length - 1;
-        if (!hasFullBridge) {
-            if (perStaffSupport < requiredStaffSupport) {
-                return;
-            }
-            if (perStaffStrong < 1) {
-                return;
-            }
-        } else if (perStaffStrong < 1 && strongAnchors < 1) {
-            return;
-        }
-
-        accepted.push(canonicalX);
-    });
-
-    accepted.push(Math.round(mergedSystem.xs.x2));
-    return clusterBarlineXs(accepted, Math.max(3, Math.round(2.0 * dominantSp)));
-}
 
 function systemLooksLikeMergedGrandStaff(system) {
     if (!system) return false;
@@ -6497,9 +5422,7 @@ function saveStaffEdit(metrics, pageNumber, index, removeCount, system, bars, di
     requestRefresh({ preferLiveData: true });
 }
 
-async function insertClickedStaff(metrics, pageNumber, system, image) {
-    const canvas = getCurrentPageCanvas();
-    const originalPage = JSON.stringify(metrics[pageNumber]);
+async function detectSingleStaffBarlines(system, image, fixedBounds = false) {
     const canUseFcn = typeof BarlineFcnCNN !== 'undefined' && BarlineFcnCNN &&
         typeof BarlineFcnCNN.isOnnxConfigured === 'function' && BarlineFcnCNN.isOnnxConfigured() &&
         typeof BarlineFcnCNN.loadAsync === 'function' &&
@@ -6507,49 +5430,59 @@ async function insertClickedStaff(metrics, pageNumber, system, image) {
     const canUsePatchCnn = typeof BarlinePatchCNN !== 'undefined' &&
         typeof BarlinePatchCNN.predictBatchCandidatesAsync === 'function';
     const diagnostics = (canUseFcn || canUsePatchCnn) ? [] : null;
+    let bars;
+    let reviewThreshold = 0.534;
+    let useFcn = false;
+    let fcnInputMode = 'gray_box';
+    if (canUseFcn) {
+        try {
+            const fcnRes = await BarlineFcnCNN.loadAsync();
+            if (fcnRes) {
+                useFcn = true;
+                reviewThreshold = (fcnRes.metadata && typeof fcnRes.metadata.threshold === 'number')
+                    ? fcnRes.metadata.threshold : 0.45;
+                if (fcnRes.metadata && fcnRes.metadata.input_mode) fcnInputMode = fcnRes.metadata.input_mode;
+            }
+        } catch (_fcnErr) { /* fall back to patch CNN or heuristic below */ }
+    }
+    if (useFcn) {
+        const detected = await BarlineDetectV2.findBarLinesFcnAsync(system, image.stride, image.pixelData, image.width, {
+            classifierMode: 'cnn_only',
+            cnnThreshold: reviewThreshold,
+            fcnInputMode,
+            reviewMinScore: 0.02,
+            allowV1Fallback: false,
+            diagnostics
+        });
+        bars = normalizeDetectedSystemBarlines(system, detected, undefined, fixedBounds ? undefined : image);
+    } else if (canUsePatchCnn) {
+        await prepareBarlineDetectionModel();
+        const detected = await BarlineDetectV2.findBarLinesV2(system, image.stride, image.pixelData, image.width,
+            { classifierMode: 'cnn_only', cnnThreshold: 0.534, allowV1Fallback: false, diagnostics });
+        bars = normalizeDetectedSystemBarlines(system, detected, undefined, fixedBounds ? undefined : image);
+    } else if (fixedBounds) {
+        bars = [system.xs.x1, system.xs.x2];
+    } else {
+        bars = detectMergedSystemBarlines(image, system, getSystemEstimatedSpatium(system));
+    }
+    return { bars, diagnostics, reviewThreshold };
+}
+
+async function insertClickedStaff(metrics, pageNumber, system, image, selection = null) {
+    const canvas = getCurrentPageCanvas();
+    const originalPage = JSON.stringify(metrics[pageNumber]);
     staffAddInProgress = true;
     try {
-        let bars;
-        let reviewThreshold = 0.534;
-        let useFcn = false;
-        let fcnInputMode = 'gray_box';
-        if (canUseFcn) {
-            try {
-                const fcnRes = await BarlineFcnCNN.loadAsync();
-                if (fcnRes) {
-                    useFcn = true;
-                    reviewThreshold = (fcnRes.metadata && typeof fcnRes.metadata.threshold === 'number')
-                        ? fcnRes.metadata.threshold : 0.45;
-                    if (fcnRes.metadata && fcnRes.metadata.input_mode) fcnInputMode = fcnRes.metadata.input_mode;
-                }
-            } catch (_fcnErr) { /* fall back to patch CNN or heuristic below */ }
-        }
-        if (useFcn) {
-            const detected = await BarlineDetectV2.findBarLinesFcnAsync(system, image.stride, image.pixelData, image.width, {
-                classifierMode: 'cnn_only',
-                cnnThreshold: reviewThreshold,
-                fcnInputMode,
-                reviewMinScore: 0.02,
-                allowV1Fallback: false,
-                diagnostics
-            });
-            bars = normalizeDetectedSystemBarlines(system, detected, undefined, image);
-        } else if (canUsePatchCnn) {
-            await prepareBarlineDetectionModel();
-            const detected = await BarlineDetectV2.findBarLinesV2(system, image.stride, image.pixelData, image.width,
-                { classifierMode: 'cnn_only', cnnThreshold: 0.534, allowV1Fallback: false, diagnostics });
-            bars = normalizeDetectedSystemBarlines(system, detected, undefined, image);
-        } else {
-            bars = detectMergedSystemBarlines(image, system, getSystemEstimatedSpatium(system));
-        }
+        const group = selection && await detectDrawnGroupBarlines(system, image);
+        const { bars, diagnostics, reviewThreshold } = group || await detectSingleStaffBarlines(system, image, !!selection);
         const live = MetricStore.getMetricData();
         const page = live?.[pageNumber];
         // The CNN can finish after navigation or a separate edit to this page.
         if (getDisplayedPageNumber() !== pageNumber || getCurrentPageCanvas() !== canvas ||
             JSON.stringify(page) !== originalPage) return;
-        const top = getSystemSortTop(system);
-        const next = page.cxs.findIndex(staff => getSystemSortTop(staff) > top);
-        saveStaffEdit(live, pageNumber, next < 0 ? page.cxs.length : next, 0, system, bars, diagnostics, reviewThreshold);
+        const next = selection ? selection.index : page.cxs.findIndex(staff => getSystemSortTop(staff) > getSystemSortTop(system));
+        saveStaffEdit(live, pageNumber, next < 0 ? page.cxs.length : next, selection?.removeCount || 0,
+            system, bars, diagnostics, reviewThreshold);
     } catch (error) {
         console.error('Could not add the detected staff:', error);
         if (getDisplayedPageNumber() === pageNumber && getCurrentPageCanvas() === canvas) {
@@ -6667,25 +5600,7 @@ function handleSCxs(event) {
 
 
 //Allows user to manually mass correct timing across a range - adjustTimeValues(deTijden$$module$synpdf, 5, 10, 0.5);
-const adjT = (startIndex, endIndex, timeShift) => (startIndex < 0 || endIndex >= deTijden$$module$synpdf.length || startIndex > endIndex) ? console.error("Invalid indices") : deTijden$$module$synpdf.slice(startIndex, endIndex + 1).forEach(item => item.t += timeShift);
 
-function avgT(startIndex, endIndex) {
-    // Ensure the indices are within the bounds of the array
-    if (startIndex < 0 || endIndex >= deTijden$$module$synpdf.length || startIndex > endIndex) {
-        console.error("Invalid indices");
-        return;
-    }
-
-    // Calculate the total range and average increment
-    const totalRange = deTijden$$module$synpdf[endIndex].t - deTijden$$module$synpdf[startIndex].t;
-    const count = endIndex - startIndex;
-    const averageIncrement = totalRange / count;
-
-    // Update the "t" values in the specified range with the calculated average increment, rounded to 3 decimal places
-    for (let i = 1; i <= count; i++) {
-        deTijden$$module$synpdf[startIndex + i].t = parseFloat((deTijden$$module$synpdf[startIndex].t + i * averageIncrement).toFixed(3));
-    }
-}
 
 function gotoMeasure() {
     const input = document.getElementById('detix-input');
@@ -6709,32 +5624,6 @@ function limitInputLength(input) {
     }
 }
 
-function addM(startMix, endMix, initialT, incrementT) {
-    const currentMeasure = deTijden$$module$synpdf[detix$$module$synpdf];
-    const newEntries = [];
-
-    for (let mix = startMix; mix <= endMix; mix++) {
-        const t = initialT + (mix - startMix) * incrementT + currentMeasure.t;
-        newEntries.push({ "t": t, "mix": mix });
-    }
-
-    // Insert new entries after the current measure
-    deTijden$$module$synpdf.splice(detix$$module$synpdf + 1, 0, ...newEntries);
-
-    // Check if the next mix value after the inserted entries is sequential
-    const nextMixIndex = detix$$module$synpdf + newEntries.length + 1;
-    const expectedNextMix = endMix + 1;
-
-    if (nextMixIndex < deTijden$$module$synpdf.length) {
-        for (let i = nextMixIndex; i < deTijden$$module$synpdf.length; i++) {
-            if (deTijden$$module$synpdf[i].mix === expectedNextMix) {
-                // Delete all entries from nextMixIndex to i-1
-                deTijden$$module$synpdf.splice(nextMixIndex, i - nextMixIndex);
-                break;
-            }
-        }
-    }
-};
 
 let measureThreshold = 0.35;
 let timingMatches = [];
@@ -6807,127 +5696,16 @@ function refreshMatches() {
     console.log('Timing matches refreshed.');
 }
 
-function frontT(startIndex, endIndex) {
-    // Calculate the total time between startIndex and endIndex + 1
-    if (startIndex < 0 || endIndex + 1 >= deTijden$$module$synpdf.length) {
-        console.error("Invalid index values provided.");
-        return;
-    }
-
-    const totalT = deTijden$$module$synpdf[endIndex + 1]['t'] - deTijden$$module$synpdf[startIndex]['t'];
-
-    // Update the time of the first measure to include the total time
-    deTijden$$module$synpdf[startIndex + 1]['t'] += totalT;
-
-    // Update the subsequent measures with a minimal increment
-    for (let i = startIndex + 2; i <= endIndex; i++) {
-        deTijden$$module$synpdf[i]['t'] = deTijden$$module$synpdf[i - 1]['t'] + 0.001;
-    }
-}
 
 
 // Function to fetch and load a .js file via load_js.php
-function fetchAndLoadJsFile(pieceId) {
-    // Construct the URL to the load_js.php script with the piece_id parameter
-    const loadJsUrl = `./load_file.php?piece_id=${encodeURIComponent(pieceId)}`;
 
-    fetch(loadJsUrl)
-        .then(response => {
-            if (!response.ok) {
-                // If the response is not OK, throw an error to be caught below
-                return response.text().then(text => {
-                    throw new Error(text || `HTTP error! status: ${response.status}`);
-                });
-            }
-            return response.text(); // Since it's a .js file
-        })
-        .then(rawJsContent => {
-            // Create a Blob from the raw JS content
-            const blob = new Blob([rawJsContent], { type: 'application/javascript' });
-
-            // Attempt to extract the filename from the raw JS content (optional)
-            // Assuming you have a comment in the .js file like "// Filename: 183-39.js"
-            const filenameMatch = rawJsContent.match(/\/\/\s*Filename:\s*(\S+)/i);
-            const filename = filenameMatch ? filenameMatch[1] : `${pieceId}-unknown.js`;
-
-            // Create a File object from the Blob
-            const file = new File([blob], filename, { type: 'application/javascript' });
-
-            // Pass the File object to your existing processing function
-            readLocalFile$$module$synpdf(file);
-        })
-        .catch(error => {
-            console.error('Error fetching or processing .js file:', error);
-            $("#err").text(`Error loading file: ${error.message}`);
-        });
-}
-
-function loadAlreadySyncedRecordings(pieceId) {
-    // Construct the URL to the get_recordings.php script with the piece_id parameter
-    const getRecordingsUrl = `./get_recordings_already_synced.php?piece_id=${encodeURIComponent(pieceId)}`;
-
-    fetch(getRecordingsUrl)
-        .then(response => {
-            if (!response.ok) {
-                // If the response is not OK, throw an error to be caught below
-                return response.text().then(text => {
-                    throw new Error(text || `HTTP error! status: ${response.status}`);
-                });
-            }
-            return response.json(); // Expecting JSON response
-        })
-        .then(data => {
-            if (data.status === 'success') {
-                populateRecordingsDropdown(data.data);
-            } else {
-                console.error('Error fetching recordings:', data.data);
-                document.getElementById("err").textContent = `Error fetching recordings: ${data.data}`;
-            }
-        })
-        .catch(error => {
-            console.error('Error fetching recordings:', error);
-            document.getElementById("err").textContent = `Error fetching recordings: ${error.message}`;
-        });
-}
 
 // Global Set to store YouTube IDs
-const youtubeIds = new Set();
 
 // Function to decode HTML entities
-function decodeHTMLEntities(text) {
-    var parser = new DOMParser();
-    var dom = parser.parseFromString('<!doctype html><body>' + text, 'text/html');
-    return dom.body.textContent;
-}
 
 // Function to populate the recordings dropdown
-function populateRecordingsDropdown(recordings) {
-    const dropdown = document.getElementById('recordingsAlready');
-
-    // Clear existing options
-    dropdown.options.length = 0;
-
-    youtubeIds.clear(); // Ensure it's empty before adding new IDs
-
-    if (recordings.length === 0) {
-        const option = document.createElement('option');
-        option.text = 'No recordings available';
-        option.value = '';
-        dropdown.add(option);
-        return;
-    }
-
-    recordings.forEach((recording, index) => {
-        const option = document.createElement('option');
-        // Decode HTML entities before setting the text
-        const decodedConductor = decodeHTMLEntities(recording.conductor_name);
-        const decodedEnsemble = decodeHTMLEntities(recording.ensemble_name);
-        option.text = `${recording.year} - ${decodedConductor} (${decodedEnsemble})`;
-        option.value = index;
-        dropdown.add(option);
-        youtubeIds.add(recording.youtube_id.trim());
-    });
-}
 
 document.addEventListener('DOMContentLoaded', function () {
     const gotoForm = document.getElementById('goto-measure-form');
@@ -6944,62 +5722,6 @@ document.addEventListener('DOMContentLoaded', function () {
 
     const refreshBtn = document.getElementById('refresh-btn');
     if (refreshBtn) refreshBtn.addEventListener('click', refreshMatches);
-
-    var form = document.getElementById('addnewrecordingform');
-    if (form) {
-        form.addEventListener('submit', function (event) {
-            event.preventDefault(); // Prevent the default form submission
-
-            // Update form data with dynamically modified values
-            var updatedJsonData = JSON.stringify(deTijden$$module$synpdf);
-            document.getElementById('times_arr_data').value = updatedJsonData;
-
-            var youtubeId = opt$$module$synpdf.yubvid;
-            if (!youtubeId || youtubeId.trim() === '') {
-                alert("YouTube ID is missing");
-                return;
-            }
-            document.getElementById('youtube_id').value = youtubeId;
-
-            var offsetJs = (offset$$module$synpdf);
-            document.getElementById('offset_js').value = offsetJs;
-
-            var scoreFnm = scoreFnm$$module$synpdf;
-            if (!scoreFnm || !scoreFnm.includes('-')) {
-                alert("No file selected or filename is incorrectly formatted.");
-                return;
-            }
-            var pieceId = scoreFnm.split('-')[0];
-            document.getElementById('piece_id').value = pieceId;
-
-            // Prepare FormData object for AJAX request
-            const formData = new FormData(form);
-            formData.append('action', 'add_recording');
-
-            // Perform the AJAX request
-            fetch('./dispatcher.php', {
-                method: "POST",
-                headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
-                body: formData
-            })
-                .then(response => response.text())  // Assuming the server responds with plain text
-                .then(data => {
-                    console.log(data);  // Log server response to the console
-                    if (data.startsWith('Error')) {
-                        alert("Form submission failed: " + data);  // Show error if starts with 'Error'
-                    } else if (data === "success") {
-                        alert("Form submitted successfully");
-                        // Optionally reset the form or redirect the user
-                        // form.reset();
-                        // window.location.href = 'some-confirmation-page.html';
-                    }
-                })
-                .catch(error => {
-                    console.error("Error during form submission: ", error);
-                    alert("An error occurred: " + error.message);
-                });
-        });
-    }
 
     const loadBtn = document.getElementById('loadBtn');
     const pieceSelect = document.getElementById('piece_id1');
@@ -7046,12 +5768,9 @@ document.addEventListener('DOMContentLoaded', function () {
                         return;
                     }
                 } else {
-                    if (MetricStore && typeof MetricStore.clearGroundTruthMetricData === 'function') {
-                        MetricStore.clearGroundTruthMetricData();
-                    }
-                    fetchAndLoadJsFile(pieceId);
+                    alert('Please select a part.');
+                    return;
                 }
-                loadAlreadySyncedRecordings(pieceId);
             });
         }
     }
@@ -7257,6 +5976,8 @@ $(document).ready(function () {
 
                     var wasmRootUrl = resolveUrl((isFullScorePool && fsCfg && fsCfg.wasmRoot) || (fcnCfg && fcnCfg.wasmRoot) || cfg.wasmRoot);
                     var ortUrl = resolveUrl(cfg.ortWasmScriptUrl || (fcnCfg && fcnCfg.ortWasmScriptUrl) || (wasmRootUrl + 'ort.wasm.min.js'));
+                    var onnxHelpersUrl = findLoadedScriptUrl('onnx-runtime-helpers.js');
+                    var staffGeomUrl = findLoadedScriptUrl('staff-geometry.js');
                     var runtimeUrl = isFullScorePool ? null : findLoadedScriptUrl('barline-patch-cnn-runtime.js');
                     var barlineDetectUrl = isFullScorePool ? null : findLoadedScriptUrl('barline-detect-v2.js');
                     var mmrDetectUrl = isFullScorePool ? null : findLoadedScriptUrl('multimeasure-rest-detect.js');
@@ -7390,6 +6111,8 @@ $(document).ready(function () {
                         '  try {',
                         '    if (msg.type === "init") {',
                         '      importScripts(msg.ortUrl);',
+                        '      if (msg.onnxHelpersUrl) importScripts(msg.onnxHelpersUrl);',
+                        '      if (msg.staffGeomUrl) importScripts(msg.staffGeomUrl);',
                         '      if (msg.runtimeUrl) importScripts(msg.runtimeUrl);',
                         '      if (msg.barlineDetectUrl) importScripts(msg.barlineDetectUrl);',
                         '      if (msg.divisiDetectUrl) importScripts(msg.divisiDetectUrl);',
@@ -7780,6 +6503,8 @@ $(document).ready(function () {
                                 type: 'init',
                                 ortUrl: ortUrl,
                                 wasmRoot: wasmRootUrl,
+                                onnxHelpersUrl: onnxHelpersUrl,
+                                staffGeomUrl: staffGeomUrl,
                                 runtimeUrl: runtimeUrl,
                                 barlineDetectUrl: barlineDetectUrl,
                                 divisiDetectUrl: divisiDetectUrl,
@@ -8853,10 +7578,6 @@ $(document).ready(function () {
         supportsDirectPdfRender: true,
         get busy() { return batchDetectionInProgress; }
     };
-
-    $('#run-v2-btn').on('click', async function () {
-        await runPageBarlineDetection('rf');
-    });
 
     $('#run-cnn-btn').on('click', async function () {
         await runCurrentPageBarlineDetection();

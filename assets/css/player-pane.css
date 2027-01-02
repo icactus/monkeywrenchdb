@@ -21,9 +21,7 @@ body:is(.recording-loaded, .initial-recording-target) #notation {
     font: 14px/1.4 'IBM Plex Sans', system-ui, sans-serif;
 }
 #notation #control-buttons-row.player-pane-toolbar {
-    position: relative !important;
-    inset: auto !important;
-    transform: none !important;
+    position: relative;
     display: flex;
     flex-wrap: nowrap;
     justify-content: flex-start;
@@ -41,11 +39,8 @@ body:is(.recording-loaded, .initial-recording-target) #notation {
     background: var(--home-surface);
     color: var(--home-ink);
     box-shadow: none;
-    backdrop-filter: none;
-    opacity: 1 !important;
-    pointer-events: auto !important;
     overflow: visible;
-    transition: none;
+    z-index: 100;
 }
 #notation #control-buttons-row [hidden] { display: none !important; }
 #notation #control-buttons-row .toolbar-btn {
@@ -65,6 +60,7 @@ body:is(.recording-loaded, .initial-recording-target) #notation {
     color: var(--home-ink);
     box-shadow: none;
     font: inherit;
+    cursor: pointer;
     touch-action: manipulation;
 }
 #notation #control-buttons-row .toolbar-btn:hover { background: var(--home-teal-soft); }
@@ -101,6 +97,8 @@ body:is(.recording-loaded, .initial-recording-target) #notation {
 }
 #notation #control-buttons-row #play-pause-button svg { width: 16px; height: 16px; fill: currentColor; stroke: none; }
 #notation #control-buttons-row .toolbar-speed {
+    display: flex;
+    align-items: center;
     flex: 0 0 auto;
     gap: 0;
     padding: 0;
@@ -109,6 +107,9 @@ body:is(.recording-loaded, .initial-recording-target) #notation {
     background: var(--home-soft);
 }
 #notation #control-buttons-row .toolbar-speed button {
+    display: flex;
+    align-items: center;
+    justify-content: center;
     width: 34px;
     height: 38px;
     padding: 0;
@@ -118,11 +119,15 @@ body:is(.recording-loaded, .initial-recording-target) #notation {
     color: var(--home-ink);
     font-size: 19px;
     font-weight: 400;
+    cursor: pointer;
+    touch-action: manipulation;
 }
 #notation #control-buttons-row .toolbar-speed button:hover { background: var(--home-teal-soft); }
+#notation #control-buttons-row .toolbar-speed-stack { display: flex; flex-direction: column; align-items: center; line-height: 1.15; }
 #notation #control-buttons-row .toolbar-speed-label { display: none; }
 #notation #control-buttons-row #toolbar-speed-val {
     min-width: 47px;
+    text-align: center;
     color: var(--home-ink);
     font-size: 13px;
     font-weight: 600;

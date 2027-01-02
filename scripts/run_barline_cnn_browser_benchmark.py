@@ -140,8 +140,8 @@ def extraction_fingerprint(
         REPO_ROOT / "synpdf_182" / "editmode" / "barline-detect-v2.js",
         REPO_ROOT / "synpdf_182" / "editmode" / "barline-patch-cnn-runtime.js",
         REPO_ROOT / "synpdf_182" / "editmode" / "synpdf-edit-mode.js",
-        REPO_ROOT / "synpdf_182" / "editmode" / "pdf.min.js",
-        REPO_ROOT / "synpdf_182" / "editmode" / "pdf.worker.min.js",
+        REPO_ROOT / "pdf.min.js",
+        REPO_ROOT / "pdf.worker.min.js",
         REPO_ROOT / "synpdf_182" / "models" / "barline-patch-cnn-3x6.onnx.json",
     ]
     source_paths: list[Path] = []

@@ -360,8 +360,8 @@ try {
     mkdir($fixture, 0700);
     mkdir($fixture . '/phpfiles', 0700);
     mkdir($fixture . '/sessions', 0700);
-    foreach (['requests.php', 'session_config.php', 'auth_login.php', 'site-navigation.php', 'site-information.php', 'request-notifications.php', 'index.php', 'homepage.php'] as $file) copy($root . '/' . $file, $fixture . '/' . $file);
-    copy($root . '/phpfiles/music_requests.php', $fixture . '/phpfiles/music_requests.php');
+    foreach (['requests.php', 'session_config.php', 'auth_login.php', 'site-navigation.php', 'site-information.php', 'request-notifications.php', 'index.php'] as $file) copy($root . '/' . $file, $fixture . '/' . $file);
+    foreach (['music_requests.php', 'homepage.php', 'piece_landing_helpers.php'] as $file) copy($root . '/phpfiles/' . $file, $fixture . '/phpfiles/' . $file);
     file_put_contents($fixture . '/phpfiles/config.php', '<?php ' . implode("\n", array_map(fn($key, $value) => 'define(' . var_export($key, true) . ', ' . var_export($value, true) . ');', ['DB_HOST', 'DB_USER', 'DB_PASSWORD', 'DB_NAME'], [DB_HOST, DB_USER, DB_PASSWORD, $database])));
     chmod($fixture . '/phpfiles/config.php', 0600);
     file_put_contents($fixture . '/phpfiles/auth_config.php', "<?php define('GOOGLE_CLIENT_ID', 'fixture'); define('GOOGLE_REDIRECT_URI', 'http://localhost/auth_callback.php');");

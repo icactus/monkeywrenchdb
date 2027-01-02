@@ -7,7 +7,7 @@
 //~ without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 //~ See the GNU General Public License for more details. <http://www.gnu.org/licenses/gpl.html>.
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
+pdfjsLib.GlobalWorkerOptions.workerSrc = '/pdf.worker.min.js';
 
 function logerr$$module$mixer(a) {
     const err = document.getElementById("err");
@@ -2793,26 +2793,6 @@ function drawStaffLines$$module$synpdf() {
     }
 }
 
-function readDbxFile$$module$synpdf(a) {
-    $("#err").text("");
-    metric_arr$$module$synpdf = tix_lb$$module$synpdf = offset_js$$module$synpdf = times_arr$$module$synpdf = void 0;
-    deMetriek$$module$synpdf = [opt$$module$synpdf.pagewd];
-    adv_settings$$module$synpdf = void 0;
-    annots$$module$synpdf = [];
-    initLoopRec$$module$synpdf();
-    var b = a[0].link;
-    b = b.replace("www.dropbox", "dl.dropboxusercontent").split("?")[0];
-    a = a[0].name.split(".");
-    scoreFnm$$module$synpdf = a[0];
-    $("#wait").html("Loading ...");
-    $("#wait").toggle(!0);
-    $("#err").text("link: " +
-        b + "\n");
-    /(pdf$)|(jpe?g$)/i.test(a[1]) ? (pdfFnm$$module$synpdf = b, readPdf$$module$synpdf(b, "url")) : get_file$$module$synpdf(b, function (a) {
-        0 <= a.indexOf("//# This page") || 0 <= xs.indexOf("play_list") ? (initPreload$$module$synpdf(), evalPreload$$module$synpdf(a), msc_check_preload$$module$synpdf()) : $("#wait").append("<br>not a preload file")
-    })
-}
-
 function readPdfOrJs$$module$synpdf(a) {
     // Convert the first 4000 bytes of the array buffer to a string
     const initialContent = arrbuf2str$$module$synpdf(a.slice(0, 4000));
@@ -3432,17 +3412,7 @@ function saveTiming$$module$synpdf() {
         l = '//########################################\n//# This page contains score data, timing data and the media file path. Save it as a javascipt file in\n//# the same folder as synpdf.html. Synpdf preloads score and media when it is opened with the\n//# file name as parameter in the url, for example: http://your.domain.org/synpdf.html?file_name.js\n//# Also works locally with file:///path/to/synpdf.html?file_name.js\n//# **** You may have to correct the path to the media file below! (media_file="...";) ****\n//########################################\n//#\n' +
             (b + d + e + f + g + p + m + n + l + k + h + c + "\n");
         var r = "data:text/plain;charset=utf-8;base64," + btoa(unescape(encodeURIComponent(l)));
-        $("#drpuse").prop("checked") ? ($("#err").text(""), Dropbox.save(r, scoreFnm$$module$synpdf + ".js", {
-            success: function () {
-                $("#err").text('"' + scoreFnm$$module$synpdf + '.js" saved to your Dropbox.\n')
-            },
-            progress: function (a) { },
-            cancel: function () { },
-            error: function (a) {
-                $("#err").text("Error: " + a + "\n");
-                $("#err").append("fnm: " + scoreFnm$$module$synpdf + ", len: " + r.length + "\n")
-            }
-        })) : "save" == $(this).attr("id") ?
+        "save" == $(this).attr("id") ?
             (l = document.createElement("a"), l.href = r, l.download = scoreFnm$$module$synpdf + ".js", l.text = "Save synchronization data", $("#saveDiv").append(l), l.click()) : ($("#saveDlg pre").html(l), $("#saveDlg").css("display", "block"))
     }
 }
@@ -3517,70 +3487,6 @@ function evalPreload$$module$synpdf(a) {
                 pdf_data$$module$synpdf = b
         }
     })
-}
-
-
-async function evalPreloadNoFile(pieceId) {
-    try {
-        // Fetch times_arr from your PHP endpoint
-        const response = await fetch(`./get_times_arr.php?piece_id=${encodeURIComponent(pieceId)}`);
-        if (!response.ok) {
-            throw new Error(`Failed to fetch times_arr. Status: ${response.status}`);
-        }
-        const timesArrData = await response.json();
-
-        // Set default values for all other variables
-        pdf_file$$module$synpdf = `${window.location.hostname === "localhost" ? "../../pdfs/" : "../pdfs/"}${pieceId}.pdf`;
-        media_file$$module$synpdf = ""; // Default empty
-        msc_tracks$$module$synpdf = ""; // Default empty
-        offset_js$$module$synpdf = 0; // Default offset
-        opt$$module$synpdf = {}; // Default empty options
-        lpRec$$module$synpdf = {}; // Default empty lpRec
-        times_arr$$module$synpdf = timesArrData; // Set from the PHP response
-        adv_settings$$module$synpdf = {}; // Default empty advanced settings
-        metric_arr$$module$synpdf = []; // Default empty metric array
-
-        console.log("Preload data set:", {
-            pdf_file: pdf_file$$module$synpdf,
-            times_arr: times_arr$$module$synpdf,
-        });
-
-    } catch (error) {
-        console.error("Error in evalPreload$$module$synpdf:", error);
-        $("#err").text(`Error loading preload data: ${error.message}`);
-    }
-}
-
-//REPLACE PRELOAD WITH MYSQL DATABASE VIA PHP
-function getPreloadFromDB() {
-    return new Promise((resolve, reject) => {
-        $.ajax({
-            url: 'get_preload.php',
-            success: function (response) {
-                try {
-                    response = JSON.parse(response); // Parse the JSON string
-                } catch (error) {
-                    console.error('Error parsing JSON:', error);
-                }
-                resolve(response);
-            },
-            error: function (error) {
-                reject(error);
-            }
-        });
-    });
-}
-
-function fetchDataFromDB() {
-    return getPreloadFromDB()
-        .then(function (response) {
-            // Return the response to be handled in the chain
-            return response;
-        })
-        .catch(function (error) {
-            // Handle any errors that occurred during the AJAX call
-            console.error(error);
-        });
 }
 
 
@@ -3703,10 +3609,6 @@ function msc_check_preload$$module$synpdf() {
         pdf_data$$module$synpdf ? (a = txt2pdf$$module$synpdf(pdf_data$$module$synpdf), readPdf$$module$synpdf(a, "pdfbin")) : jpg_data$$module$synpdf ? (a = txt2pdf$$module$synpdf(jpg_data$$module$synpdf), readPdf$$module$synpdf(a, "jpgbin")) : pdf_file$$module$synpdf && readPdf$$module$synpdf(pdf_file$$module$synpdf, "url");
         offset_js$$module$synpdf && (offset$$module$synpdf = offset_js$$module$synpdf);
         media_file$$module$synpdf && !opt$$module$synpdf.nomed && (media_dir$$module$synpdf && (media_file$$module$synpdf = media_dir$$module$synpdf + media_file$$module$synpdf), setPlayer$$module$synpdf(media_file$$module$synpdf, media_file$$module$synpdf));
-        msc_tracks$$module$synpdf && msc_tracks$$module$synpdf.length && (media_dir$$module$synpdf && (msc_tracks$$module$synpdf = msc_tracks$$module$synpdf.map(function (a) {
-            return media_dir$$module$synpdf +
-                a
-        })), mixplayer$$module$mixer.init(msc_tracks$$module$synpdf, opt$$module$synpdf.hrz), hasMixer$$module$synpdf = 1);
         void 0 == msc_tracks$$module$synpdf && (lpRec$$module$synpdf.atag && (lpRec$$module$synpdf.atag.y -= 500, lpRec$$module$synpdf.btag.y -= 500), annots$$module$synpdf && annots$$module$synpdf.forEach(function (a) {
             return a.y -= 500
         }));
@@ -3763,14 +3665,9 @@ function schaalMetriek$$module$synpdf() {
 
 function resetIntf$$module$synpdf(a) {
     for (var b in opt_url$$module$synpdf) opt$$module$synpdf[b] = opt_url$$module$synpdf[b];
-    opt$$module$synpdf.ipadr && webSokOpen$$module$synpdf(opt$$module$synpdf.ipadr);
-    //Commenting out below - We don't need space for buttons since player is to the side.
-    //opt$$module$synpdf.media_height && $("#buttons").css("left" == opt$$module$synpdf.hrz ? "width" : "height", opt$$module$synpdf.media_height);
     opt$$module$synpdf.mmin && !fullmenu$$module$synpdf && opt$$module$synpdf.mmin.split(",").forEach(function (a) {
         return $("#" + a).toggle(0)
     });
-    hasMixer$$module$synpdf && (opt$$module$synpdf.spdctl =
-        0, opt$$module$synpdf.speed = 1, setSpeed$$module$synpdf(0), document.getElementById("spdctl").disabled = !0);
     for (b in opt$$module$synpdf) {
         a = $("#" + b);
         var c = a.attr("type");
@@ -3792,24 +3689,6 @@ function resetIntf$$module$synpdf(a) {
 
 function logerr$$module$synpdf(a) {
     $("#err").append(a + "\n")
-}
-
-function webSokOpen$$module$synpdf(a) {
-    sok$$module$synpdf ? logerr$$module$synpdf("websocket already open") : (sok$$module$synpdf = new WebSocket("ws://" + a + ":8091/"), sok$$module$synpdf.onmessage = function (a) {
-        "master" == a.data ? $("#mbar").css("background", "rgba(255,0,0,0.2)") : playPause$$module$synpdf(a.data, 100 * opt$$module$synpdf.delay)
-    }, sok$$module$synpdf.onerror = function (a) {
-        logerr$$module$synpdf("socket error (server inaccessible?)");
-        sok$$module$synpdf = null
-    }, sok$$module$synpdf.onopen = function (a) {
-        $("#mbar").css("background",
-            "rgba(0,255,0,0.2)");
-        opt$$module$synpdf.mstr && sok$$module$synpdf.send("master");
-        logerr$$module$synpdf("connection opened")
-    }, sok$$module$synpdf.onclose = function (a) {
-        $("#mbar").css("background", "");
-        logerr$$module$synpdf("connection closed: " + a.code);
-        sok$$module$synpdf = null
-    })
 }
 
 function checkMenu$$module$synpdf(a) {
@@ -3975,52 +3854,6 @@ function doResize$$module$synpdf() {
     msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin();
 }
 
-function loaddrop$$module$synpdf() {
-    var a = Dropbox.createChooseButton({
-        success: readDbxFile$$module$synpdf,
-        cancel: function () { },
-        linkType: "preview",
-        multiselect: !1,
-        extensions: [".pdf", ".txt", ".js", ".jpg"]
-    }),
-        b = Dropbox.createChooseButton({
-            success: function (a) {
-                readMedia$$module$synpdf("dbx", a)
-            },
-            cancel: function () { },
-            linkType: "preview",
-            multiselect: !1,
-            extensions: [".ogg", ".mp3", ".webm", ".mp4"]
-        });
-    $("#pdffile").append(a);
-    $("#mediafile").append(b)
-}
-
-function dropuse$$module$synpdf() {
-    function a(a) {
-        $("#drpuse").prop("checked", !a);
-        $("#drpuse").attr("disabled", a);
-        $("#drplbl").css("color", a ? "#aaa" : "#000")
-    }
-    if ("undefined" == typeof Dropbox) a(!0), $.ajax({
-        url: "https://www.dropbox.com/static/api/2/dropins.js",
-        dataType: "script",
-        cache: !0
-    }).done(function () {
-        a(!1);
-        Dropbox.init({
-            appKey: "ckknarypgq10318"
-        });
-        loaddrop$$module$synpdf();
-        dropuse$$module$synpdf()
-    });
-    else {
-        var b = $("#drpuse").prop("checked");
-        $(".dropbox-dropin-btn").css("display", b ? "inline-block" : "none");
-        $("#fknp, #mknp").css("display", b ? "none" : "inline-block")
-    }
-}
-
 function addtips$$module$synpdf() {
     $("#snclbl").attr("title", "enter synchronization mode and show the submenu");
     $("#implbl").attr("title", "import timing data from another preload file into this document");
@@ -4114,7 +3947,6 @@ $(document).ready(function () {
         a.stopPropagation()
     });
     $("#yubuse").change(medbtnSwitch$$module$synpdf);
-    $("#drpuse").click(dropuse$$module$synpdf);
     $("#notation").mousedown(function (a) {
         hideMenuHelp$$module$synpdf(a.clientX < this.clientWidth)
     });
@@ -4227,12 +4059,9 @@ function readStaffStrip(canvas, y1, y2, snap) {
     };
 }
 
-// Keep staff coordinates in page space and translate only pixel lookups.
-window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
-    const d = readStaffStrip(document.querySelector("#notation canvas"), y1, y2, snap);
-    if (!d) return [];
+// W owns the system boundaries. Shift-click optionally snaps the vertical extent.
+function getDrawnStaffLines(d, y1, y2, snap) {
     var pixelData = d.pixelData;
-    var b = d.stride; // stride
     var spatium = (y2 - y1) / 4;
 
     // Create interpolated 5 lines
@@ -4250,11 +4079,11 @@ window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
             var width = d.width;
             var stride = d.stride;
             // Sample 20 points across the width to be fast
-            var step = Math.max(1, Math.floor(width / 20));
+            var step = Math.floor(width / 20);
             for (var x = step; x < width; x += step) {
                 var colOffset = x * 4;
                 for (var i = 0; i < lines.length; i++) {
-                    var y = Math.round(lines[i]) - d.top;
+                    var y = Math.round(lines[i]);
                     if (y < 0 || y >= pixelData.length / stride) continue;
 
                     // Check 3 vertical pixels for max blackness (robustness)
@@ -4305,62 +4134,5 @@ window.detectBarlinesInRect = function (y1, y2, x1, x2, snap) {
         console.log("Snapping optimization applied: shifted from", cs[0], "to", bestConfig[0]);
     }
 
-    // Update system to use optimized lines
-    var sys = {
-        cs: bestConfig.map(y => y - d.top),
-        xs: { x1: x1, x2: x2 }
-    };
-
-    // Update spatium for detection
-    spatium = (bestConfig[4] - bestConfig[0]) / 4;
-
-    // Calculate whiteness threshold for this system (logic from countVsys)
-    var n = Math.round(sys.cs[0]);
-    var l = Math.round(sys.cs[4]);
-    var h = [];
-    var c = pixelData;
-
-    // Sample vertical columns to find max whiteness
-    // Only sample within the user-selected X range to avoid margin artifacts!
-    var startX = Math.max(0, Math.floor(x1)) * 4;
-    var endX = Math.min(d.width, Math.ceil(x2)) * 4;
-
-    for (var dx = startX; dx < endX; dx += 4) {
-        var k = 0;
-        // Sum pixel values in column between top and bottom lines
-        for (var e = n * b + dx; e < l * b + dx; e += b) {
-            k += c[e] + c[e + 1] + c[e + 2];
-        }
-        h.push(k / (3 * (l - n)));
-    }
-
-    var maxWit = 0;
-    for (var i = 0; i < h.length; ++i) if (h[i] > maxWit) maxWit = h[i];
-
-    // Temporarily hijack witArr[0] for findBarLines
-    // Note: This is safe because JS is single-threaded and we restore it immediately (or don't care if it's transient)
-    // But to be safe vs async rendering, we should be careful. 
-    // Since this is triggered by user click, rendering is likely done.
-
-    var oldWit0 = witArr$$module$synpdf[0];
-    witArr$$module$synpdf[0] = maxWit * opt$$module$synpdf.zwgrens;
-
-    // Override global spatium with local spatium for this system
-    var oldSpatium = spatium$$module$synpdf;
-    spatium$$module$synpdf = spatium;
-
-    // Call finding logic
-    var barlines = findBarLines$$module$synpdf([sys], b, pixelData);
-
-    // Restore globals
-    if (oldWit0 !== undefined) witArr$$module$synpdf[0] = oldWit0;
-    spatium$$module$synpdf = oldSpatium;
-
-    // Return barlines AND new coordinates
-    // We return an object if we can, but the tool expects array? 
-    // Let's return a special object that the tool can parse.
-    return {
-        barlines: barlines[0] || [],
-        cs: bestConfig
-    };
-};
+    return bestConfig;
+}

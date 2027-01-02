@@ -49,8 +49,8 @@ def main() -> None:
                         'mode': int(args.single_staff), 'pdfSha256': hashlib.sha256(file.read_bytes()).hexdigest()})
     config = json.dumps({'width': args.width, 'sources': sources}).replace('<', '\\u003c')
     html = f'''<!doctype html><html><head><base href="/synpdf_182/editmode/">
-<script src="jquery.min.js"></script><script>$.fn.ready=function(){{return this}};
-window.metricsBenchmarkConfig={config};</script><script src="pdf.min.js"></script>
+<script src="/jquery.min.js"></script><script>$.fn.ready=function(){{return this}};
+window.metricsBenchmarkConfig={config};</script><script src="/pdf.min.js"></script>
 <script src="synpdf-edit-mode.js"></script></head><body><div id="notation"></div>
 <div id="wait"></div><input id="sysprf" type="checkbox"></body></html>'''.encode()
 

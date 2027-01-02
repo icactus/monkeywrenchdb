@@ -11,7 +11,6 @@ import time
 os.environ.setdefault("TF_CPP_MIN_LOG_LEVEL", "2")
 
 import numpy as np
-from sklearn.metrics import accuracy_score, f1_score, log_loss, precision_score, recall_score, roc_auc_score
 import tensorflow as tf
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +21,8 @@ from divisi_cnn_common import (
     build_divisi_barline_model,
     fold_bn_into_conv,
 )
+from ml_common.onnx_export import export_keras_to_onnx
+from ml_common.training import calibrate_threshold_on_val, eval_split
 
 
 def augment_barline_tensor(x, y, sw):
@@ -61,57 +62,6 @@ def make_train_ds(x_tr, y_tr, sw_tr, batch_size, seed):
     ds = ds.shuffle(min(len(y_tr), 32768), seed=seed, reshuffle_each_iteration=True)
     ds = ds.map(augment_barline_tensor, num_parallel_calls=tf.data.AUTOTUNE)
     return ds.batch(batch_size).prefetch(tf.data.AUTOTUNE)
-
-
-def eval_split(probs, y, threshold=0.5):
-    preds = (probs >= threshold).astype(np.uint8)
-    tp = int(np.sum((preds == 1) & (y == 1)))
-    fp = int(np.sum((preds == 1) & (y == 0)))
-    fn = int(np.sum((preds == 0) & (y == 1)))
-    tn = int(np.sum((preds == 0) & (y == 0)))
-    return {
-        "threshold": round(float(threshold), 4),
-        "total": int(len(y)),
-        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
-        "errors": fp + fn,
-        "acc": float(accuracy_score(y, preds)),
-        "precision": float(precision_score(y, preds, zero_division=0)),
-        "recall": float(recall_score(y, preds, zero_division=0)),
-        "f1": float(f1_score(y, preds, zero_division=0)),
-        "auc": float(roc_auc_score(y, probs)) if len(np.unique(y)) > 1 else 1.0,
-        "bce": float(log_loss(y, np.clip(probs, 1e-6, 1.0 - 1e-6), labels=[0, 1])),
-    }
-
-
-def calibrate_threshold_on_val(probs, y):
-    best_f1 = -1.0
-    plateau = []
-    for th in np.linspace(0.10, 0.90, 801):
-        preds = (probs >= th).astype(np.uint8)
-        f1 = float(f1_score(y, preds, zero_division=0))
-        if f1 > best_f1 + 1e-9:
-            best_f1 = f1
-            plateau = [float(th)]
-        elif abs(f1 - best_f1) <= 1e-9:
-            plateau.append(float(th))
-    mid = round(0.5 * (plateau[0] + plateau[-1]), 3)
-    return mid, (round(plateau[0], 3), round(plateau[-1], 3)), best_f1
-
-
-def run_epoch(model, x_tr, y_tr, sw_tr, batch_size, rng, augment=True):
-    n = len(y_tr)
-    perm = rng.permutation(n)
-    losses = []
-    for start in range(0, n, batch_size):
-        idx = perm[start:start + batch_size]
-        bx = x_tr[idx]
-        if augment:
-            bx = augment_barline_batch(bx, y_tr[idx], rng)
-        by = y_tr[idx]
-        bsw = sw_tr[idx]
-        loss = model.train_on_batch(bx, by, sample_weight=bsw)
-        losses.append(float(loss[0] if isinstance(loss, (list, tuple)) else loss))
-    return float(np.mean(losses))
 
 
 def main():
@@ -264,14 +214,7 @@ def main():
     keras_path = args.out_dir / "divisi-barline-cnn.keras"
     inf_model.save(keras_path)
 
-    import tf2onnx
-    om, _ = tf2onnx.convert.from_keras(
-        inf_model,
-        input_signature=(tf.TensorSpec((None, BARLINE_H, BARLINE_W, 1), tf.float32, name="input"),),
-        opset=17,
-    )
-    onnx_path = args.out_dir / "divisi-barline-cnn.onnx"
-    onnx_path.write_bytes(om.SerializeToString())
+    onnx_path = export_keras_to_onnx(inf_model, (BARLINE_H, BARLINE_W, 1), args.out_dir / "divisi-barline-cnn.onnx")
     meta = {
         "input_shape": [BARLINE_H, BARLINE_W, 1],
         "bands": [36, 24, 36],

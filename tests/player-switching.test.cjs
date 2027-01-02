@@ -52,7 +52,7 @@ function setup() {
     vm.runInContext(source.slice(source.indexOf('async function sendVarToSynpdf'), source.indexOf('function addInvertButtonListener')), context);
     context.loadRecording = async (data, seq) => { context.MW.player.recordingData = data; await context.sendVarToSynpdf(data, seq); };
     context.MW.player.recordingData = { ...recording, metric_arr_id: 41 };
-    vm.runInContext(source.slice(source.indexOf("$('#instruments-dropdown').change"), source.indexOf('function displayMultiplePartLinks')), context);
+    vm.runInContext(source.slice(source.indexOf("$('#instruments-dropdown').change"), source.indexOf('// FOR LOADING VIA CLICK IN RECORDINGS MENU OR FROM URL')), context);
     return { context, elements, pdfs, videos, scroller, piece, partSelector, recordingSelector,
         part: data => { part = { ...part, ...data }; handlers['#instruments-dropdown'].call(partSelector); },
         recording: data => { recording = { ...recording, ...data }; return handlers['#recordings-dropdown'].call(recordingSelector); } };

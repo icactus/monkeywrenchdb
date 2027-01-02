@@ -2,17 +2,11 @@
 deployment:
   tasks:
     - export DEPLOYPATH=/home/monkcdmb/public_html/
-    - /bin/cp fetch_pieces.php $DEPLOYPATH
-    - /bin/cp fetchinstruments_data.php $DEPLOYPATH
-    - /bin/cp fetchrecordings_data.php $DEPLOYPATH
-    - /bin/cp get_new_instrument_data.php $DEPLOYPATH
-    - /bin/cp get_preload.php $DEPLOYPATH
-    - /bin/cp get_recording_instruments.php $DEPLOYPATH
+    - /bin/rm -f ${DEPLOYPATH}fetch_pieces.php ${DEPLOYPATH}fetchinstruments_data.php ${DEPLOYPATH}fetchrecordings_data.php ${DEPLOYPATH}get_recording_instruments.php ${DEPLOYPATH}fetch_catalog.php ${DEPLOYPATH}get_new_instrument_data.php ${DEPLOYPATH}get_preload.php ${DEPLOYPATH}get_recording_from_url.php ${DEPLOYPATH}homepage.php ${DEPLOYPATH}piece_landing_helpers.php
     - /bin/cp site-navigation.php $DEPLOYPATH
     - /bin/cp site-information.php $DEPLOYPATH
     - /bin/cp index.php $DEPLOYPATH
-    - /bin/cp homepage.php $DEPLOYPATH
-    - /bin/cp fetch_catalog.php library-manifest.php $DEPLOYPATH
+    - /bin/cp library-manifest.php $DEPLOYPATH
     - /bin/rm -f ${DEPLOYPATH}homepage-mockup.html
     - /bin/cp stripped-synpdf-extras.js $DEPLOYPATH
     - /bin/cp stripped-synpdf.js $DEPLOYPATH
@@ -21,13 +15,11 @@ deployment:
     - /bin/sh -c 'if [ -f .htaccess ]; then /bin/cp .htaccess "$DEPLOYPATH"; fi'
     - /bin/sh -c 'if [ -f sitemap.php ]; then /bin/cp sitemap.php "$DEPLOYPATH"; fi'
     - /bin/sh -c 'if [ -f piece.php ]; then /bin/cp piece.php "$DEPLOYPATH"; fi'
-    - /bin/sh -c 'if [ -f piece_landing_helpers.php ]; then /bin/cp piece_landing_helpers.php "$DEPLOYPATH"; fi'
     - /bin/cp synpdf-editor-extension.js $DEPLOYPATH
     - /bin/cp auth_login.php $DEPLOYPATH
     - /bin/cp auth_callback.php $DEPLOYPATH
     - /bin/cp auth_logout.php $DEPLOYPATH
     - /bin/cp session_config.php $DEPLOYPATH
-    - /bin/cp get_recording_from_url.php $DEPLOYPATH
     - /bin/cp history_api.php $DEPLOYPATH
     - /bin/cp favorites_api.php $DEPLOYPATH
     - /bin/cp requests.php $DEPLOYPATH
@@ -45,18 +37,18 @@ deployment:
     - /bin/mkdir -p ${DEPLOYPATH}tools/vendor
     - /bin/cp tools/pdf-region-swapper.html tools/pdf-region-swapper.css tools/pdf-region-swapper.js tools/pdf-region-swapper-core.js ${DEPLOYPATH}tools/
     - /bin/cp tools/vendor/pdf-lib-1.17.1.min.js tools/vendor/pdf-lib-LICENSE.md ${DEPLOYPATH}tools/vendor/
-    - /bin/cp pdf.min.js pdf.worker.min.js $DEPLOYPATH
+    - /bin/cp jquery.min.js pdf.min.js pdf.worker.min.js $DEPLOYPATH
     - /bin/mkdir -p ${DEPLOYPATH}models
     - /bin/cp synpdf_182/models/*.onnx synpdf_182/models/*.onnx.json synpdf_182/models/.htaccess ${DEPLOYPATH}models/
     - /bin/rm -rf ${DEPLOYPATH}models/history
     - /bin/rm -f ${DEPLOYPATH}models/ml-barline-model.js ${DEPLOYPATH}models/barline-patch-cnn-3x6-browser.js ${DEPLOYPATH}models/barline-patch-cnn-3x6-summary.json ${DEPLOYPATH}models/piano-barline-patch-cnn-browser.js ${DEPLOYPATH}models/piano-barline-patch-cnn-summary.json ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx ${DEPLOYPATH}models/piano-barline-patch-cnn.onnx.json ${DEPLOYPATH}models/divisi-mmr-presence-cnn.onnx.json
     - /bin/mkdir -p ${DEPLOYPATH}data/metrics
-    - /bin/mkdir -p ${DEPLOYPATH}data/recordings/by-piece
     - /bin/mkdir -p ${DEPLOYPATH}data/times
     - /bin/cp data/.htaccess ${DEPLOYPATH}data/.htaccess
-    - /bin/cp data/recordings/.htaccess ${DEPLOYPATH}data/recordings/.htaccess
+    - /bin/rm -rf ${DEPLOYPATH}data/recordings
 
     - export DEPLOYPATH2=/home/monkcdmb/phpfiles/
+    - /bin/cp phpfiles/bootstrap.php phpfiles/homepage.php phpfiles/piece_landing_helpers.php $DEPLOYPATH2
     - /bin/cp phpfiles/composers-addnew.php $DEPLOYPATH2
     - /bin/cp phpfiles/get_pieces_and_composers.php $DEPLOYPATH2
     - /bin/cp phpfiles/metric-arr-post.php $DEPLOYPATH2
@@ -67,7 +59,8 @@ deployment:
     - /bin/cp phpfiles/recording_sync_contributions.php $DEPLOYPATH2
     - /bin/cp phpfiles/leaderboard_cache.php $DEPLOYPATH2
     - /bin/cp phpfiles/update_recording_sync.php $DEPLOYPATH2
-    - /bin/cp phpfiles/static_recordings.php phpfiles/library_cache.php $DEPLOYPATH2
+    - /bin/cp phpfiles/library_cache.php $DEPLOYPATH2
+    - /bin/rm -f ${DEPLOYPATH2}static_recordings.php
     - /bin/cp phpfiles/music_requests.php $DEPLOYPATH2
     - /bin/rm -f ${DEPLOYPATH2}auth_config.example.php
     - /bin/cp phpfiles/cloudflare_purge.php $DEPLOYPATH2
@@ -79,18 +72,18 @@ deployment:
     - /bin/cp scripts/compress-pdf-low-memory.py scripts/process-pdf-queue.py scripts/deskew-pdf.py scripts/rust_deskew.py scripts/optimize-pdfs-fast-load.py scripts/pdf-compressor-requirements.txt /home/monkcdmb/pdf-queue-tools/
     - /bin/cp native/pdf_deskew/bin/mw-pdf-deskew-worker /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker.tmp && /bin/chmod +x /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker.tmp && /bin/mv -f /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker.tmp /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker
     - /bin/rm -f /home/monkcdmb/pdf-queue-tools/scan-pdf-barlines.py /home/monkcdmb/pdf-queue-tools/barline-worker-runner.js /home/monkcdmb/pdf-queue-tools/detect_multimeasure_rests.py /home/monkcdmb/pdf-queue-tools/barline-worker-requirements.txt /home/monkcdmb/pdf-queue-tools/.barline-worker-enabled
-    - /bin/rm -f ${DEPLOYPATH3}CNN-editor-mode.php ${DEPLOYPATH3}ml-label-editor.php ${DEPLOYPATH3}ml-label-tools.js
+    - /bin/rm -f ${DEPLOYPATH3}CNN-editor-mode.php ${DEPLOYPATH3}ml-label-editor.php ${DEPLOYPATH3}ml-label-tools.js ${DEPLOYPATH3}jquery.min.js ${DEPLOYPATH3}pdf.min.js ${DEPLOYPATH3}pdf.worker.min.js
     - /bin/cp synpdf_182/editmode/edit-mode-tools.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/part-count-check.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/part-jump-editor.js $DEPLOYPATH3
-    - /bin/cp synpdf_182/editmode/exception-review.js synpdf_182/editmode/exception-review.css synpdf_182/editmode/multimeasure-rest-detect.js synpdf_182/editmode/divisi-cnn-detect.js synpdf_182/editmode/fullscore-cnn-detect.js $DEPLOYPATH3
+    - /bin/cp synpdf_182/editmode/exception-review.js synpdf_182/editmode/exception-review.css synpdf_182/editmode/onnx-runtime-helpers.js synpdf_182/editmode/staff-geometry.js synpdf_182/editmode/multimeasure-rest-detect.js synpdf_182/editmode/divisi-cnn-detect.js synpdf_182/editmode/fullscore-cnn-detect.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/synpdf-edit-mode.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/metric-store.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/correction-log-tools.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/barline-detect-v2.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/barline-patch-cnn-runtime.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/dispatcher.php $DEPLOYPATH3
-    - /bin/cp synpdf_182/editmode/load_file.php $DEPLOYPATH3
+    - /bin/rm -f ${DEPLOYPATH3}load_file.php
     - /bin/cp synpdf_182/editmode/get_recordings_already_synced.php $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/yubsync.php $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/yubsync-tutorial.php synpdf_182/editmode/yubsync-tutorial.js synpdf_182/editmode/yubsync-tutorial.css $DEPLOYPATH3
