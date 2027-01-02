@@ -39,6 +39,9 @@ if ($isSeoLandingEntry) {
 if ($hasInitialRecordingTarget) {
     $bodyClasses[] = 'initial-recording-target';
 }
+if (!empty($mwPreviewEditorMode)) {
+    $bodyClasses[] = 'preview-editor-mode';
+}
 ?>
 <!DOCTYPE HTML>
 <html lang="en">
@@ -129,7 +132,11 @@ if ($hasInitialRecordingTarget) {
     <link rel="stylesheet" href="assets/css/player-pane.css?v=5" />
     <?php if (!empty($mwPreviewEditorMode)): ?>
     <style>
-        /* Keep the preview-editor sidebar scrollable so Quick Fix + controls are never clipped by section2 overflow:hidden */
+        /* Preview editor is desktop-only (>=768px): keep the sidebar scrollable on
+           desktop/tablet and display an explicit notice on phone viewports. */
+        .preview-editor-mobile-notice {
+            display: none;
+        }
         @media (min-width: 768px) {
             sidecontentbar {
                 box-sizing: border-box;
@@ -140,6 +147,25 @@ if ($hasInitialRecordingTarget) {
             }
             .quickfix-list {
                 max-height: 320px;
+            }
+        }
+        @media (max-width: 767px) {
+            body.preview-editor-mode .preview-editor-mobile-notice {
+                display: block;
+                padding: 8px 12px;
+                background: #fff3cd;
+                color: #664d03;
+                border-bottom: 1px solid #ffecb5;
+                font: 500 13px/1.4 'IBM Plex Sans', system-ui, sans-serif;
+                text-align: center;
+            }
+            html.inverted body.preview-editor-mode .preview-editor-mobile-notice {
+                background: #332701;
+                color: #ffda6a;
+                border-bottom-color: #664d03;
+            }
+            body.preview-editor-mode sidecontentbar {
+                display: none !important;
             }
         }
     </style>
@@ -225,6 +251,11 @@ if ($hasInitialRecordingTarget) {
             <button type="button" id="study-construction-dismiss" class="study-construction-dismiss" aria-label="Dismiss news announcement">×</button>
         </div>
     </aside>
+    <?php if (!empty($mwPreviewEditorMode)): ?>
+    <div id="preview-editor-mobile-notice" class="preview-editor-mobile-notice" role="status">
+        Preview editor is designed for desktop screens. Open this link on a wider screen to edit timings or save changes.
+    </div>
+    <?php endif; ?>
     <!-- <sidebar></sidebar> -->
     <section1>
         <div id="header">

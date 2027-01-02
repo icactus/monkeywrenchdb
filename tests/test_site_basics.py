@@ -172,6 +172,14 @@ class HomepageWiringTests(unittest.TestCase):
         self.assertIn("MWLibrary.catalog()", self.src("js/homepage.js"))
         self.assertIn("js/library-data.js", index)
 
+    def test_preview_editor_renders_desktop_only_mobile_notice(self):
+        page = php_include("preview-editor.php")
+        self.assertEqual(page.returncode, 0, page.stderr)
+        self.assertNotIn("Undefined variable", page.stderr)
+        self.assertIn("preview-editor-mode", page.stdout)
+        self.assertIn('id="preview-editor-mobile-notice"', page.stdout)
+        self.assertIn("synpdf-editor-extension.js", page.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -413,6 +413,68 @@ try {
     checkLibrary(($sym6['movement_boundaries'] ?? null) === [0, 2, 8, 11],
         'Piece snapshots preserve all sorted movement playback boundaries (including unnamed starts).');
 
+    // Piece landing & sitemap cache helpers: healthy cache hits, plus graceful null fallback on missing/corrupt files.
+    $publicRoot = $fixture . '/public';
+    mwLibraryRefresh($db, null, $publicRoot);
+    $cacheIndexPath = MW_LIBRARY_CACHE_DIR . '/current.json';
+    $savedIndex = file_get_contents($cacheIndexPath);
+    $parsedIndex = json_decode($savedIndex, true, 512, JSON_THROW_ON_ERROR);
+
+    $cacheCandidates = mwGetPieceLandingCandidatesFromCache($publicRoot);
+    checkLibrary(is_array($cacheCandidates) && count($cacheCandidates) >= 1,
+        'Healthy library cache yields piece landing candidates without SQL.');
+    $cacheAvailable = false;
+    $resolvedFromCache = mwResolvePieceLandingBySlugFromCache('dvorak-la-boheme', $publicRoot, $cacheAvailable);
+    checkLibrary($cacheAvailable === true && $resolvedFromCache !== null && $resolvedFromCache['piece_id'] === 5,
+        'Healthy library cache resolves known piece slug.');
+    $cacheAvailable = false;
+    $missingSlug = mwResolvePieceLandingBySlugFromCache('nonexistent-composer-piece', $publicRoot, $cacheAvailable);
+    checkLibrary($cacheAvailable === true && $missingSlug === null,
+        'Healthy library cache reports cacheAvailable=true for genuinely unknown slugs.');
+
+    // Missing piece snapshot -> cacheAvailable=false so piece.php falls back to DB.
+    $piece5Path = $publicRoot . '/' . $parsedIndex['pieces'][5];
+    $savedPiece5 = file_get_contents($piece5Path);
+    unlink($piece5Path);
+    $cacheAvailable = true;
+    $res = mwResolvePieceLandingBySlugFromCache('dvorak-la-boheme', $publicRoot, $cacheAvailable);
+    checkLibrary($res === null && $cacheAvailable === false,
+        'Missing piece snapshot returns null with cacheAvailable=false instead of throwing.');
+
+    // Corrupt piece snapshot -> cacheAvailable=false so piece.php falls back to DB.
+    file_put_contents($piece5Path, '{corrupt json');
+    $cacheAvailable = true;
+    $res = mwResolvePieceLandingBySlugFromCache('dvorak-la-boheme', $publicRoot, $cacheAvailable);
+    checkLibrary($res === null && $cacheAvailable === false,
+        'Corrupt piece snapshot returns null with cacheAvailable=false instead of throwing.');
+    file_put_contents($piece5Path, $savedPiece5);
+
+    // Missing and corrupt catalog snapshot -> null fallback for both sitemap and piece.php.
+    $catalogPath = $publicRoot . '/' . $parsedIndex['catalog'];
+    $savedCatalog = file_get_contents($catalogPath);
+    unlink($catalogPath);
+    checkLibrary(mwGetPieceLandingCandidatesFromCache($publicRoot) === null,
+        'Missing catalog snapshot returns null instead of throwing.');
+    file_put_contents($catalogPath, '{not json');
+    checkLibrary(mwGetPieceLandingCandidatesFromCache($publicRoot) === null,
+        'Corrupt catalog snapshot returns null instead of throwing.');
+    file_put_contents($catalogPath, $savedCatalog);
+
+    // Missing and corrupt current.json -> null fallback for both sitemap and piece.php.
+    unlink($cacheIndexPath);
+    $cacheAvailable = true;
+    checkLibrary(mwGetPieceLandingCandidatesFromCache($publicRoot) === null
+        && mwResolvePieceLandingBySlugFromCache('dvorak-la-boheme', $publicRoot, $cacheAvailable) === null
+        && $cacheAvailable === false,
+        'Missing current.json falls back cleanly without fatal error.');
+    file_put_contents($cacheIndexPath, 'not-json');
+    $cacheAvailable = true;
+    checkLibrary(mwGetPieceLandingCandidatesFromCache($publicRoot) === null
+        && mwResolvePieceLandingBySlugFromCache('dvorak-la-boheme', $publicRoot, $cacheAvailable) === null
+        && $cacheAvailable === false,
+        'Corrupt current.json falls back cleanly without fatal error.');
+    file_put_contents($cacheIndexPath, $savedIndex);
+
     echo "Passed $checks library cache checks.\n";
 } finally {
     if (is_resource($server)) { proc_terminate($server); proc_close($server); }

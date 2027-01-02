@@ -4,9 +4,10 @@ require_once is_file(__DIR__ . '/../phpfiles/piece_landing_helpers.php')
     : __DIR__ . '/phpfiles/piece_landing_helpers.php';
 
 $pieceSlug = $_GET['piece'] ?? '';
-$pieceLanding = mwResolvePieceLandingBySlugFromCache($pieceSlug, __DIR__);
+$cacheAvailable = false;
+$pieceLanding = mwResolvePieceLandingBySlugFromCache($pieceSlug, __DIR__, $cacheAvailable);
 
-if ($pieceLanding === null && mwGetPieceLandingCandidatesFromCache(__DIR__) === null) {
+if ($pieceLanding === null && !$cacheAvailable) {
     require_once is_file(__DIR__ . '/../phpfiles/bootstrap.php')
         ? __DIR__ . '/../phpfiles/bootstrap.php'
         : __DIR__ . '/phpfiles/bootstrap.php';

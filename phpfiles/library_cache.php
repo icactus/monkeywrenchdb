@@ -76,7 +76,11 @@ function mwLibraryManifest(array $selector): array
 function mwLibraryReadSnapshot(string $url, ?string $root = null): array
 {
     if (!preg_match('~^data/library/(catalog|pieces)/[a-f0-9]{64}\.json$~D', $url)) throw new RuntimeException('Invalid library URL.');
-    return json_decode(file_get_contents(mwLibraryWebroot($root) . '/' . $url), true, 512, JSON_THROW_ON_ERROR);
+    $json = @file_get_contents(mwLibraryWebroot($root) . '/' . $url);
+    if ($json === false) throw new RuntimeException('Library snapshot file is missing.');
+    $decoded = json_decode($json, true, 512, JSON_THROW_ON_ERROR);
+    if (!is_array($decoded)) throw new RuntimeException('Invalid library snapshot.');
+    return $decoded;
 }
 
 function mwLibraryPdfBytes(?string $root, int $pieceId, int $instrumentId, ?string $editionLabel): ?int

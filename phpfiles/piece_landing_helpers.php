@@ -172,12 +172,16 @@ function mwResolvePieceLandingBySlug(mysqli $conn, string $slug): ?array
 function mwGetPieceLandingCandidatesFromCache(?string $webRoot = null): ?array
 {
     require_once __DIR__ . '/library_cache.php';
-    $manifest = mwLibraryManifest([], $webRoot);
-    if (!$manifest || empty($manifest['url'])) {
+    try {
+        $manifest = mwLibraryManifest([]);
+        if (empty($manifest['url'])) {
+            return null;
+        }
+        $catalog = mwLibraryReadSnapshot($manifest['url'], $webRoot);
+    } catch (Throwable $e) {
         return null;
     }
-    $catalog = mwLibraryReadSnapshot($manifest['url'], $webRoot);
-    if (!is_array($catalog) || !isset($catalog['pieces']) || !is_array($catalog['pieces'])) {
+    if (!isset($catalog['pieces']) || !is_array($catalog['pieces'])) {
         return null;
     }
 
@@ -209,10 +213,12 @@ function mwGetPieceLandingCandidatesFromCache(?string $webRoot = null): ?array
     return $rows;
 }
 
-function mwResolvePieceLandingBySlugFromCache(string $slug, ?string $webRoot = null): ?array
+function mwResolvePieceLandingBySlugFromCache(string $slug, ?string $webRoot = null, ?bool &$cacheAvailable = null): ?array
 {
+    $cacheAvailable = false;
     $slug = trim($slug, "/ \t\n\r\0\x0B");
     if ($slug === '') {
+        $cacheAvailable = true;
         return null;
     }
     $candidates = mwGetPieceLandingCandidatesFromCache($webRoot);
@@ -224,12 +230,17 @@ function mwResolvePieceLandingBySlugFromCache(string $slug, ?string $webRoot = n
         if ($piece['piece_slug'] !== $slug) {
             continue;
         }
-        $manifest = mwLibraryManifest(['pieceId' => $piece['piece_id']], $webRoot);
-        if (!$manifest || empty($manifest['url'])) {
+        try {
+            $manifest = mwLibraryManifest(['pieceId' => $piece['piece_id']]);
+            if (empty($manifest['url'])) {
+                return null;
+            }
+            $snapshot = mwLibraryReadSnapshot($manifest['url'], $webRoot);
+        } catch (Throwable $e) {
             return null;
         }
-        $snapshot = mwLibraryReadSnapshot($manifest['url'], $webRoot);
-        if (!is_array($snapshot) || empty($snapshot['parts']) || empty($snapshot['recordings'])) {
+        if (empty($snapshot['parts']) || empty($snapshot['recordings'])
+            || !is_array($snapshot['parts']) || !is_array($snapshot['recordings'])) {
             return null;
         }
         $metricRow = $snapshot['parts'][0];
@@ -237,6 +248,7 @@ function mwResolvePieceLandingBySlugFromCache(string $slug, ?string $webRoot = n
         usort($recordings, static fn(array $a, array $b): int => ((int) $a['recording_id']) <=> ((int) $b['recording_id']));
         $recordingRow = $recordings[0];
 
+        $cacheAvailable = true;
         return [
             'piece_id' => $piece['piece_id'],
             'piece_name' => $piece['piece_name'],
@@ -252,5 +264,6 @@ function mwResolvePieceLandingBySlugFromCache(string $slug, ?string $webRoot = n
         ];
     }
 
+    $cacheAvailable = true;
     return null;
 }
