@@ -1,22 +1,15 @@
 <?php
 
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
+ini_set('display_errors', 0);
+ini_set('display_startup_errors', 0);
+ini_set('log_errors', 1);
 error_reporting(E_ALL);
 
 header('Content-Type: application/json; charset=utf-8');
 
-if (file_exists('session_config.php')) {
-    require_once 'session_config.php';
-} elseif (file_exists('../session_config.php')) {
-    require_once '../session_config.php';
-} elseif (file_exists('../../session_config.php')) {
-    require_once '../../session_config.php';
-} else {
-    session_start();
-}
-
-if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
+require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
+mwEditmodeStartSession(__DIR__);
+if (!mwEditmodeCanAccess((int) ($_SESSION['user_id'] ?? 0), false)) {
     http_response_code(403);
     echo json_encode(['success' => false, 'error' => 'Access denied']);
     exit;

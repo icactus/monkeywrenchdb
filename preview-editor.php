@@ -5,9 +5,6 @@ if (file_exists('session_config.php')) {
 } else {
     session_start();
 }
-
-// Handle share link (guests)
-$is_share_link = isset($_GET['share']);
 ?>
 <!DOCTYPE HTML>
 <html>
@@ -57,9 +54,6 @@ $is_share_link = isset($_GET['share']);
     <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:ital,wght@0,100..700;1,100..700&display=swap"
         rel="stylesheet">
     <script src="jquery.min.js"></script>
-    <?php if (isset($_SESSION['user_id']) || $is_share_link): ?>
-        <script src="js/annotation-layer.js?v=105"></script>
-    <?php endif; ?>
     <script>
         window.loggedInUserId = <?php echo isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : 'null'; ?>;
     </script>
@@ -107,15 +101,12 @@ $is_share_link = isset($_GET['share']);
                         <div id="mobile-header-menu">
                             <?php if (isset($_SESSION['user_id'])): ?>
                                 <div class="mobile-menu-greeting">
-                                    Hello, <?= htmlspecialchars(explode(' ', $_SESSION['user_name'])[0]) ?>
+                                    Hello, <?= htmlspecialchars(explode(' ', $_SESSION['user_name'])[0], ENT_QUOTES, 'UTF-8') ?>
                                 </div>
                                 <a href="javascript:void(0)"
                                     onclick="toggleHistoryMenu(); toggleMobileHeaderMenu();">History</a>
                                 <a href="javascript:void(0)"
                                     onclick="toggleFavoritesMenu(); toggleMobileHeaderMenu();">Favorites</a>
-                                <a href="javascript:void(0)"
-                                    onclick="toggleAnnotationsManager(); toggleMobileHeaderMenu();">My
-                                    Markings</a>
                             <?php else: ?>
                                 <a href="auth_login.php?provider=google" class="mobile-menu-login">
                                     <svg viewBox="0 0 24 24" width="18" height="18" class="inline-svg-icon">
@@ -157,9 +148,9 @@ $is_share_link = isset($_GET['share']);
                             <div class="nav-user-dropdown">
                                 <button class="nav-user-trigger" onclick="toggleUserDropdown(event)">
                                     <span
-                                        class="nav-user-avatar"><?= strtoupper(substr($_SESSION['user_name'], 0, 1)) ?></span>
+                                        class="nav-user-avatar"><?= htmlspecialchars(mb_strtoupper(mb_substr((string) ($_SESSION['user_name'] ?? ''), 0, 1)), ENT_QUOTES, 'UTF-8') ?></span>
                                     <span
-                                        class="nav-user-name"><?= htmlspecialchars(explode(' ', $_SESSION['user_name'])[0]) ?></span>
+                                        class="nav-user-name"><?= htmlspecialchars(explode(' ', (string) ($_SESSION['user_name'] ?? ''))[0], ENT_QUOTES, 'UTF-8') ?></span>
                                     <svg class="nav-user-chevron" width="12" height="12" viewBox="0 0 24 24" fill="none"
                                         stroke="currentColor" stroke-width="2">
                                         <path d="M6 9l6 6 6-6" />
@@ -183,14 +174,6 @@ $is_share_link = isset($_GET['share']);
                                                 points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
                                         </svg>
                                         Favorites
-                                    </a>
-                                    <a href="javascript:void(0)" onclick="toggleAnnotationsManager(); closeUserDropdown();">
-                                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                                            stroke-width="2">
-                                            <path d="M12 19l7-7 3 3-7 7-3-3z" />
-                                            <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-                                        </svg>
-                                        My Markings
                                     </a>
                                     <?php if (isset($_SESSION['user_role']) && $_SESSION['user_role'] === 'admin'): ?>
                                         <div class="nav-dropdown-divider"></div>
@@ -303,26 +286,6 @@ $is_share_link = isset($_GET['share']);
         <ul id="favorites-list" class="favorites-list"></ul>
     </div>
 
-    <!-- Markings Manager Modal -->
-    <?php if (isset($_SESSION['user_id'])): ?>
-        <div id="annotations-backdrop" class="modal-backdrop"></div>
-        <div id="annotations-modal" class="annotations-modal">
-            <div class="annotations-header">
-                <h3>
-                    <svg class="modal-header-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                        <path d="M12 19l7-7 3 3-7 7-3-3z" />
-                        <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-                    </svg>
-                    My Markings
-                </h3>
-                <button class="annotations-close" onclick="toggleAnnotationsManager()" aria-label="Close">&times;</button>
-            </div>
-            <ul id="annotations-list" class="annotations-list"></ul>
-            <button onclick="createNewAnnotationSet(prompt('Name your markings:', 'My Markings'))"
-                class="annotations-new-btn">+
-                New Markings</button>
-        </div>
-    <?php endif; ?>
     <div id="sync">
         <div id="mbar">
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor" width="24px" height="24px">
@@ -442,23 +405,6 @@ $is_share_link = isset($_GET['share']);
                     <h3 id="movements-heading">Movements</h3>
                     <ul id="movements-list" class="movements-list"></ul>
                 </nav>
-                <!-- Annotations Section (Visible for logged-in users OR when shared annotations loaded) -->
-                <div id="annotations-section"
-                    style="display: <?php echo (isset($_SESSION['user_id']) ? 'block' : 'none'); ?>;">
-                    <div class="annotations-section-header">
-                        <h3>✏️ Markings</h3>
-                        <?php if (isset($_SESSION['user_id'])): ?>
-                            <button id="annotation-toggle-btn" onclick="toggleAnnotationMode()">
-                                Edit
-                            </button>
-                        <?php endif; ?>
-                    </div>
-                    <div id="annotations-visibility-row">
-                        <label>Show markings</label>
-                        <input type="checkbox" id="annotations-visibility-toggle" checked
-                            onchange="toggleAnnotationsVisibility()">
-                    </div>
-                </div>
                 <div class="mobile-only">
                     <div class="mobile-controls-divider"></div>
                     <button id="share-btn-mobile">Share Link</button>
@@ -551,133 +497,6 @@ $is_share_link = isset($_GET['share']);
         </div>
     </section3>
 
-    <!-- Annotation Toolbar (logged-in users only) -->
-    <?php if (isset($_SESSION['user_id'])): ?>
-        <div id="annotation-toolbar">
-            <!-- Drawing Tools -->
-            <!-- Pen with popover -->
-            <div class="pen-popover-wrapper">
-                <button id="pen-btn" class="annotation-tool-btn active" data-tool="pen" onclick="togglePenPopover()"
-                    title="Pen Settings">
-                    <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2"
-                        stroke-linecap="round" stroke-linejoin="round">
-                        <path d="M12 19l7-7 3 3-7 7-3-3z" />
-                        <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-                        <path d="M2 2l7.586 7.586" />
-                    </svg>
-                </button>
-                <!-- Pen Popover - opens upward, aligned to left -->
-                <div id="pen-popover">
-                    <div class="pen-popover-content">
-                        <!-- Colors -->
-                        <button onclick="selectPenColor('#000000')" class="color-swatch active" data-color="#000000"
-                            style="background:#000000;"></button>
-                        <button onclick="selectPenColor('#e53935')" class="color-swatch" data-color="#e53935"
-                            style="background:#e53935;"></button>
-                        <button onclick="selectPenColor('#1e88e5')" class="color-swatch" data-color="#1e88e5"
-                            style="background:#1e88e5;"></button>
-                        <button onclick="selectPenColor('#43a047')" class="color-swatch" data-color="#43a047"
-                            style="background:#43a047;"></button>
-                        <button onclick="selectPenColor('#fb8c00')" class="color-swatch" data-color="#fb8c00"
-                            style="background:#fb8c00;"></button>
-                        <button onclick="selectPenColor('#8e24aa')" class="color-swatch" data-color="#8e24aa"
-                            style="background:#8e24aa;"></button>
-                        <!-- Divider -->
-                        <div class="toolbar-divider-small"></div>
-                        <!-- Widths -->
-                        <button onclick="selectPenWidth(1)" class="width-btn" data-width="1">
-                            <div class="width-btn-line" style="height:1px;"></div>
-                        </button>
-                        <button onclick="selectPenWidth(2)" class="width-btn active" data-width="2">
-                            <div class="width-btn-line" style="height:2px;"></div>
-                        </button>
-                        <button onclick="selectPenWidth(4)" class="width-btn" data-width="4">
-                            <div class="width-btn-line" style="height:4px;"></div>
-                        </button>
-                    </div>
-                </div>
-            </div>
-            <button class="annotation-tool-btn" data-tool="eraser" onclick="setAnnotationTool('eraser')" title="Eraser">
-                <img src="assets/img/eraser2.svg?v=3" width="24" height="24" alt="Eraser">
-            </button>
-            <button class="annotation-tool-btn" data-tool="hand" onclick="setAnnotationTool('hand')" title="Scroll Mode">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M18 11V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v0" />
-                    <path d="M14 10V4a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v2" />
-                    <path d="M10 10.5V6a2 2 0 0 0-2-2v0a2 2 0 0 0-2 2v8" />
-                    <path
-                        d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15" />
-                </svg>
-            </button>
-            <div class="toolbar-divider"></div>
-            <!-- Hidden color/width inputs for JS compatibility -->
-            <input type="hidden" id="annotation-color" value="#000000">
-            <input type="hidden" id="annotation-width" value="2">
-            <!-- Undo/Redo -->
-            <button id="undo-btn" class="disabled" onclick="annotationUndo()" title="Undo">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M3 7v6h6" />
-                    <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
-                </svg>
-            </button>
-            <button id="redo-btn" class="disabled" onclick="annotationRedo()" title="Redo">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#333" stroke-width="2"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M21 7v6h-6" />
-                    <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3L21 13" />
-                </svg>
-            </button>
-            <!-- Annotation Set Picker -->
-            <select id="annotation-set-picker" onchange="switchAnnotationSet(parseInt(this.value))"
-                title="Switch Annotation Set">
-            </select>
-            <button class="toolbar-btn-small" onclick="toggleAnnotationsManager()" title="Manage Notes">
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#666" stroke-width="2"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z" />
-                </svg>
-            </button>
-            <button class="toolbar-btn-small" onclick="createNewAnnotationSet(prompt('Name your notes:', 'My Notes'))"
-                title="Create New Notes">+</button>
-            <button id="import-btn" onclick="importSharedAnnotations()" title="Import to My Notes">Import</button>
-            <div class="toolbar-divider"></div>
-            <!-- Actions: Share → Done (autosave handles saving) -->
-            <button class="toolbar-share-btn" onclick="shareAnnotations()" title="Share Link">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <circle cx="18" cy="5" r="3" />
-                    <circle cx="6" cy="12" r="3" />
-                    <circle cx="18" cy="19" r="3" />
-                    <line x1="8.59" y1="13.51" x2="15.42" y2="17.49" />
-                    <line x1="15.41" y1="6.51" x2="8.59" y2="10.49" />
-                </svg>
-            </button>
-            <button class="toolbar-done-btn" onclick="toggleAnnotationMode()" title="Done Editing">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.5"
-                    stroke-linecap="round" stroke-linejoin="round">
-                    <polyline points="20 6 9 17 4 12" />
-                </svg>
-            </button>
-        </div>
-        <style>
-            .annotation-tool-btn.active {
-                background: #4a90d9 !important;
-            }
-
-            /* Hand tool uses grab cursor */
-            body.hand-cursor-active .annotation-canvas,
-            body.hand-cursor-active #notation-scroll {
-                cursor: grab;
-            }
-
-            body.annotations-hidden .annotation-canvas {
-                display: none !important;
-            }
-        </style>
-    <?php endif; ?>
-
     <!-- Notification Element -->
     <div id="notification" role="status" aria-live="polite" aria-atomic="true">
         Link copied to clipboard!
@@ -703,9 +522,9 @@ $is_share_link = isset($_GET['share']);
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=12"></script>
     <script src="js/system-alignment.js?v=2"></script>
-    <script src="stripped-synpdf.js?v=374"></script>
+    <script src="stripped-synpdf.js?v=375"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=302"></script>
+    <script src="stripped-synpdf-extras.js?v=303"></script>
     <script>
         window.setDarkMode = function (isDark) {
             document.documentElement.classList.toggle('inverted', isDark);
@@ -761,7 +580,7 @@ $is_share_link = isset($_GET['share']);
             });
         }
     </script>
-    <script src="synpdf-editor-extension.js?v=17"></script>
+    <script src="synpdf-editor-extension.js?v=18"></script>
 </body>
 
 </html>

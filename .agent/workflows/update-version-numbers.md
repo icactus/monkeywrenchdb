@@ -22,7 +22,6 @@ When you modify JavaScript or CSS files, you must update the query string versio
 ## Files to Check
 - `stripped-synpdf.js`
 - `stripped-synpdf-extras.js`
-- `annotation-layer.js`
 - `js/history-manager.js`
 - `assets/css/stripped-synpdf-styles.css`
 

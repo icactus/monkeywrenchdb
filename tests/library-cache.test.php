@@ -14,11 +14,14 @@ $database = 'mw_library_test_' . bin2hex(random_bytes(6));
 $checks = 0; $server = null;
 function checkLibrary($ok, $label) { global $checks; if (!$ok) throw new RuntimeException($label); $checks++; }
 function removeLibraryFixture($dir) { foreach (scandir($dir) as $name) if ($name !== '.' && $name !== '..') { $p = "$dir/$name"; is_dir($p) ? removeLibraryFixture($p) : unlink($p); } rmdir($dir); }
-function libraryRequest($port, $route, $method = 'GET', $etag = null, $form = null) {
+function libraryRequest($port, $route, $method = 'GET', $etag = null, $form = null, $cookie = null) {
     $ch = curl_init("http://127.0.0.1:$port/$route");
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_TIMEOUT => 5, CURLOPT_CUSTOMREQUEST => $method]);
     if ($form !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($form));
-    if ($etag !== null) curl_setopt($ch, CURLOPT_HTTPHEADER, ['If-None-Match: ' . $etag]);
+    $headers = [];
+    if ($etag !== null) $headers[] = 'If-None-Match: ' . $etag;
+    if ($cookie !== null) $headers[] = 'Cookie: ' . $cookie;
+    if ($headers) curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
     $response = curl_exec($ch);
     if ($response === false) throw new RuntimeException(curl_error($ch));
     $status = curl_getinfo($ch, CURLINFO_RESPONSE_CODE); $size = curl_getinfo($ch, CURLINFO_HEADER_SIZE); curl_close($ch);
@@ -176,10 +179,20 @@ try {
         'The catalog lists string parts in score order and groups the combined part with Violin.');
 
     mkdir($fixture . '/public/editmode', 0700, true);
+    mkdir($fixture . '/public/sessions', 0700, true);
+    $db->query("CREATE TABLE users (id INT PRIMARY KEY, role VARCHAR(20))");
+    $db->query("INSERT INTO users VALUES (1, 'admin')");
+    copy($root . '/session_config.php', $fixture . '/public/session_config.php');
+    copy($root . '/phpfiles/yubsync_access.php', $fixture . '/phpfiles/yubsync_access.php');
     copy($root . '/synpdf_182/editmode/get_parts.php', $fixture . '/public/editmode/get_parts.php');
     copy($root . '/fetch_pieces.php', $fixture . '/fetch_pieces.php');
     copy($fixture . '/phpfiles/config.php', $fixture . '/phpfiles/read_only_user_config.php');
-    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=2');
+    $adminSid = bin2hex(random_bytes(16));
+    file_put_contents($fixture . '/public/sessions/sess_' . $adminSid, 'user_id|i:1;user_role|s:5:"admin";');
+    $adminCookie = 'PHPSESSID=' . $adminSid;
+    [$anonStatus] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=2');
+    checkLibrary($anonStatus === 403, 'Edit Mode part loader rejects unauthenticated requests.');
+    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=2', 'GET', null, null, $adminCookie);
     $editorParts = json_decode($body, true);
     checkLibrary($status === 200 && array_column($editorParts, 'part_id') === [39, ...$scoreOrder]
         && $editorParts[1]['label'] === 'Violin 1 & 2' && $editorParts[1]['suggested_pdf'] === '2-105.pdf',
@@ -251,7 +264,7 @@ try {
     $orchCatalogParts = array_column($orchCatalog['pieces'], 'parts', 'piece_id')[4];
     checkLibrary(array_column($orchCatalogParts, 'instrument_id') === $expectedOrchOrder,
         'Homepage catalog sorts full orchestral parts in score order and leads with Full Score.');
-    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=4');
+    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=4', 'GET', null, null, $adminCookie);
     checkLibrary($status === 200 && array_column(json_decode($body, true), 'part_id') === $expectedOrchOrder,
         'Edit Mode part loader sorts full orchestral parts in score order and leads with Full Score.');
     [$status, , $body] = libraryRequest($port, 'fetch_pieces.php?instrumentIds=' . implode(',', $orchIds));
@@ -316,7 +329,7 @@ try {
     }
     checkLibrary(array_column($planetsPiece['parts'], 'instrument_id') === $expectedPlanetsOrder && $displayOk,
         'Combined orchestral parts keep score order and display labels.');
-    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=6');
+    [$status, , $body] = libraryRequest($port, 'public/editmode/get_parts.php?piece_id=6', 'GET', null, null, $adminCookie);
     $planetsEditor = json_decode($body, true);
     $planetsEditorLabels = array_column($planetsEditor, 'label', 'part_id');
     $planetsEditorPdfs = array_column($planetsEditor, 'suggested_pdf', 'part_id');

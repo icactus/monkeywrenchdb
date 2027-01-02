@@ -1248,11 +1248,6 @@ $('#instruments-dropdown').change(function () {
                     window.__twoUpPrevPage = undefined;
                     readPdf$$module$synpdf(pdf_file$$module$synpdf, "url");
                     scrollFlag = 1;
-
-                    // Re-initialize annotations for the new part
-                    if (typeof initAnnotations === 'function') {
-                        initAnnotations(partData.metric_arr_id);
-                    }
                 });
         })
         .catch(error => {
@@ -1430,14 +1425,6 @@ function handleRecordingSelection(recordingFullData, prepared = null) {
                 .then(function () {
                     $('#recordings-dropdown').val(window.MW.player.recordingId);
                     window.recordingFullyLoaded = true;
-
-                    // Initialize annotations for logged-in users
-                    if (typeof window.initAnnotations === 'function' && window.MW.player.metricArrId) {
-                        window.initAnnotations(window.MW.player.metricArrId);
-                        // Force show pen button in case initAnnotations failed to style it
-                        const penBtn = document.getElementById('annotation-edit-btn');
-                        if (penBtn) penBtn.style.display = 'flex';
-                    }
                 })
                 .catch(function (error) {
                     console.error("An error occurred while generating instruments dropdown:", error);
@@ -1598,14 +1585,8 @@ function toggleFullscreen(event) {
     window.__isTogglingFullscreen = true;
 
     const notationDiv = document.getElementById("notation");
-    const annotationToolbar = document.getElementById("annotation-toolbar");
 
     if (!document.fullscreenElement) {
-        // Move annotation toolbar into notation div for fullscreen visibility
-        if (annotationToolbar && notationDiv) {
-            window.__annotationToolbarParent = annotationToolbar.parentNode;
-            notationDiv.appendChild(annotationToolbar);
-        }
         if (notationDiv.requestFullscreen) notationDiv.requestFullscreen();
         else if (notationDiv.mozRequestFullScreen) notationDiv.mozRequestFullScreen();
         else if (notationDiv.webkitRequestFullscreen) notationDiv.webkitRequestFullscreen();
@@ -1615,11 +1596,6 @@ function toggleFullscreen(event) {
         else if (document.mozCancelFullScreen) document.mozCancelFullScreen();
         else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
         else if (document.msExitFullscreen) document.msExitFullscreen();
-        // Restore annotation toolbar to original parent after exiting fullscreen
-        if (annotationToolbar && window.__annotationToolbarParent) {
-            window.__annotationToolbarParent.appendChild(annotationToolbar);
-            window.__annotationToolbarParent = null;
-        }
     }
 }
 
@@ -2237,13 +2213,6 @@ $(document).ready(function () {
     const seoLandingConfig = window.seoLandingConfig || null;
     const urlMetricArrId = urlParams.get('metricArrId') || (seoLandingConfig ? String(seoLandingConfig.metricArrId || '') : '');
     const urlRecordingId = urlParams.get('recordingId') || (seoLandingConfig ? String(seoLandingConfig.recordingId || '') : '');
-
-    // Capture share token if present (before pushState wipes it)
-    const urlShareToken = urlParams.get('share');
-    if (urlShareToken) {
-        window.pendingShareToken = urlShareToken;
-        console.log('Detected URL share token:', urlShareToken);
-    }
 
     // Check for URL parameters 
     const urlPreview = urlParams.get('preview');

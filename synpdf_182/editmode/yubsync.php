@@ -60,7 +60,7 @@ if ($yubsyncTutorial) {
     <script src="pdf.min.js"></script>
     <script src="/js/part-jumps.js?v=12"></script>
     <script src="/js/system-alignment.js?v=2"></script>
-    <script src="synpdf-full-yubsync2.js?v=90"></script>
+    <script src="synpdf-full-yubsync2.js?v=91"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>
     <style>
@@ -939,7 +939,7 @@ if ($yubsyncTutorial) {
                             <select class="dropdown-menu" id="piece_id1">
                                 <option value="">Select piece...</option>
                                 <?php foreach ($piecesArray as $pieceId => $pieceName): ?>
-                                    <option value="<?php echo $pieceId; ?>"><?php echo $pieceName; ?></option>
+                                    <option value="<?php echo (int) $pieceId; ?>"><?php echo htmlspecialchars((string) $pieceName, ENT_QUOTES, 'UTF-8'); ?></option>
                                 <?php endforeach; ?>
                             </select>
                         </div>

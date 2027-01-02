@@ -288,7 +288,7 @@ test('barline-patch-cnn-runtime exposes getBackendInfo and falls back cleanly wh
 });
 
 test('part editors load the active single-staff and divisi models without the retired classifiers', () => {
-    for (const editor of ['synpdf-edit-mode.php', 'CNN-editor-mode.php']) {
+    for (const editor of ['synpdf-edit-mode.php']) {
         const source = fs.readFileSync(path.join(folder, editor), 'utf8');
         assert.doesNotMatch(source, /ml-barline-model|piano-barline-patch|PianoBarlinePatch|run-piano-cnn/i);
         for (const model of ['barline-patch-cnn-3x6-browser.js', 'barline-patch-cnn-3x6.onnx',

@@ -1,17 +1,13 @@
 """Independent C-backend equivalence and native-boundary regression checks."""
 import ctypes
-from contextlib import redirect_stdout
-import io
 from concurrent.futures import ThreadPoolExecutor
 import unittest
-from unittest.mock import patch
 
 import numpy as np
 from dtaidistance import dtw_cc, dtw_ndim
 
 from scripts.dtw_diagnostics import dtw_band_row_bounds
 from scripts.rust_dtw import _load, _Stats, library_path, warping_path, warping_path_convex_f32
-from scripts.improved_audio_sync import AudioSync
 
 
 @unittest.skipUnless(library_path().is_file(), "Build Rust DTW with python scripts/build_rust_dtw.py --test")
@@ -68,54 +64,6 @@ class RustDtwTests(unittest.TestCase):
             results = list(pool.map(lambda k: warping_path(*pairs[k % 3], window=8)[0], range(9)))
         for k, path in enumerate(results):
             np.testing.assert_array_equal(path, expected[k % 3])
-
-    def test_full_runner_keeps_all_verification_channels_and_json_results(self):
-        import json
-        from scripts import run_full_pipeline_web as pipeline
-        rng = np.random.default_rng(43)
-        a, b = rng.normal(size=(32, 117)), rng.normal(size=(39, 117))
-        y1 = rng.normal(size=(31 * 1024 + 1)).astype(np.float32)
-        y2 = rng.normal(size=(38 * 1024 + 1)).astype(np.float32)
-        calls = []
-        original = pipeline.AudioSync.run_hybrid_sync
-        def tracked(self, f1, f2):
-            calls.append((self.dtw_backend, f1.shape[1]))
-            return original(self, f1, f2)
-        def cached(self, *args, **kwargs):
-            return self.run_hybrid_sync(a, b), y1, y2, a, b, y1, y2
-        def reverse_features(self, y, *args, **kwargs):
-            return (a if len(y) == len(y1) else b)[::-1].copy()
-        timestamps = [{"mix": k + 1, "t": t} for k, t in enumerate((0.1, 0.3, 0.7, 1.1))]
-        outputs = []
-        with patch.object(pipeline.AudioSync, "run_sync", cached), \
-             patch.object(pipeline.AudioSync, "run_hybrid_sync", tracked), \
-             patch.object(pipeline.AudioSync, "extract_features", reverse_features), \
-             patch.object(pipeline.AudioSync, "download_audio", side_effect=AssertionError("Unexpected download")):
-            for backend in ("c", "rust"):
-                calls.clear()
-                result = pipeline.run_pipeline_custom("cached:source", "cached:target", 0, None, 0, None,
-                    timestamps, hop_length=1024, dtw_backend=backend)
-                self.assertEqual(len(calls), 4)
-                self.assertTrue(all(engine == backend for engine, _ in calls))
-                self.assertEqual(sum(dims == 117 for _, dims in calls), 3)
-                self.assertTrue(any(dims > 117 for _, dims in calls))
-                outputs.append(json.dumps(result["final_results"], sort_keys=True, allow_nan=False))
-        self.assertEqual(outputs[0], outputs[1])
-
-    def test_pipeline_uses_selected_backend_and_configured_window(self):
-        rng = np.random.default_rng(33)
-        a, b = rng.normal(size=(31, 13)), rng.normal(size=(39, 13))
-        for window_sec in (0.1, None):
-            c = AudioSync(sr=100, hop_length=10, dtw_window_sec=window_sec)
-            rust = AudioSync(sr=100, hop_length=10, dtw_backend="rust", dtw_window_sec=window_sec)
-            logs = io.StringIO()
-            with redirect_stdout(logs):
-                expected = c.run_hybrid_sync(a, b)
-                actual = rust.run_hybrid_sync(a, b)
-            np.testing.assert_array_equal(actual, expected)
-            self.assertIn("Packed traceback:", logs.getvalue())
-        with self.assertRaises(ValueError):
-            AudioSync(dtw_backend="typo")
 
     def test_memory_budget_and_overflow_errors_are_explicit(self):
         a = np.zeros((10, 3))

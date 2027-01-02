@@ -48,18 +48,13 @@ from scipy.ndimage import median_filter, uniform_filter1d
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from dtw_diagnostics import analyze_path_band
 from fetch_audio import ensure_wav
-from improved_audio_sync import AudioSync
 from multi_ref_dtw import (
-    align_pair_features,
-    build_backward_mapper,
     cache_wav_path,
     enforce_monotonic,
     load_piece_recordings,
     stack_features,
 )
-from rust_dtw import warping_path as rust_warping_path
 from rust_dtw import warping_path_convex_f32 as rust_warping_path_convex_f32
 from rust_dtw import warping_path_f32 as rust_warping_path_f32
 
@@ -2050,29 +2045,15 @@ def sync_piece(
             dtw_specs.append(("template", stack_features(canon_base, dtw_stack, "centered"), canon_rows))
 
         def _run_wp_auto_widen(a_arr, b_arr):
-            if dtw_mode == "convex":
-                for win_s in (90.0, 150.0, 240.0, 0.0):
-                    wf_try = int(round(win_s * SR / dtw_hop)) if win_s > 0 else 0
-                    path, stats = rust_warping_path_convex_f32(
-                        a_arr, b_arr, window=wf_try, max_workspace_bytes=1024 * 1024 * 1024
-                    )
-                    if wf_try == 0:
-                        return path, stats, wf_try
-                    clr = _convex_band_min_clearance(path, len(a_arr), len(b_arr), wf_try)
-                    if clr is None or clr > 5:
-                        return path, stats, wf_try
-                return path, stats, wf_try
-
-            for win_s in (WINDOW_SEC, 90.0, 150.0, 0.0):
+            for win_s in (90.0, 150.0, 240.0, 0.0):
                 wf_try = int(round(win_s * SR / dtw_hop)) if win_s > 0 else 0
-                path, stats = rust_warping_path_f32(
+                path, stats = rust_warping_path_convex_f32(
                     a_arr, b_arr, window=wf_try, max_workspace_bytes=1024 * 1024 * 1024
                 )
                 if wf_try == 0:
                     return path, stats, wf_try
-                diag = analyze_path_band(path, len(a_arr), len(b_arr), wf_try, dtw_hop, SR)
-                clr = diag["minimum_active_clearance_frames"]
-                if clr is None or clr > 3:
+                clr = _convex_band_min_clearance(path, len(a_arr), len(b_arr), wf_try)
+                if clr is None or clr > 5:
                     return path, stats, wf_try
             return path, stats, wf_try
 
@@ -2082,14 +2063,11 @@ def sync_piece(
             futs = {}
             for tag, stk_src, _ in dtw_specs:
                 futs[ex.submit(_run_wp_auto_widen, stk_src, stk_t)] = (tag, "fwd")
-                if dtw_mode != "convex":
-                    futs[ex.submit(_run_wp_auto_widen, stk_t, stk_src)] = (tag, "bwd")
             mfcc_futs = None
             if do_mfcc and w_idx is not None:
                 f_mr = stack_features(ref_mfccs[w_idx], dtw_stack, "causal")
                 f_mt = stack_features(mfcc_t, dtw_stack, "causal")
-                bwd_m_fut = None if dtw_mode == "convex" else ex.submit(_run_wp_auto_widen, f_mt, f_mr)
-                mfcc_futs = (ex.submit(_run_wp_auto_widen, f_mr, f_mt), bwd_m_fut, f_mr, f_mt)
+                mfcc_futs = (ex.submit(_run_wp_auto_widen, f_mr, f_mt), None, f_mr, f_mt)
 
             for fut in concurrent.futures.as_completed(futs):
                 tag, direction = futs[fut]
@@ -2097,40 +2075,18 @@ def sync_piece(
                 raw_paths.setdefault(tag, {})[direction] = (p, st, wf_used)
 
             if mfcc_futs is not None:
-                fwd_m, _, wf_m = mfcc_futs[0].result()
-                if dtw_mode == "convex":
-                    mfcc_preds = _map_convex_path_times(fwd_m, ref_rows_list[w_idx], SR, dtw_hop)
-                else:
-                    bwd_m, _, _ = mfcc_futs[1].result()
-                    syncer_m = AudioSync(sr=SR, hop_length=dtw_hop, cache_dir=str(ROOT / "audio_cache"), dtw_backend="rust")
-                    mapped_m = syncer_m.map_timestamps(
-                        fwd_m, ref_rows_list[w_idx], mfcc_futs[2], mfcc_futs[3],
-                        bwd_mapper=build_backward_mapper(bwd_m), offset1=0.0,
-                        mapping_mode="fractional_strict_plateau", dtw_window_frames=wf_m,
-                    )
-                    mfcc_preds = np.array([float(x["t"]) for x in mapped_m], dtype=np.float64)
+                fwd_m, _, _ = mfcc_futs[0].result()
+                mfcc_preds = _map_convex_path_times(fwd_m, ref_rows_list[w_idx], SR, dtw_hop)
 
         dtw_results = {}
         for tag, stk_src, rows_src in dtw_specs:
-            fp, fs, fwf = raw_paths[tag]["fwd"]
-            if dtw_mode == "convex":
-                preds_rel = _map_convex_path_times(fp, rows_src, SR, dtw_hop)
-                dtw_results[tag] = {
-                    "preds": preds_rel,
-                    "rt_errs": np.zeros(len(rows_src), dtype=np.float64),
-                    "reverse_disagree": np.zeros(len(rows_src), dtype=np.float64),
-                }
-            else:
-                bp, bs, _ = raw_paths[tag]["bwd"]
-                used_win_sec = (fwf * dtw_hop / SR) if fwf else None
-                dtw_results[tag] = align_pair_features(
-                    stk_src, stk_t, rows_src,
-                    hop_length=dtw_hop, window_sec=used_win_sec or WINDOW_SEC,
-                    fwd_result=(fp, fs),
-                    bwd_result=(bp, bs),
-                    use_f32=True,
-                    compute_local_diagnostics=False,
-                )
+            fp, _, _ = raw_paths[tag]["fwd"]
+            preds_rel = _map_convex_path_times(fp, rows_src, SR, dtw_hop)
+            dtw_results[tag] = {
+                "preds": preds_rel,
+                "rt_errs": np.zeros(len(rows_src), dtype=np.float64),
+                "reverse_disagree": np.zeros(len(rows_src), dtype=np.float64),
+            }
 
         # Fuse all available references + canonical template via N-way Huber M-estimator!
         m_count = len(w_rows)
@@ -2292,7 +2248,7 @@ def main():
     ap.add_argument("--from-prod", action="store_true", help="Load latest references directly from production MySQL over SSH")
     ap.add_argument("--include-dtw", action="store_true", help="Allow DTW-generated recordings as references (disabled by default)")
     ap.add_argument("--hop", type=int, default=DEFAULT_DTW_HOP, choices=[1024, 2048], help="DTW hop length (default 2048 = fast & validated; 1024 = finer)")
-    ap.add_argument("--dtw-mode", default="convex", choices=["convex", "standard"], help="DTW step pattern (default convex = strictly-convex Müller slopes; standard = legacy 1,1/1,0/0,1)")
+    ap.add_argument("--dtw-mode", default="convex", choices=["convex"], help="DTW step pattern (strictly-convex Müller slopes)")
     ap.add_argument("--feature-mode", default="dlnco_mfcc", choices=["dlnco_mfcc", "chroma_onset10"], help="Feature stack (default dlnco_mfcc = L2 chroma + local onset + DLNCO + MFCC)")
     ap.add_argument("--workers", type=int, default=None, help="Parallel worker threads")
     ap.add_argument("--mfcc", action="store_true", help="Force MFCC cross-feature pass (auto-enabled for 1 ref, skipped by default for 2+ refs)")

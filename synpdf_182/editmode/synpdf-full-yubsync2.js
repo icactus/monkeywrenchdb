@@ -3494,6 +3494,7 @@ $(document).ready(function () {
     });
     window.addEventListener("message", function (a) {
         if (handleYouTubeSpeedBridgeMessage$$module$synpdf(a)) return;
+        if (a.origin !== window.location.origin) return;
         if (typeof a.data !== 'string') return;
         "play" == a.data && keyDown$$module$synpdf({
             key: " "

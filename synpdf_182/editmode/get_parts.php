@@ -1,10 +1,13 @@
 <?php
 header('Content-Type: application/json; charset=utf-8');
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
+header('Cache-Control: private, no-store, max-age=0');
+ini_set('display_errors', 0);
+ini_set('display_startup_errors', 0);
+ini_set('log_errors', 1);
 error_reporting(E_ALL);
 
-require_once __DIR__ . '/../../phpfiles/read_only_user_config.php';
+require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
+mwEditmodeRequireAccess(__DIR__, true, true);
 require_once __DIR__ . '/../../phpfiles/metric-arr-functions.php';
 
 // Helper: Convert edition label to filename-safe slug

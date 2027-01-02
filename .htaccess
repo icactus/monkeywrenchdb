@@ -3,6 +3,11 @@ RewriteEngine On
 # PDF.js modules must have a JavaScript MIME type for Safari's module loader.
 AddType text/javascript .mjs
 
+# Block direct web access to debug logs, SQL dumps, and backups.
+<FilesMatch "\.(log|sql|bak)$">
+    Require all denied
+</FilesMatch>
+
 # Keep score PDFs warm in Cloudflare edge PoPs and browser disk cache so byte-range
 # loads hit the edge instead of waiting for full-file origin fills on cache misses.
 <IfModule mod_headers.c>

@@ -33,7 +33,6 @@ from scipy.interpolate import interp1d
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from improved_audio_sync import AudioSync
 from rust_dtw import warping_path as rust_warping_path
 from rust_dtw import warping_path_f32 as rust_warping_path_f32
 
@@ -92,9 +91,29 @@ def extract_base_features(y, sr=22050, hop_length=1024, feature_mode="chroma_ons
     return np.ascontiguousarray(base, dtype=np.float64)
 
 
+def stack_temporal_features(features, n_stack, layout="causal"):
+    """Add causal or symmetric temporal context to (dims, frames) features."""
+    if n_stack <= 1:
+        return features
+    if layout == "causal":
+        return librosa.feature.stack_memory(features, n_steps=n_stack, delay=1)
+    if layout != "centered":
+        raise ValueError(f"Unknown temporal stack layout: {layout}")
+    if n_stack % 2 == 0:
+        raise ValueError("Centered temporal stack depth must be odd")
+
+    radius = n_stack // 2
+    padded = np.pad(features, ((0, 0), (radius, radius)), mode="edge")
+    frame_count = features.shape[1]
+    return np.vstack([
+        padded[:, radius + offset:radius + offset + frame_count]
+        for offset in range(-radius, radius + 1)
+    ])
+
+
 def stack_features(base_frames_by_dims, n_stack, layout="centered"):
-    """Apply AudioSync temporal stacking to (frames, dims) array."""
-    stacked = AudioSync.stack_temporal_features(
+    """Apply temporal stacking to (frames, dims) array."""
+    stacked = stack_temporal_features(
         base_frames_by_dims.T, n_stack, layout=layout
     ).T
     return np.ascontiguousarray(stacked, dtype=np.float64)

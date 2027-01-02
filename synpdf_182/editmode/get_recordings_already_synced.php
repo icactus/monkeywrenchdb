@@ -1,11 +1,12 @@
 <?php
-// Enable error reporting for debugging (disable in production)
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
+ini_set('display_errors', 0);
+ini_set('display_startup_errors', 0);
+ini_set('log_errors', 1);
 error_reporting(E_ALL);
+header('Cache-Control: private, no-store, max-age=0');
 
-// Include database configuration
-require_once '../../phpfiles/read_only_user_config.php';
+require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
+mwEditmodeRequireAccess(__DIR__, true, true);
 
 // Function to send JSON responses
 function sendResponse($status, $data)
@@ -28,7 +29,9 @@ mysqli_set_charset($conn, 'utf8mb4'); // Use 'utf8mb4' for full Unicode support
 
 // Check the connection
 if ($conn->connect_error) {
-    sendResponse('error', 'Database connection failed: ' . $conn->connect_error);
+    error_log('get_recordings_already_synced DB connection failed: ' . $conn->connect_error);
+    http_response_code(500);
+    sendResponse('error', 'Database connection failed.');
 }
 
 // Prepare the SQL query to fetch recordings for the given piece_id
@@ -41,7 +44,9 @@ $sql = "SELECT conductor_name, ensemble_name, year, youtube_id
 $stmt = $conn->prepare($sql);
 
 if (!$stmt) {
-    sendResponse('error', 'Failed to prepare statement: ' . $conn->error);
+    error_log('get_recordings_already_synced prepare failed: ' . $conn->error);
+    http_response_code(500);
+    sendResponse('error', 'Failed to query recordings.');
 }
 
 // Bind the piece_id parameter
@@ -49,7 +54,9 @@ $stmt->bind_param('i', $piece_id);
 
 // Execute the statement
 if (!$stmt->execute()) {
-    sendResponse('error', 'Failed to execute statement: ' . $stmt->error);
+    error_log('get_recordings_already_synced execute failed: ' . $stmt->error);
+    http_response_code(500);
+    sendResponse('error', 'Failed to query recordings.');
 }
 
 // Get the result

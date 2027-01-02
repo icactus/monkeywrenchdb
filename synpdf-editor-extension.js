@@ -189,8 +189,13 @@
                 if (item.rt_error) parts.push(`rt:${item.rt_error.toFixed(2)}s`);
                 if (item.feature_distance) parts.push(`dist:${item.feature_distance.toFixed(2)}`);
             }
-            const devText = parts.length ? ` <small>(${parts.join(' · ')})</small>` : '';
-            label.innerHTML = `${detixText}${devText}`;
+            label.textContent = detixText;
+            if (parts.length) {
+                label.appendChild(document.createTextNode(' '));
+                const small = document.createElement('small');
+                small.textContent = `(${parts.join(' · ')})`;
+                label.appendChild(small);
+            }
 
             row.appendChild(checkbox);
             row.appendChild(label);
@@ -756,16 +761,12 @@
             modal.id = modalId;
             modal.style.cssText = 'position:fixed;top:50%;left:50%;transform:translate(-50%,-50%);background:white;padding:20px;box-shadow:0 0 10px rgba(0,0,0,0.5);z-index:10000;border-radius:8px;min-width:350px;max-width:90vw;';
 
-            // Get piece_id from current loaded recording if available
-            const currentPieceId = window.currentRecordingFullData?.piece_id || '';
-            const currentPieceName = window.currentRecordingFullData?.piece_name || '';
-
             modal.innerHTML = `
                 <h3 style="margin-top:0">Save Recording to Database</h3>
                 <div style="margin-bottom:10px">
                     <label style="display:block;font-weight:bold">Piece:</label>
-                    <input type="text" id="save-piece-display" style="width:100%;background:#f5f5f5" readonly value="${currentPieceName}">
-                    <input type="hidden" id="save-piece-id" value="${currentPieceId}">
+                    <input type="text" id="save-piece-display" style="width:100%;background:#f5f5f5" readonly>
+                    <input type="hidden" id="save-piece-id">
                 </div>
                 <p style="margin:0 0 12px;font-size:12px;color:#555">Fill in at least one of Conductor/Performer or Ensemble, plus Year.</p>
                 <div style="margin-bottom:10px">
@@ -789,13 +790,12 @@
 
             document.getElementById('cancel-save-btn').onclick = () => modal.style.display = 'none';
             document.getElementById('confirm-save-btn').onclick = submitSave;
-        } else {
-            // Update piece info if modal already exists
-            const currentPieceId = window.currentRecordingFullData?.piece_id || '';
-            const currentPieceName = window.currentRecordingFullData?.piece_name || '';
-            document.getElementById('save-piece-display').value = currentPieceName;
-            document.getElementById('save-piece-id').value = currentPieceId;
         }
+
+        const currentPieceId = window.currentRecordingFullData?.piece_id || '';
+        const currentPieceName = window.currentRecordingFullData?.piece_name || '';
+        document.getElementById('save-piece-display').value = currentPieceName;
+        document.getElementById('save-piece-id').value = currentPieceId;
 
         modal.style.display = 'block';
     }

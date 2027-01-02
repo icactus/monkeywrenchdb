@@ -686,9 +686,6 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
                     <svg id="play-icon" viewBox="0 0 24 24" fill="none" stroke-width="2"><polygon points="5 3 19 12 5 21 5 3"/></svg>
                     <svg id="pause-icon" style="display:none" viewBox="0 0 24 24" fill="none" stroke-width="2"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>
                 </button>
-                <button class="toolbar-btn" id="annotation-edit-btn" onclick="toggleAnnotationMode()" title="Edit Markings" style="display:none;">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="none" d="M12 19l7-7 3 3-7 7-3-3z"/><path fill="none" d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"/><path fill="none" d="M2 2l7.586 7.586"/></svg>
-                </button>
                 <button class="toolbar-btn" id="favorite-btn" onclick="toggleFavorite()" title="Add to Favorites" style="display:none;">
                     <svg id="star-outline" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
                     <svg id="star-filled" style="display:none" viewBox="0 0 24 24" fill="#f4c542" stroke="#f4c542" stroke-width="2"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
@@ -799,32 +796,6 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
             if (currentTime > 0) {
                 url += '&t=' + currentTime;
             }
-
-            // Check if annotations are visible and include share token
-            const annotationsHidden = document.body.classList.contains('annotations-hidden');
-            if (!annotationsHidden && typeof window.shareAnnotations === 'function') {
-                try {
-                    // Get share token from annotation API
-                    const response = await fetch('annotations_api.php', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            action: 'share',
-                            metric_arr_id: currentMetricArrGlobal
-                        })
-                    })
-                        .catch(err => {
-                            console.error('Fetch error for annotations_api.php:', err);
-                            throw err; // Re-throw to be caught by the outer try-catch
-                        });
-                    const data = await response.json();
-                    if (data.success && data.share_token) {
-                        url += '&share=' + data.share_token;
-                    }
-                } catch (err) {
-                    console.error('Failed to get annotation share token:', err);
-                }
-            }
         } else if (window.location.search) {
             // Fallback to current URL params if globals aren't set
             url += window.location.search;
@@ -859,7 +830,6 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
     // Position toolbar centered on #notation (not viewport) when not fullscreen
     function repositionToolbar() {
         const toolbar = document.getElementById('control-buttons-row');
-        const annotationToolbar = document.getElementById('annotation-toolbar');
         const notation = document.getElementById('notation');
         if (!notation) return;
 
@@ -870,10 +840,6 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
             if (toolbar) {
                 toolbar.style.left = '50%';
                 toolbar.style.transform = 'translateX(-50%)';
-            }
-            if (annotationToolbar) {
-                annotationToolbar.style.left = '50%';
-                annotationToolbar.style.transform = 'translateX(-50%)';
             }
         } else {
             // Center on #notation
@@ -887,10 +853,6 @@ function Wijzer$$module$synpdf(timeline, canvas, line, timeIndex) {
                     Math.min(centerX, viewportWidth - halfWidth - 10));
                 toolbar.style.left = safeCenterX + 'px';
                 toolbar.style.transform = 'translateX(-50%)';
-            }
-            if (annotationToolbar) {
-                annotationToolbar.style.left = centerX + 'px';
-                annotationToolbar.style.transform = 'translateX(-50%)';
             }
         }
     }
@@ -4095,15 +4057,12 @@ function startIntf$$module$synpdf(canvas) {
         .on("mousedown.synpdfRollijn touchstart.synpdfRollijn", lijn_shift$$module$synpdf);
     doresize$$module$synpdf = 0;
 
-    // Show favorite and annotation buttons now that toolbar is created
+    // Show favorite button now that toolbar is created
     if (typeof window.showFavoriteButton === 'function' && window.currentPieceGlobal) {
         window.showFavoriteButton(true);
     }
     if (typeof window.checkIfFavorited === 'function' && window.currentPieceGlobal) {
         window.checkIfFavorited(window.currentPieceGlobal);
-    }
-    if (typeof window.initAnnotations === 'function' && window.currentMetricArrGlobal) {
-        window.initAnnotations(window.currentMetricArrGlobal);
     }
 }
 
@@ -4726,6 +4685,7 @@ $(document).ready(function () {
         msc_wz$$module$synpdf && msc_wz$$module$synpdf.setTmargin();
     });
     window.addEventListener("message", function (messageEvent) {
+        if (messageEvent.origin !== window.location.origin) return;
         if (typeof messageEvent.data !== 'string') return; // Ignore non-string messages (e.g., from YouTube)
         "play" == messageEvent.data && keyDown$$module$synpdf({
             key: " "
@@ -4797,9 +4757,6 @@ $(document).ready(function () {
                 var originX = ((center.x - rect.left) / rect.width * 100) + '%';
                 var originY = ((center.y - rect.top) / rect.height * 100) + '%';
                 notationScroller.style.transformOrigin = originX + ' ' + originY;
-
-                // Hide annotation canvases during gesture using CSS class (has !important)
-                document.body.classList.add('annotations-hidden');
             }
         }, { passive: true, capture: true });
 
@@ -4822,19 +4779,11 @@ $(document).ready(function () {
             if (!notationScroller.__pinchCenter) return;
             notationScroller.style.transform = '';
             notationScroller.style.transformOrigin = '';
-            document.body.classList.remove('annotations-hidden');
 
             try {
                 if (event.type === 'touchcancel' || !startDist || !lastDist) return;
                 const ratio = lastDist / startDist;
                 if (Math.abs(ratio - 1) <= 0.01 || typeof resizeDematenAndCanvas !== 'function') return;
-
-                const toolbar = document.getElementById('annotation-toolbar');
-                if (toolbar && toolbar.style.display !== 'none' && toolbar.offsetParent !== null &&
-                    window.msc_wz$$module$synpdf?.paused) {
-                    $('.demaat').hide();
-                    $('.linked-maatloper').hide();
-                }
 
                 // Anchor the PDF itself, since page gaps and centering do not scale.
                 resizeDematenAndCanvas(ratio * 100, true);

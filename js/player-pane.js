@@ -1,7 +1,7 @@
 // Player presentation: retain the real controls, selectors and their handlers.
 (() => {
     'use strict';
-    const displayOrder = ['movements', 'fit', 'spread', 'zoom-out', 'zoom-in', 'favorite', 'share', 'fullscreen', 'annotations'];
+    const displayOrder = ['movements', 'fit', 'spread', 'zoom-out', 'zoom-in', 'favorite', 'share', 'fullscreen'];
     function priorityFor(portrait, touch, width, showMovements = false) {
         const priority = portrait
             ? ['fullscreen', 'fit', 'favorite', 'share', 'spread']
@@ -136,7 +136,6 @@
         if (!showMovements) closeMovements(false);
         let priority = priorityFor(portrait.matches, touchDevice(), innerWidth, showMovements)
             .filter(name => actions[name] && actions[name].style.display !== 'none');
-        if (actions.annotations && actions.annotations.style.display !== 'none') priority.push('annotations');
         const eligible = new Set(priority);
         const focused = document.activeElement;
         // Every optional toolbar action uses the same square button size.
@@ -204,12 +203,11 @@
             'zoom-in': row.querySelector('.toolbar-zoom-in'),
             favorite: document.getElementById('favorite-btn'),
             share: document.getElementById('share-btn-dock'),
-            fullscreen: row.querySelector('button[onclick^="toggleFullscreen("]'),
-            annotations: document.getElementById('annotation-edit-btn')
+            fullscreen: row.querySelector('button[onclick^="toggleFullscreen("]')
         };
         if (!actions.fit || !actions.spread || !actions.fullscreen) return;
         const observers = [];
-        const labels = { movements: 'Movements', fit: 'Fit to width', spread: 'Two-page view', 'zoom-out': 'Zoom out', 'zoom-in': 'Zoom in', favorite: 'Favorite', share: 'Share', fullscreen: 'Full screen', annotations: 'Edit markings' };
+        const labels = { movements: 'Movements', fit: 'Fit to width', spread: 'Two-page view', 'zoom-out': 'Zoom out', 'zoom-in': 'Zoom in', favorite: 'Favorite', share: 'Share', fullscreen: 'Full screen' };
         const header = document.createElement('div');
         header.id = 'player-pane-header';
         const selectorRow = document.createElement('div');

@@ -55,9 +55,6 @@ if ($navigationIsAdmin && !$standaloneNavigation) {
             <?php if ($navigationIsAdmin): ?>
                 <a href="/requests.php?view=admin"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2M9 11h6M9 15h6"/></svg> Request queue <span class="request-queue-count request-menu-count" hidden></span></a>
             <?php endif; ?>
-            <!-- <a href="javascript:void(0)"
-                onclick="toggleAnnotationsManager(); toggleMobileHeaderMenu();">My
-                Markings</a> -->
         <?php else: ?>
             <a href="/auth_login.php?provider=google<?= $navigationReturnQuery ?>" class="mobile-menu-login">
                 <svg viewBox="0 0 24 24" width="18" height="18" class="inline-svg-icon">
@@ -142,14 +139,6 @@ if ($navigationIsAdmin && !$standaloneNavigation) {
                     Settings
                 </a>
                 <a href="/requests.php"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3h6v2M9 11h6M9 15h6"/></svg> My Requests <span class="request-menu-count" hidden></span></a>
-                <!-- <a href="javascript:void(0)" onclick="toggleAnnotationsManager(); closeUserDropdown();">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-                        stroke-width="2">
-                        <path d="M12 19l7-7 3 3-7 7-3-3z" />
-                        <path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z" />
-                    </svg>
-                    My Markings
-                </a> -->
                 <?php if ($navigationIsAdmin): ?>
                     <div class="nav-dropdown-divider"></div>
                     <div class="nav-dropdown-label">Admin</div>

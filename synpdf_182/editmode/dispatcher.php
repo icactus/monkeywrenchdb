@@ -1,32 +1,13 @@
 <?php
 
-ini_set('display_errors', 1);
-ini_set('display_startup_errors', 1);
+ini_set('display_errors', 0);
+ini_set('display_startup_errors', 0);
+ini_set('log_errors', 1);
 error_reporting(E_ALL);
 
-// Session handling & Security
-if (file_exists('session_config.php')) {
-    require_once 'session_config.php';
-} elseif (file_exists('../session_config.php')) {
-    require_once '../session_config.php';
-} elseif (file_exists('../../session_config.php')) {
-    require_once '../../session_config.php';
-} else {
-    session_start();
-}
-
-$role = $_SESSION['user_role'] ?? '';
-if ($role !== 'admin') {
-    $canSubmitRecording = false;
-    if ($role === 'tester' && ($_POST['action'] ?? null) === 'add_recording') {
-        require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
-        $canSubmitRecording = mwYubSyncTesterHasLiveAccess((int) ($_SESSION['user_id'] ?? 0));
-    }
-    if (!$canSubmitRecording) {
-        http_response_code(403);
-        die("Access Denied");
-    }
-}
+require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
+$allowLiveTester = ($_POST['action'] ?? null) === 'add_recording';
+mwEditmodeRequireAccess(__DIR__, $allowLiveTester, false);
 
 
 

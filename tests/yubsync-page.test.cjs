@@ -106,7 +106,18 @@ test('live YuBSync grants allow testers to sync and submit recordings with their
         fs.writeFileSync(path.join(fixture, 'session_config.php'), '<?php // Session supplied by the test.');
         fs.writeFileSync(path.join(fixture, 'phpfiles/get_pieces_and_composers.php'), '<?php $piecesArray = []; $composersArray = [];');
         fs.writeFileSync(path.join(fixture, 'phpfiles/leaderboard_cache.php'), '<?php function mwSyncReadLeaderboardCache() { return ["entries" => []]; }');
-        fs.writeFileSync(path.join(fixture, 'phpfiles/yubsync_access.php'), '<?php function mwYubSyncTesterHasLiveAccess(int $userId): bool { return $userId === 3; }');
+        fs.writeFileSync(path.join(fixture, 'phpfiles/yubsync_access.php'), `<?php
+            function mwYubSyncTesterHasLiveAccess(int $userId): bool { return $userId === 3; }
+            function mwEditmodeRequireAccess(string $callerDir, bool $allowLiveTester = false, bool $jsonResponse = true): void {
+                $role = $_SESSION['user_role'] ?? '';
+                $uid = (int) ($_SESSION['user_id'] ?? 0);
+                $ok = ($uid > 0 && $role === 'admin') || ($allowLiveTester && $role === 'tester' && mwYubSyncTesterHasLiveAccess($uid));
+                if (!$ok) {
+                    http_response_code(403);
+                    echo $jsonResponse ? json_encode(['error' => 'Access denied']) : 'Access Denied';
+                    exit;
+                }
+            }`);
         fs.writeFileSync(path.join(fixture, 'phpfiles/submit_recording.php'), '<?php echo "submit recording";');
         fs.writeFileSync(path.join(fixture, 'phpfiles/update_recording_sync.php'), '<?php echo "update recording";');
         const editmode = path.join(fixture, 'synpdf_182/editmode');

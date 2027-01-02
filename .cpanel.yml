@@ -38,8 +38,7 @@ deployment:
     - /bin/cp manifest.json $DEPLOYPATH
     - /bin/cp sw.js $DEPLOYPATH
 
-    - /bin/cp annotations_api.php $DEPLOYPATH
-    - /bin/rm -f ${DEPLOYPATH}export_static_json.php
+    - /bin/rm -f ${DEPLOYPATH}export_static_json.php ${DEPLOYPATH}annotations_api.php ${DEPLOYPATH}js/annotation-layer.js ${DEPLOYPATH}api_debug.log
     - /bin/cp -R assets $DEPLOYPATH
     - /bin/cp -R js $DEPLOYPATH
     - /bin/mkdir -p ${DEPLOYPATH}tools/vendor
@@ -78,8 +77,7 @@ deployment:
     - /bin/cp scripts/compress-pdf-low-memory.py scripts/process-pdf-queue.py scripts/deskew-pdf.py scripts/rust_deskew.py scripts/optimize-pdfs-fast-load.py scripts/pdf-compressor-requirements.txt /home/monkcdmb/pdf-queue-tools/
     - /bin/cp native/pdf_deskew/bin/mw-pdf-deskew-worker /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker.tmp && /bin/chmod +x /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker.tmp && /bin/mv -f /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker.tmp /home/monkcdmb/pdf-queue-tools/mw-pdf-deskew-worker
     - /bin/rm -f /home/monkcdmb/pdf-queue-tools/scan-pdf-barlines.py /home/monkcdmb/pdf-queue-tools/barline-worker-runner.js /home/monkcdmb/pdf-queue-tools/detect_multimeasure_rests.py /home/monkcdmb/pdf-queue-tools/barline-worker-requirements.txt /home/monkcdmb/pdf-queue-tools/.barline-worker-enabled
-    - /bin/cp synpdf_182/editmode/CNN-editor-mode.php $DEPLOYPATH3
-    - /bin/cp synpdf_182/editmode/ml-label-editor.php $DEPLOYPATH3
+    - /bin/rm -f ${DEPLOYPATH3}CNN-editor-mode.php ${DEPLOYPATH3}ml-label-editor.php ${DEPLOYPATH3}ml-label-tools.js
     - /bin/cp synpdf_182/editmode/edit-mode-tools.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/part-count-check.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/part-jump-editor.js $DEPLOYPATH3
@@ -89,7 +87,6 @@ deployment:
     - /bin/cp synpdf_182/editmode/correction-log-tools.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/barline-detect-v2.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/barline-patch-cnn-runtime.js $DEPLOYPATH3
-    - /bin/cp synpdf_182/editmode/ml-label-tools.js $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/dispatcher.php $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/load_file.php $DEPLOYPATH3
     - /bin/cp synpdf_182/editmode/get_recordings_already_synced.php $DEPLOYPATH3

@@ -59,7 +59,7 @@ try {
     $config=['DB_HOST'=>DB_HOST,'DB_USER'=>DB_USER,'DB_PASSWORD'=>DB_PASSWORD,'DB_NAME'=>$database,'MW_PDF_QUEUE_DIRECTORY'=>$fixture.'/queue','MW_PDF_QUEUE_PYTHON'=>$python,'MW_PDF_QUEUE_WORKER'=>$fixture.'/tools/process-pdf-queue.py'];
     $text='<?php ';foreach($config as $key=>$value)$text.='define('.var_export($key,true).','.var_export($value,true).');';
     file_put_contents($fixture.'/phpfiles/config.php',$text);chmod($fixture.'/phpfiles/config.php',0600);file_put_contents($fixture.'/phpfiles/read_only_user_config.php',$text);
-    foreach(['part_pdf_queue.php','metric-arr-functions.php','get_pieces_and_composers.php'] as $file)copy($root.'/phpfiles/'.$file,$fixture.'/phpfiles/'.$file);
+    foreach(['part_pdf_queue.php','metric-arr-functions.php','get_pieces_and_composers.php','yubsync_access.php'] as $file)copy($root.'/phpfiles/'.$file,$fixture.'/phpfiles/'.$file);
     file_put_contents($fixture.'/phpfiles/library_cache.php', '<?php function mwLibraryRefresh($db, $piece, $root) { file_put_contents('.var_export($fixture.'/snapshots.jsonl',true).',json_encode([$piece,$root])."\n",FILE_APPEND); return []; }');
     file_put_contents($fixture.'/phpfiles/cloudflare_purge.php','<?php function purgeMetricArrCache($metric,$piece,$instrument,$recordings=[]) { file_put_contents('.var_export($fixture.'/purges.jsonl',true).',json_encode([$metric,$piece,$instrument])."\n",FILE_APPEND); return ["success"=>true]; }');
     copy($root.'/session_config.php',$fixture.'/public/session_config.php');
