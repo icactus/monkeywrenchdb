@@ -1939,13 +1939,20 @@
             for (var j = 0; j < plan.patchCount; j++) {
                 var cand = plan.candidates[j];
                 var prob = (allProbs && allProbs.length > plan.patchStart + j) ? Number(allProbs[plan.patchStart + j]) : 0.0;
-                scored.push({
-                    x: Math.round(cand.x),
+                var sx = Math.round(cand.x);
+                var entry = {
+                    x: sx,
                     cnnScore: prob,
                     dpScore: cand.score,
                     staffCov: cand.staffCov,
                     gapCov: cand.gapCov
-                });
+                };
+                if (prob >= th) {
+                    var spine = colVerticalSpine(gray, gw, gh, plan.group.staves, sx, bounds.slope, bounds.yMid);
+                    entry.colStaffCov = spine.staffCov;
+                    entry.colGapCov = spine.gapCov;
+                }
+                scored.push(entry);
             }
 
             var minGap = Math.max(4, Math.round(3.0 * sp));
@@ -1960,19 +1967,28 @@
             if (pair) {
                 var radius = Math.max(1, Math.round(0.2 * sp));
                 var separate = [];
-                passing = passing.filter(function (s) {
+                var bridged = [];
+                for (var pi = 0; pi < passing.length; pi++) {
+                    var s = passing[pi];
                     var both = false;
+                    var hasBridge = false;
                     for (var offset = -radius; offset <= radius; offset++) {
                         var ink = colVerticalSpine(gray, gw, gh, pair, s.x + offset, bounds.slope, bounds.yMid);
                         if (ink.staffCov !== 1) continue;
-                        if (ink.gapCov === 1) return true;
+                        if (ink.gapCov === 1) { hasBridge = true; break; }
                         both = true;
                     }
-                    if (both) separate.push(s);
-                    return false;
-                });
+                    if (hasBridge) bridged.push(s);
+                    else if (both) separate.push(s);
+                    else s.filteredOut = true;
+                }
                 // Some editions draw separate strokes on the two staves.
-                if (!passing.length) passing = separate;
+                if (bridged.length) {
+                    for (var si2 = 0; si2 < separate.length; si2++) separate[si2].filteredOut = true;
+                    passing = bridged;
+                } else {
+                    passing = separate;
+                }
             }
             passing.sort(function (a, b) { return b.cnnScore - a.cnnScore; });
 

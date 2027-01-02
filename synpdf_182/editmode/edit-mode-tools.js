@@ -1913,6 +1913,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     }) : [];
 
     var accepted = [];
+    var acceptedDiagByFx = new Map();
     for (var i = 0; i < internal.length; i++) {
         var fx = internal[i];
         var best = null, bestDist = Infinity;
@@ -1924,6 +1925,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
             }
         }
         if (best && bestDist <= matchTol) {
+            acceptedDiagByFx.set(fx, best);
             var accEntry = { x: round1(fx), s: round4(best.cnnScore) };
             var rawCont = best.features && Number.isFinite(best.features.strokeContinuity)
                 ? best.features.strokeContinuity
@@ -1969,6 +1971,7 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
     var nmsByWinner = new Map();
     for (var n = 0; n < diagList.length; n++) {
         var cand = diagList[n];
+        if (cand.filteredOut === true) continue;
         if (cand.cnnScore < threshold) continue;
         if (cand.x <= leftAbs + minGap || cand.x >= rightAbs - minGap) continue;
         if (!internal.length) continue;
@@ -1981,6 +1984,24 @@ function buildSystemReviewSignals(system, finalBarlines, diagnostics, options) {
             }
         }
         if (nearestDist < nmsMinDx || nearestDist >= minGap + 6) continue;
+        var winDiag = acceptedDiagByFx.get(nearestFx);
+        var candStaffCov = Number.isFinite(cand.colStaffCov) ? cand.colStaffCov
+            : (Number.isFinite(cand.staffCov) ? cand.staffCov : null);
+        var candGapCov = Number.isFinite(cand.colGapCov) ? cand.colGapCov
+            : (Number.isFinite(cand.gapCov) ? cand.gapCov : null);
+        if (candStaffCov !== null && candStaffCov < 0.5) continue;
+        if (candGapCov !== null && candGapCov <= 0) {
+            var winGapCov = winDiag
+                ? (Number.isFinite(winDiag.colGapCov) ? winDiag.colGapCov
+                    : (Number.isFinite(winDiag.gapCov) ? winDiag.gapCov : null))
+                : null;
+            if ((winGapCov !== null && winGapCov > 0) || !(candStaffCov !== null && candStaffCov >= 0.75)) continue;
+        }
+        var winScore = winDiag && Number.isFinite(winDiag.cnnScore) ? winDiag.cnnScore : null;
+        if (winScore !== null && winScore >= 0.98 &&
+            !(cand.cnnScore >= 0.95 && nearestDist >= 1.5 * spatium)) {
+            continue;
+        }
         var prev = nmsByWinner.get(nearestFx);
         if (!prev || cand.cnnScore > prev.cnnScore) {
             nmsByWinner.set(nearestFx, cand);

@@ -106,14 +106,13 @@ test('buildExceptionQueue respects presets, live edits, signed continuations, an
     assert.equal(review.hasReviewSignals(metrics), true);
 
     const tight = review.buildExceptionQueue(metrics, { preset: 'tight' });
-    assert.deepEqual(tight.map(i => i.kind), ['nms_conflict', 'gap_staff', 'trimmed_end']);
+    assert.deepEqual(tight.map(i => i.kind), ['gap_staff', 'trimmed_end']);
 
-    // Default sort groups by type (borderline_reject -> low_accept -> nms_conflict -> gap_staff -> trimmed_end)
+    // Default sort groups by type (borderline_reject -> low_accept -> gap_staff -> trimmed_end); nms_conflict is Thorough-only
     const balanced = review.buildExceptionQueue(metrics, { preset: 'balanced' });
     assert.deepEqual(balanced.map(i => i.kind), [
         'borderline_reject',
         'low_accept',
-        'nms_conflict',
         'gap_staff',
         'trimmed_end'
     ]);
@@ -121,7 +120,6 @@ test('buildExceptionQueue respects presets, live edits, signed continuations, an
     // Explicit page order preserves chronological x order
     const byPage = review.buildExceptionQueue(metrics, { preset: 'balanced', sort: 'page' });
     assert.deepEqual(byPage.map(i => i.kind), [
-        'nms_conflict',
         'low_accept',
         'borderline_reject',
         'gap_staff',
@@ -131,6 +129,7 @@ test('buildExceptionQueue respects presets, live edits, signed continuations, an
     const thorough = review.buildExceptionQueue(metrics, { preset: 'thorough' });
     assert.equal(thorough.filter(i => i.kind === 'low_accept').length, 2);
     assert.equal(thorough.filter(i => i.kind === 'borderline_reject').length, 2);
+    assert.equal(thorough.filter(i => i.kind === 'nms_conflict').length, 1);
 
     // Risk sorting puts highest risk first
     const byRisk = review.buildExceptionQueue(metrics, { preset: 'balanced', sort: 'risk' });
@@ -1684,4 +1683,43 @@ test('a stale page lookup cannot replace a reopened preview, and errors release 
     await new Promise(setImmediate);
     h.tasks[1].resolve();
     assert.equal(await success, await h.render(1));
+});
+
+test('buildSystemReviewSignals gates NMS conflicts on full-score vertical ink coverage and winner confidence', () => {
+    const fsSystem = {
+        cs: [100, 500],
+        xs: { x1: 60, x2: 1900 },
+        autoFullScore: { cnn: true, sp: 10, staffCount: 4, staves: [] }
+    };
+    const finalBarlines = [60, 300, 600, 900, 1200, 1500, 1900];
+    const diagnostics = [
+        // 300: rock-solid winner (1.0) vs 1-staff phantom halo 15px away scoring 0.99 -> blocked by staffCov & gapCov
+        { x: 300, cnnScore: 1.0, colStaffCov: 1.0, colGapCov: 1.0 },
+        { x: 285, cnnScore: 0.993, colStaffCov: 0.25, colGapCov: 0.0 },
+        // 600: rock-solid winner (1.0) vs 3/4-staff halo with zero gap ink -> blocked by gapCov vs winner gapCov
+        { x: 600, cnnScore: 1.0, colStaffCov: 1.0, colGapCov: 1.0 },
+        { x: 585, cnnScore: 0.991, colStaffCov: 0.75, colGapCov: 0.0 },
+        // 900: rock-solid winner (1.0) vs double-barline twin only 9px (0.9*sp < 1.5*sp) away -> blocked by winner confidence
+        { x: 900, cnnScore: 1.0, colStaffCov: 1.0, colGapCov: 1.0 },
+        { x: 891, cnnScore: 0.995, colStaffCov: 1.0, colGapCov: 1.0 },
+        // 1200: rock-solid winner (0.999) vs genuinely crisp distinct barline 20px (2.0*sp) away with full ink -> allowed
+        { x: 1200, cnnScore: 0.999, colStaffCov: 1.0, colGapCov: 1.0 },
+        { x: 1220, cnnScore: 0.97, colStaffCov: 1.0, colGapCov: 1.0 },
+        // 1500: uncertain winner (0.78) in separate-barline edition (both gapCov=0, staffCov=1.0) vs filteredOut stem -> keep real, drop filteredOut
+        { x: 1500, cnnScore: 0.78, colStaffCov: 1.0, colGapCov: 0.0 },
+        { x: 1514, cnnScore: 0.74, colStaffCov: 1.0, colGapCov: 0.0 },
+        { x: 1486, cnnScore: 0.95, colStaffCov: 1.0, colGapCov: 1.0, filteredOut: true }
+    ];
+
+    const sig = buildSystemReviewSignals(fsSystem, finalBarlines, diagnostics, {
+        threshold: 0.289,
+        fullScoreCnn: true
+    });
+    assert.deepEqual(
+        JSON.parse(JSON.stringify(sig.nms)),
+        [
+            { x: 1220, s: 0.97, wx: 1200, ws: 0.999 },
+            { x: 1514, s: 0.74, wx: 1500, ws: 0.78 }
+        ]
+    );
 });

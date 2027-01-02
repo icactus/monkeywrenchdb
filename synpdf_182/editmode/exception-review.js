@@ -10,7 +10,7 @@
             rejectAbove: 0.15,
             possibleBarMinScore: 1.01,
             possibleRestMinProb: 1.01,
-            includeNms: true,
+            includeNms: false,
             includeNarrow: true,
             includeStructural: true,
             mmrVerifyBelow: 0.85
@@ -22,7 +22,7 @@
             rejectAbove: 0.05,
             possibleBarMinScore: 0.75,
             possibleRestMinProb: 0.40,
-            includeNms: true,
+            includeNms: false,
             includeNarrow: true,
             includeStructural: true,
             mmrVerifyBelow: 0.96

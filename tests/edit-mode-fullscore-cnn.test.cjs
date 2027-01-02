@@ -705,3 +705,37 @@ test('a new small solo staff above the next piano pair separates tightly spaced 
     assert.equal((await group(false)).length, 1);
     assert.deepEqual(Array.from(await group(true), g => g.staves.length), [3, 3]);
 });
+
+test('full-score diagnostics expose straight-column spine coverage and mark piano-filtered stems', async () => {
+    const mod = loadFullScoreModule();
+    const gray = makeSyntheticScorePage({
+        systems: [[100, 210, 320, 430]], barXs: [350, 830]
+    });
+    // Single-staff stem ~1.5 spatiums (15px) left of the real 4-staff barline at x=830
+    drawLine(gray, 1200, 1600, 815, 208, 815, 252, 2);
+    const staves = mod.discoverFullScoreStaves(gray, 1200, 1600);
+    assert.equal(staves.length, 4);
+
+    const res = await mod.detectFullScoreGroupsAsync(gray, 1200, 1600, [staves], {
+        barlinePredictFn: async (_, count) => new Float32Array(count).fill(0.99)
+    });
+    const diag = res.diagnostics[0];
+    const realBar = diag.find(d => Math.abs(d.x - 830) <= 3);
+    assert.ok(realBar, 'expected real barline diagnostic near x=830');
+    assert.equal(realBar.colStaffCov, 1);
+    assert.equal(realBar.colGapCov, 1);
+
+    // Check piano pair filtering marks rejected single-hand stems with filteredOut=true
+    const pianoGray = makeSyntheticScorePage({
+        systems: [[100, 210, 330]], segmentedBreakIndex: 0, barXs: [350, 830]
+    });
+    drawLine(pianoGray, 1200, 1600, 590, 200, 590, 268, 2);
+    const pianoStaves = mod.discoverFullScoreStaves(pianoGray, 1200, 1600);
+    const pianoRes = await mod.detectFullScoreGroupsAsync(pianoGray, 1200, 1600, [pianoStaves], {
+        barlinePredictFn: async (_, count) => new Float32Array(count).fill(0.99),
+        piano: true
+    });
+    const stemDiag = pianoRes.diagnostics[0].find(d => Math.abs(d.x - 590) <= 4);
+    assert.ok(stemDiag, 'expected single-hand stem in piano diagnostics');
+    assert.equal(stemDiag.filteredOut, true);
+});
