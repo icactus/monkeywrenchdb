@@ -1,13 +1,6 @@
 <?php
-if (file_exists('session_config.php')) {
-    require_once 'session_config.php';
-} elseif (file_exists('../session_config.php')) {
-    require_once '../session_config.php';
-} elseif (file_exists('../../session_config.php')) {
-    require_once '../../session_config.php';
-} else {
-    session_start();
-}
+require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
+mwEditmodeStartSession(__DIR__);
 
 header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 header('Pragma: no-cache');
@@ -16,10 +9,12 @@ header('Cross-Origin-Opener-Policy: same-origin');
 header('Cross-Origin-Embedder-Policy: require-corp');
 header('Cross-Origin-Resource-Policy: same-origin');
 
-// ADMIN CHECK
-if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
+// ADMIN CHECK (DB-verified)
+if (!mwEditmodeCanAccess((int) ($_SESSION['user_id'] ?? 0), false)) {
+    http_response_code(403);
     die("<h1>Access Denied</h1><p>You must be an Administrator to access this page.</p><p><a href='/'>Go Home</a></p>");
 }
+$mwEditCsrfToken = mwCsrfToken();
 ?><!DOCTYPE HTML>
 <html>
 
@@ -30,6 +25,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <title>Edit Mode</title>
+    <script>window.mwCsrfToken = <?= json_encode($mwEditCsrfToken) ?>;</script>
     <link rel="stylesheet" href="part-pdf-queue.css?v=8">
     <link rel="stylesheet" href="exception-review.css?v=7">
     <script src="part-pdf-queue.js?v=27" defer></script>
@@ -72,7 +68,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     $ortWebGpuScriptUrl = $ortFullJsVer > 0 ? ($onnxWasmRoot . 'ort.min.js?v=' . $ortFullJsVer) : null;
     ?>
     <script src="metric-store.js?v=2"></script>
-    <script src="correction-log-tools.js?v=28"></script>
+    <script src="correction-log-tools.js?v=29"></script>
     <script>
         window.BarlinePatchCnnOnnxConfig = {
             enabled: <?php echo $barlineCnnOnnxEnabled ? 'true' : 'false'; ?>,
@@ -119,7 +115,7 @@ if (!isset($_SESSION['user_role']) || $_SESSION['user_role'] !== 'admin') {
     <script src="vendor/onnxruntime/ort.wasm.min.js?v=<?php echo $ortJsVer; ?>"></script>
     <script src="barline-patch-cnn-runtime.js?v=<?php echo $barlineCnnRuntimeVer; ?>"></script>
     <script src="/js/part-jumps.js?v=12"></script>
-    <script src="synpdf-edit-mode.js?v=129"></script>
+    <script src="synpdf-edit-mode.js?v=130"></script>
     <script src="divisi-cnn-detect.js?v=<?php echo $divisiCnnDetectVer; ?>"></script>
     <script src="fullscore-cnn-detect.js?v=<?php echo $fullScoreCnnDetectVer; ?>"></script>
     <script src="multimeasure-rest-detect.js?v=14"></script>

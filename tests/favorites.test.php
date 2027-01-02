@@ -11,9 +11,11 @@ function check(bool $condition, string $message): void {
     if (!$condition) throw new RuntimeException($message);
     $checks++;
 }
-function request(int $port, string $action, int $user, ?array $data = null): array {
+function request(int $port, string $action, int $user, ?array $data = null, ?string $csrf = 'test-csrf-token'): array {
     $ch = curl_init("http://127.0.0.1:$port/favorites_api.php?action=$action");
-    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10, CURLOPT_HTTPHEADER => ["X-Test-User: $user"]]);
+    $headers = ["X-Test-User: $user"];
+    if ($csrf !== null) $headers[] = "X-CSRF-Token: $csrf";
+    curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10, CURLOPT_HTTPHEADER => $headers]);
     if ($data !== null) {
         curl_setopt($ch, CURLOPT_POST, true);
         curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($data));
@@ -60,7 +62,7 @@ try {
     chmod($fixture . '/phpfiles/config.php', 0600);
     copy($root . '/favorites_api.php', $fixture . '/favorites_api.php');
     // Private test web root: authentication is supplied by the test, never production sessions.
-    file_put_contents($fixture . '/session_config.php', '<?php $_SESSION = []; if ((int) ($_SERVER["HTTP_X_TEST_USER"] ?? 0) > 0) $_SESSION["user_id"] = (int) $_SERVER["HTTP_X_TEST_USER"];');
+    file_put_contents($fixture . '/session_config.php', '<?php $_SESSION = ["csrf_token" => "test-csrf-token"]; if ((int) ($_SERVER["HTTP_X_TEST_USER"] ?? 0) > 0) $_SESSION["user_id"] = (int) $_SERVER["HTTP_X_TEST_USER"];');
     $socket = stream_socket_server('tcp://127.0.0.1:0', $errno, $error);
     if (!$socket) throw new RuntimeException($error);
     $port = (int) substr(strrchr(stream_socket_get_name($socket, false), ':'), 1);
@@ -72,6 +74,8 @@ try {
         usleep(20000);
     }
     check(request($port, 'add', 0, ['piece_id' => 2])['status'] === 401, 'Guest writes require sign-in.');
+    check(request($port, 'add', 8)['status'] === 405, 'Mutating favorites actions require POST.');
+    check(request($port, 'add', 8, ['piece_id' => 2], '')['status'] === 403, 'Mutating favorites actions require a valid CSRF token.');
     check(request($port, 'add', 8, ['piece_id' => 2])['status'] === 500, 'Legacy production schema reproduces the catalog save failure.');
 
     $upgrade = function () use ($root, $fixture) {

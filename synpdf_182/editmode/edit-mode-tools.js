@@ -457,7 +457,7 @@ document.addEventListener("DOMContentLoaded", function () {
             event.preventDefault();
             const formData = new FormData(this);
             formData.append('action', 'add_composer');
-            fetch('./dispatcher.php', { method: 'POST', body: formData })
+            fetch('./dispatcher.php', { method: 'POST', headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {}, body: formData })
                 .then(response => response.json())
                 .then(data => {
                     if (data.success) {
@@ -488,7 +488,7 @@ document.addEventListener("DOMContentLoaded", function () {
             event.preventDefault();
             const formData = new FormData(this);
             formData.append('action', 'add_piece');
-            fetch('./dispatcher.php', { method: 'POST', body: formData })
+            fetch('./dispatcher.php', { method: 'POST', headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {}, body: formData })
                 .then(response => response.json())
                 .then(data => {
                     if (data.success) {
@@ -541,7 +541,7 @@ document.addEventListener("DOMContentLoaded", function () {
                 console.warn('No metric data in localStorage');
             }
 
-            fetch("./dispatcher.php", { method: "POST", body: formData })
+            fetch("./dispatcher.php", { method: "POST", headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {}, body: formData })
                 .then(response => response.text())
                 .then(data => {
                     console.log(data);
@@ -555,7 +555,7 @@ document.addEventListener("DOMContentLoaded", function () {
                             if (confirmed) {
                                 // Resubmit with force_overwrite flag
                                 formData.set('force_overwrite', 'true');
-                                return fetch("./dispatcher.php", { method: "POST", body: formData })
+                                return fetch("./dispatcher.php", { method: "POST", headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {}, body: formData })
                                     .then(r => r.text())
                                     .then(d => {
                                         console.log(d);
@@ -6979,6 +6979,7 @@ document.addEventListener('DOMContentLoaded', function () {
             // Perform the AJAX request
             fetch('./dispatcher.php', {
                 method: "POST",
+                headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
                 body: formData
             })
                 .then(response => response.text())  // Assuming the server responds with plain text

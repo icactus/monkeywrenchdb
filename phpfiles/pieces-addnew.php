@@ -41,7 +41,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
     $stmt = $mysqli->prepare($insertQuery);
 
     if (!$stmt) {
-        echo json_encode(['success' => false, 'message' => 'Error preparing statement: ' . $mysqli->error]);
+        error_log('pieces-addnew prepare failed: ' . $mysqli->error);
+        http_response_code(500);
+        echo json_encode(['success' => false, 'message' => 'Database error while adding piece.']);
         exit;
     }
 
@@ -75,7 +77,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             echo json_encode(['success' => false, 'message' => 'Failed to fetch pieces']);
         }
     } else {
-        echo json_encode(['success' => false, 'message' => 'Error inserting piece: ' . $stmt->error]);
+        error_log('pieces-addnew insert failed: ' . $stmt->error);
+        http_response_code(500);
+        echo json_encode(['success' => false, 'message' => 'Error inserting piece.']);
     }
 
     $stmt->close();

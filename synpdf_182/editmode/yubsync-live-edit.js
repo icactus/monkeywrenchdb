@@ -304,7 +304,11 @@
                 body.append('source', 'yubsync');
                 body.append('metric_arr_id', session.context.metricArrId);
                 body.append('metric_arr_data', JSON.stringify(draft));
-                const response = await fetch('/update_monkeywrench_metric_arr.php', { method: 'POST', body });
+                const response = await fetch('/update_monkeywrench_metric_arr.php', {
+                    method: 'POST',
+                    headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
+                    body
+                });
                 const result = await response.json();
                 if (result.metric_saved || result.success) session.saved = true;
                 session.storagePending = session.saved && (!response.ok || !result.success);
@@ -538,7 +542,21 @@
                     if (staff.restSplitXs) staff.restSplitXs = staff.restSplitXs.filter(x => x !== Math.abs(removed));
                 } else bars.push(ctx.x);
                 bars.sort((a, b) => Math.abs(a) - Math.abs(b));
-                page.cxs[index].xs = { x1: Math.abs(bars[0]), x2: Math.abs(bars.at(-1)) };
+                const system = page.cxs[index];
+                const x1 = Math.abs(bars[0]), x2 = Math.abs(bars.at(-1));
+                const prev = system.xs;
+                if (prev && (prev.x1 !== x1 || prev.x2 !== x2) && prev.x2 !== prev.x1 &&
+                    Array.isArray(system.csl) && Array.isArray(system.csr) &&
+                    system.csl.length >= 2 && system.csl.length === system.csr.length &&
+                    (system.cs.length === 2 || system.cs.length === system.csl.length)) {
+                    const left = system.csl, right = system.csr;
+                    const at = x => left.map((y, i) => y + (right[i] - y) * (x - prev.x1) / (prev.x2 - prev.x1));
+                    system.csl = at(x1);
+                    system.csr = at(x2);
+                    const middle = system.csl.map((y, i) => (y + system.csr[i]) / 2);
+                    system.cs = system.cs.length === 2 ? [middle[0], middle[middle.length - 1]] : middle;
+                }
+                system.xs = { x1, x2 };
                 return true;
             });
         } else if (index >= 0 && mode === 's') {

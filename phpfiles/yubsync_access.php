@@ -63,6 +63,36 @@ function mwEditmodeCanAccess(int $userId, bool $allowLiveTester = false): bool
     }
 }
 
+function mwCsrfToken(): string
+{
+    if (empty($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token'])) {
+        $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+    }
+    return $_SESSION['csrf_token'];
+}
+
+function mwVerifyCsrfToken(): bool
+{
+    $expected = $_SESSION['csrf_token'] ?? '';
+    if (!is_string($expected) || $expected === '') return false;
+    $provided = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? '';
+    return is_string($provided) && $provided !== '' && hash_equals($expected, $provided);
+}
+
+function mwRequireCsrf(bool $jsonResponse = true): void
+{
+    if (!mwVerifyCsrfToken()) {
+        http_response_code(403);
+        if ($jsonResponse) {
+            header('Content-Type: application/json; charset=utf-8');
+            echo json_encode(['success' => false, 'error' => 'Invalid or missing CSRF token. Reload the page and try again.']);
+        } else {
+            echo 'Invalid or missing CSRF token. Reload the page and try again.';
+        }
+        exit;
+    }
+}
+
 function mwEditmodeRequireAccess(string $callerDir, bool $allowLiveTester = false, bool $jsonResponse = true): void
 {
     mwEditmodeStartSession($callerDir);

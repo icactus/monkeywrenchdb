@@ -8,6 +8,12 @@ error_reporting(E_ALL);
 require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
 $allowLiveTester = ($_POST['action'] ?? null) === 'add_recording';
 mwEditmodeRequireAccess(__DIR__, $allowLiveTester, false);
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+    http_response_code(405);
+    echo 'POST required';
+    exit;
+}
+mwRequireCsrf(false);
 
 
 

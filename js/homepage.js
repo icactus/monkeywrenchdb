@@ -43,7 +43,11 @@
         if (!response.ok || data.error) throw new Error(data.error || 'Request failed. Please try again.');
         return data;
     };
-    const post = (url, data) => json(url, { method: 'POST', body: new URLSearchParams(data) });
+    const post = (url, data) => json(url, {
+        method: 'POST',
+        headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
+        body: new URLSearchParams(data)
+    });
     function signIn(container, text) {
         const box = node('div', 'study-empty', '');
         box.append(node('p', '', text));

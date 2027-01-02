@@ -108,11 +108,26 @@ test('live YuBSync grants allow testers to sync and submit recordings with their
         fs.writeFileSync(path.join(fixture, 'phpfiles/leaderboard_cache.php'), '<?php function mwSyncReadLeaderboardCache() { return ["entries" => []]; }');
         fs.writeFileSync(path.join(fixture, 'phpfiles/yubsync_access.php'), `<?php
             function mwYubSyncTesterHasLiveAccess(int $userId): bool { return $userId === 3; }
-            function mwEditmodeRequireAccess(string $callerDir, bool $allowLiveTester = false, bool $jsonResponse = true): void {
+            function mwEditmodeStartSession(string $callerDir): void {}
+            function mwEditmodeCanAccess(int $userId, bool $allowLiveTester = false): bool {
                 $role = $_SESSION['user_role'] ?? '';
+                return ($userId > 0 && $role === 'admin') || ($allowLiveTester && $role === 'tester' && mwYubSyncTesterHasLiveAccess($userId));
+            }
+            function mwCsrfToken(): string {
+                return $_SESSION['csrf_token'] ?? ($_SESSION['csrf_token'] = 'yubsync-test-csrf');
+            }
+            function mwRequireCsrf(bool $jsonResponse = true): void {
+                $expected = $_SESSION['csrf_token'] ?? '';
+                $provided = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? '';
+                if (!is_string($expected) || $expected === '' || !is_string($provided) || !hash_equals($expected, $provided)) {
+                    http_response_code(403);
+                    echo $jsonResponse ? json_encode(['error' => 'Invalid CSRF token']) : 'Invalid CSRF token';
+                    exit;
+                }
+            }
+            function mwEditmodeRequireAccess(string $callerDir, bool $allowLiveTester = false, bool $jsonResponse = true): void {
                 $uid = (int) ($_SESSION['user_id'] ?? 0);
-                $ok = ($uid > 0 && $role === 'admin') || ($allowLiveTester && $role === 'tester' && mwYubSyncTesterHasLiveAccess($uid));
-                if (!$ok) {
+                if (!mwEditmodeCanAccess($uid, $allowLiveTester)) {
                     http_response_code(403);
                     echo $jsonResponse ? json_encode(['error' => 'Access denied']) : 'Access Denied';
                     exit;
@@ -125,12 +140,14 @@ test('live YuBSync grants allow testers to sync and submit recordings with their
             return execFileSync('php', ['-r', '$_SESSION = json_decode($argv[1], true); chdir($argv[2]); require "yubsync.php";',
                 JSON.stringify(session), editmode], { encoding: 'utf8' });
         }
-        function dispatch(session, action) {
+        function dispatch(session, action, csrf = 'yubsync-test-csrf') {
             return execFileSync('php', ['-r',
-                `$_SESSION = json_decode($argv[1], true); chdir($argv[2]); $_POST["action"] = $argv[3];
+                `$_SESSION = json_decode($argv[1], true); $_SESSION["csrf_token"] = "yubsync-test-csrf";
+                 $_SERVER["REQUEST_METHOD"] = "POST"; $_SERVER["HTTP_X_CSRF_TOKEN"] = $argv[4];
+                 chdir($argv[2]); $_POST["action"] = $argv[3];
                  register_shutdown_function(fn() => print("\\n" . (http_response_code() ?: 200)));
                  require "dispatcher.php";`,
-                JSON.stringify(session), editmode, action], { encoding: 'utf8' });
+                JSON.stringify(session), editmode, action, csrf], { encoding: 'utf8' });
         }
         const guest = render({});
         assert.match(guest, /id="yubsync-site-header"/);
@@ -151,6 +168,7 @@ test('live YuBSync grants allow testers to sync and submit recordings with their
         assert.equal(dispatch(tester, 'add_recording'), 'Access Denied\n403');
         assert.equal(dispatch({ ...approved, user_role: 'user' }, 'add_recording'), 'Access Denied\n403');
         assert.equal(dispatch(approved, 'add_recording'), 'submit recording\n200');
+        assert.equal(dispatch(approved, 'add_recording', ''), 'Invalid CSRF token\n403');
         assert.equal(dispatch(approved, 'update_recording_sync'), 'Access Denied\n403');
         assert.equal(dispatch(approved, 'delete_recording'), 'Access Denied\n403');
         assert.equal(dispatch(approved, 'add_metric_arr'), 'Access Denied\n403');

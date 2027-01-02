@@ -14,13 +14,14 @@ $database = 'mw_library_test_' . bin2hex(random_bytes(6));
 $checks = 0; $server = null;
 function checkLibrary($ok, $label) { global $checks; if (!$ok) throw new RuntimeException($label); $checks++; }
 function removeLibraryFixture($dir) { foreach (scandir($dir) as $name) if ($name !== '.' && $name !== '..') { $p = "$dir/$name"; is_dir($p) ? removeLibraryFixture($p) : unlink($p); } rmdir($dir); }
-function libraryRequest($port, $route, $method = 'GET', $etag = null, $form = null, $cookie = null) {
+function libraryRequest($port, $route, $method = 'GET', $etag = null, $form = null, $cookie = null, $csrf = null) {
     $ch = curl_init("http://127.0.0.1:$port/$route");
     curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_HEADER => true, CURLOPT_TIMEOUT => 5, CURLOPT_CUSTOMREQUEST => $method]);
     if ($form !== null) curl_setopt($ch, CURLOPT_POSTFIELDS, http_build_query($form));
     $headers = [];
     if ($etag !== null) $headers[] = 'If-None-Match: ' . $etag;
     if ($cookie !== null) $headers[] = 'Cookie: ' . $cookie;
+    if ($csrf !== null) $headers[] = 'X-CSRF-Token: ' . $csrf;
     if ($headers) curl_setopt($ch, CURLOPT_HTTPHEADER, $headers);
     $response = curl_exec($ch);
     if ($response === false) throw new RuntimeException(curl_error($ch));
@@ -108,15 +109,19 @@ try {
     }
     checkLibrary(libraryRequest($port, 'library-manifest.php?pieceId=999')[0] === 404, 'Unknown IDs do not trigger a database fallback.');
     proc_terminate($server); proc_close($server); $server = null;
+    $db->query("CREATE TABLE users (id INT PRIMARY KEY, role VARCHAR(20))");
+    $db->query("INSERT INTO users VALUES (1, 'admin')");
     copy($root . '/update_monkeywrench_metric_arr.php', $fixture . '/update_monkeywrench_metric_arr.php');
     copy($root . '/phpfiles/metric-arr-functions.php', $fixture . '/phpfiles/metric-arr-functions.php');
-    file_put_contents($fixture . '/session_config.php', '<?php $_SESSION = ["user_id" => 1, "user_role" => "admin"];');
+    file_put_contents($fixture . '/session_config.php', '<?php $_SESSION = ["user_id" => 1, "user_role" => "admin", "csrf_token" => "lib-test-csrf"];');
     $config = '<?php ';
     foreach (['DB_HOST' => DB_HOST, 'DB_USER' => DB_USER, 'DB_PASSWORD' => DB_PASSWORD, 'DB_NAME' => $database] as $key => $value) $config .= 'define(' . var_export($key, true) . ',' . var_export($value, true) . ');';
     file_put_contents($fixture . '/phpfiles/config.php', $config); chmod($fixture . '/phpfiles/config.php', 0600);
     $server = proc_open([PHP_BINARY, '-S', "127.0.0.1:$port", '-t', $fixture], [0 => ['file', '/dev/null', 'r'], 1 => ['file', $fixture . '/server.log', 'a'], 2 => ['file', $fixture . '/server.log', 'a']], $pipes, $fixture);
     for ($i = 0; $i < 100; $i++) { $ready = @fsockopen('127.0.0.1', $port); if ($ready) { fclose($ready); break; } usleep(20000); }
-    [$status, , $body] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, ['metric_arr_id' => 42, 'metric_arr_data' => '[1000,{"x":3}]']);
+    [$noCsrfStatus] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, ['metric_arr_id' => 42, 'metric_arr_data' => '[1000,{"x":3}]']);
+    checkLibrary($noCsrfStatus === 403, 'Live metric updates reject missing CSRF tokens.');
+    [$status, , $body] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, ['metric_arr_id' => 42, 'metric_arr_data' => '[1000,{"x":3}]'], null, 'lib-test-csrf');
     checkLibrary($status === 200 && json_decode($body, true)['success'] === true, 'Real live corrections publish a fresh snapshot before returning success.');
     $corrected = mwLibraryReadSnapshot(mwLibraryManifest(['pieceId' => 1])['url'], $fixture);
     $metric = json_decode(file_get_contents($fixture . '/' . $corrected['parts'][0]['metric_url']), true);
@@ -126,11 +131,11 @@ try {
     $events = [['page' => 1, 'x' => 250.2, 'y' => 102.1, 'label' => 1]];
     $liveSave = ['metric_arr_id' => 42, 'metric_arr_data' => '[1500,{"x":6}]'];
     $eSave = $liveSave + ['cnn_corrections' => json_encode($events)];
-    [$status, , $body] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $eSave);
+    [$status, , $body] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $eSave, null, 'lib-test-csrf');
     checkLibrary($status === 200 && json_decode($body, true)['cnn_corrections_saved'] === 1, 'E saves the correction with the metric update.');
-    [$status, , ] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $eSave);
+    [$status, , ] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $eSave, null, 'lib-test-csrf');
     checkLibrary($status === 200, 'An E save can be retried.');
-    [$status, , ] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $liveSave);
+    [$status, , ] = libraryRequest($port, 'update_monkeywrench_metric_arr.php', 'POST', null, $liveSave, null, 'lib-test-csrf');
     $corrected = mwLibraryReadSnapshot(mwLibraryManifest(['pieceId' => 1])['url'], $fixture);
     $metric = json_decode(file_get_contents($fixture . '/' . $corrected['parts'][0]['metric_url']), true);
     $catalog = mwLibraryReadSnapshot(mwLibraryManifest([])['url'], $fixture);
@@ -180,8 +185,6 @@ try {
 
     mkdir($fixture . '/public/editmode', 0700, true);
     mkdir($fixture . '/public/sessions', 0700, true);
-    $db->query("CREATE TABLE users (id INT PRIMARY KEY, role VARCHAR(20))");
-    $db->query("INSERT INTO users VALUES (1, 'admin')");
     copy($root . '/session_config.php', $fixture . '/public/session_config.php');
     copy($root . '/phpfiles/yubsync_access.php', $fixture . '/phpfiles/yubsync_access.php');
     copy($root . '/synpdf_182/editmode/get_parts.php', $fixture . '/public/editmode/get_parts.php');

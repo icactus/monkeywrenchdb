@@ -9,7 +9,9 @@ $mysqli = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
 mysqli_set_charset($mysqli, 'utf8mb4');
 
 if ($mysqli->connect_error) {
-    die("Connection failed: " . $mysqli->connect_error);
+    error_log('update_recording_sync DB connection failed: ' . $mysqli->connect_error);
+    http_response_code(500);
+    die('Database connection failed.');
 }
 
 function findSyncTimesExportDir(): ?string
@@ -107,7 +109,8 @@ function saveLiveTiming(mysqli $db, int $id, string $video, string $field): arra
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
     $recording_id = filter_input(INPUT_POST, 'recording_id', FILTER_VALIDATE_INT);
-    $youtube_id = filter_input(INPUT_POST, 'youtube_id', FILTER_SANITIZE_FULL_SPECIAL_CHARS);
+    $youtube_id = isset($_POST['youtube_id']) && is_string($_POST['youtube_id'])
+        ? trim($_POST['youtube_id']) : '';
     $offset_js = filter_input(INPUT_POST, 'offset_js', FILTER_VALIDATE_FLOAT);
     $times_arr_data = isset($_POST['times_arr_data']) ? $_POST['times_arr_data'] : null;
 

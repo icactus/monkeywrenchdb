@@ -14,16 +14,17 @@ $yubsyncSiteRoot = is_file(__DIR__ . '/../../site-navigation.php') ? dirname(__D
 $syncReturnTo = $yubsyncTutorial ? 'editmode/yubsync-tutorial.php' : 'editmode/yubsync.php';
 $syncUserId = (int) ($_SESSION['user_id'] ?? 0);
 $syncRole = $_SESSION['user_role'] ?? '';
-$isSyncAdmin = $syncUserId > 0 && $syncRole === 'admin';
+require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
+$isSyncAdmin = $syncUserId > 0 && mwEditmodeCanAccess($syncUserId, false);
 $canSync = $isSyncAdmin;
-if ($syncUserId > 0 && $syncRole === 'tester') {
+if (!$canSync && $syncUserId > 0 && $syncRole === 'tester') {
     if ($yubsyncTutorial) {
         $canSync = true;
     } else {
-        require_once __DIR__ . '/../../phpfiles/yubsync_access.php';
         $canSync = mwYubSyncTesterHasLiveAccess($syncUserId);
     }
 }
+$mwYubSyncCsrfToken = $syncUserId > 0 ? mwCsrfToken() : '';
 $canStampWithDownArrow = !$yubsyncTutorial && $isSyncAdmin && $syncUserId
     === (defined('MW_SUPER_ADMIN_USER_ID') ? MW_SUPER_ADMIN_USER_ID : 1);
 $canEditSyncScore = $canStampWithDownArrow;
@@ -54,13 +55,14 @@ if ($yubsyncTutorial) {
     <script src="/js/yubsync-page.js?v=2" defer></script>
     <script src="/js/contact-email.js?v=2" defer></script>
     <?php if ($canSync): ?>
-    <script>window.yubsyncCanStampWithDownArrow = <?= json_encode($canStampWithDownArrow) ?>;
+    <script>window.mwCsrfToken = <?= json_encode($mwYubSyncCsrfToken) ?>;
+        window.yubsyncCanStampWithDownArrow = <?= json_encode($canStampWithDownArrow) ?>;
         window.yubsyncCanEditScore = <?= json_encode($canEditSyncScore) ?>;</script>
     <script src="jquery.min.js"></script>
     <script src="pdf.min.js"></script>
     <script src="/js/part-jumps.js?v=12"></script>
     <script src="/js/system-alignment.js?v=2"></script>
-    <script src="synpdf-full-yubsync2.js?v=91"></script>
+    <script src="synpdf-full-yubsync2.js?v=92"></script>
     <script src="barline-detect-v2.js?v=<?php echo filemtime(__DIR__ . '/barline-detect-v2.js'); ?>"></script>
     <?php endif; ?>
     <style>
@@ -1273,10 +1275,10 @@ if ($yubsyncTutorial) {
     <?php if ($canSync): ?>
     <div id="yubsync-split-popup" role="status" aria-live="polite" hidden></div>
     <?php if ($yubsyncTutorial): ?><script src="yubsync-tutorial.js?v=28"></script><?php endif; ?>
-    <script src="yubsync-tools.js?v=100"></script>
+    <script src="yubsync-tools.js?v=101"></script>
     <?php if (!$yubsyncTutorial): ?>
     <script src="/js/yubsync-piece-search.js?v=1"></script>
-    <script src="yubsync-live-edit.js?v=20"></script>
+    <script src="yubsync-live-edit.js?v=21"></script>
     <script src="yubsync-progress.js?v=7"></script>
     <?php endif; ?>
     <?php endif; ?>

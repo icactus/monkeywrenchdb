@@ -1766,7 +1766,7 @@ function scaleNestedArray(arr, scaleAmount) {
 
     return arr.map(item => {
         if (Array.isArray(item)) {
-            return scaleNestedArray(item, scaleAmount, dx);
+            return scaleNestedArray(item, scaleAmount);
         }
         if (item && typeof item === 'object' && ('x' in item || 'y' in item || 'w' in item || 'h' in item)) {
             // clone and preserve all extra fields like `page`
@@ -2279,7 +2279,6 @@ $(document).ready(function () {
                         recordingFullData.offset_js = previewData.offset;
                         if (previewData.youtube_id) {
                             recordingFullData.youtube_id = previewData.youtube_id;
-                            option = { yubvid: previewData.youtube_id }; // Update options
                         }
 
 

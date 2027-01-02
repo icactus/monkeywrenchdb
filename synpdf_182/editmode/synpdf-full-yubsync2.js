@@ -32,8 +32,8 @@ var playing$$module$mixer = 0,
     CSSmixer$$module$mixer = "\n.trkblk { display: flex; flex-direction: column; justify-content: space-around; align-items: center;\n    border: solid black 1px; padding: 5px; }\n.trkblk > div { margin-top: 5px; }\n.mstvrt { display: flex; flex-direction: column; justify-content: space-around; align-items: center;\n    padding: 3px; border: solid black 1px; min-width: 80px; }\n.mstvrt > div { margin-top: 5px; }\n.mstvrt #mstr { margin-left: -20px; }\n.msthrz { display: flex; flex-direction: column; align-items: center; margin: 7px; }\n#play { margin: 5px; width: 4em; }\n#pos  { width: 4em; }\n.vert { appearance: slider-vertical; width: 20px }\n.mtrhrz { width: 120px; }\n.mtrvrt { position: absolute; width: 130px; margin-left: 10px; transform-origin: 100% 0; \n          transform: translate(-100%,10%) rotate(-90deg); }\n.posblk { margin-top: 10px; padding: 3px; text-align: center;\n          display:flex; flex-direction: column; justify-content: center; align-items: center; }\n";
 
 function logerr$$module$mixer(a) {
-    document.getElementById("err");
-    err.innerText += a + "\n"
+    const err = document.getElementById("err");
+    if (err) err.innerText += a + "\n";
 }
 
 function readAudio$$module$mixer(a) {
@@ -456,6 +456,7 @@ function initLoopRec$$module$synpdf() {
 function Wijzer$$module$synpdf(a, b, c, d) {
     this.width = b.width;
     this.$cvs = $(b);
+    $("#notation canvas").each(function () { this.width = 0; this.height = 0; });
     $("#notation").empty();
     deNot$$module$synpdf.style.removeProperty('--score-tail-space');
     this.atag = $('<div id="atag" style="display:none; position:absolute; color:red; margin-top:-1.5em; font-size:1.5em;"></div>');
@@ -1337,8 +1338,13 @@ function readPdf$$module$synpdf(a, b) {
     if (b === "jpgbin") {
         jpgData = new Uint8Array(a);
         b = "url";
+        if (window.__mwYubSyncJpgObjectUrl) {
+            URL.revokeObjectURL(window.__mwYubSyncJpgObjectUrl);
+            window.__mwYubSyncJpgObjectUrl = null;
+        }
         c = new Blob([a], { type: "image/jpeg" });
         c = URL.createObjectURL(c);
+        window.__mwYubSyncJpgObjectUrl = c;
     }
 
     if (b === "url" && (d || /^blob:/.test(c))) {
@@ -1764,7 +1770,9 @@ function startIntf$$module$synpdf(a) {
     elmed$$module$synpdf || (elmed$$module$synpdf = dummyPlayer$$module$synpdf);
     msc_wz$$module$synpdf = new Wijzer$$module$synpdf(times$$module$synpdf, a, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.line : 0, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.time_ix : 1);
     $("#wait").css("display", "none");
-    $("#rollijn").on("mousedown touchstart", lijn_shift$$module$synpdf);
+    $("#rollijn")
+        .off("mousedown.synpdfRollijn touchstart.synpdfRollijn")
+        .on("mousedown.synpdfRollijn touchstart.synpdfRollijn", lijn_shift$$module$synpdf);
     doresize$$module$synpdf = 0;
     setTimeout(setLoop$$module$synpdf,
         0)
@@ -2154,7 +2162,18 @@ function readLocalFile$$module$synpdf(file = null) {
 }
 
 function readMedia$$module$synpdf(a, b) {
-    "dbx" == a ? (a = b[0], b = a.link) : (a = "dd" == a ? b[0] : $("#mknp").prop("files")[0], b = window.URL.createObjectURL(a));
+    if ("dbx" == a) {
+        a = b[0];
+        b = a.link;
+    } else {
+        a = "dd" == a ? b[0] : $("#mknp").prop("files")[0];
+        if (window.__mwYubSyncMediaObjectUrl) {
+            window.URL.revokeObjectURL(window.__mwYubSyncMediaObjectUrl);
+            window.__mwYubSyncMediaObjectUrl = null;
+        }
+        b = window.URL.createObjectURL(a);
+        window.__mwYubSyncMediaObjectUrl = b;
+    }
     setPlayer$$module$synpdf(a.name, b)
 }
 

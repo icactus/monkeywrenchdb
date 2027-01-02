@@ -46,7 +46,9 @@ if ($_SERVER["REQUEST_METHOD"] === "POST") {
             echo json_encode(['success' => false, 'message' => 'Failed to fetch updated composer list']);
         }
     } else {
-        echo json_encode(['success' => false, 'message' => 'Error inserting composer: ' . $stmt->error]);
+        error_log('composers-addnew insert failed: ' . $stmt->error);
+        http_response_code(500);
+        echo json_encode(['success' => false, 'message' => 'Error inserting composer.']);
     }
 
     $stmt->close();

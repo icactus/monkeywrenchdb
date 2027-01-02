@@ -685,6 +685,7 @@ var SynpdfCorrectionTools = (function () {
                 try {
                     var response = await fetch('./save_correction_log.php', {
                         method: 'POST',
+                        headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
                         body: formData
                     });
                     var responseText = await response.text();

@@ -36,3 +36,7 @@ session_set_cookie_params([
 if (session_status() === PHP_SESSION_NONE) {
     session_start();
 }
+
+if (isset($_SESSION['user_id']) && (empty($_SESSION['csrf_token']) || !is_string($_SESSION['csrf_token']))) {
+    $_SESSION['csrf_token'] = bin2hex(random_bytes(32));
+}

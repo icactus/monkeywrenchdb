@@ -93,7 +93,14 @@ test('administrators and testers can open the tutorial and tester access stops t
         }
         fs.writeFileSync(path.join(fixture, 'session_config.php'), '<?php // Test provides the session.');
         fs.mkdirSync(path.join(fixture, 'phpfiles'));
-        fs.writeFileSync(path.join(fixture, 'phpfiles/yubsync_access.php'), '<?php function mwYubSyncTesterHasLiveAccess(int $userId): bool { return false; }');
+        fs.writeFileSync(path.join(fixture, 'phpfiles/yubsync_access.php'), `<?php
+            function mwYubSyncTesterHasLiveAccess(int $userId): bool { return false; }
+            function mwEditmodeStartSession(string $callerDir): void {}
+            function mwEditmodeCanAccess(int $userId, bool $allowLiveTester = false): bool {
+                $role = $_SESSION['user_role'] ?? '';
+                return ($userId > 0 && $role === 'admin') || ($allowLiveTester && $role === 'tester' && mwYubSyncTesterHasLiveAccess($userId));
+            }
+            function mwCsrfToken(): string { return 'tutorial-test-csrf'; }`);
         const render = (session, page = 'yubsync-tutorial.php') => JSON.parse(execFileSync('php', ['-r',
             `$_SESSION = json_decode($argv[1], true); chdir($argv[2]); http_response_code(200); ob_start();
             register_shutdown_function(function () {

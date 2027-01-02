@@ -63,7 +63,7 @@ function loadPieceFromFavorite(metricArrId, recordingId, pieceId) {
         return;
     }
 
-    const url = new URL(window.location.href);
+    const url = new URL('.', document.baseURI);
     url.searchParams.set('metricArrId', metricArrId);
     url.searchParams.set('recordingId', recordingId);
     window.location.href = url.toString();
@@ -82,6 +82,7 @@ function deleteFavoriteItem(event, favoriteId) {
 
     fetch('favorites_api.php?action=delete', {
         method: 'POST',
+        headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
         body: formData
     })
         .then(res => res.json())

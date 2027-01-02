@@ -173,6 +173,7 @@ function addToHistory(pieceId, metricArrId, recordingId) {
 
     fetch('history_api.php?action=add', {
         method: 'POST',
+        headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
         body: formData
     })
         .then(res => res.json())
@@ -195,6 +196,7 @@ function clearHistory() {
     formData.append('clear_all', 'true');
     fetch('history_api.php?action=delete', {
         method: 'POST',
+        headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
         body: formData
     }).then(() => fetchHistory());
 }
@@ -296,6 +298,7 @@ window.toggleFavorite = function () {
         formData.append('piece_id', pieceId);
         window.fetch('favorites_api.php?action=delete', {
             method: 'POST',
+            headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
             body: formData
         })
             .then(res => res.json())
@@ -314,6 +317,7 @@ window.toggleFavorite = function () {
         formData.append('recording_id', recordingId);
         window.fetch('favorites_api.php?action=add', {
             method: 'POST',
+            headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
             body: formData
         })
             .then(res => res.json())
@@ -4066,9 +4070,9 @@ function startIntf$$module$synpdf(canvas) {
     }
 }
 
-// Vars for restoring position after resizing/rotating
-let __restoreTime = null;
-let __restoreMix = null;
+// Vars for restoring position after resizing/rotating (shared with window.__restore*)
+var __restoreTime = window.__restoreTime ?? null;
+var __restoreMix = window.__restoreMix ?? null;
 
 function resizePdf$$module$synpdf(scrollType) {
     if (scrollType === 1) {

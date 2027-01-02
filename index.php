@@ -135,6 +135,7 @@ if ($hasInitialRecordingTarget) {
     <script src="jquery.min.js"></script>
     <script>
         window.loggedInUserId = <?php echo isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : 'null'; ?>;
+        window.mwCsrfToken = <?php echo isset($_SESSION['user_id']) ? json_encode((string) ($_SESSION['csrf_token'] ?? '')) : '""'; ?>;
         window.seoLandingConfig = <?php echo $seoLandingConfigJson ?: 'null'; ?>;
     </script>
     <title><?= htmlspecialchars($pageTitle, ENT_QUOTES, 'UTF-8') ?></title>
@@ -439,16 +440,16 @@ if ($hasInitialRecordingTarget) {
             <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
         </svg>
     </button>
-    <script src="js/history-manager.js?v=6"></script>
-    <script src="js/favorites-manager.js?v=3"></script>
+    <script src="js/history-manager.js?v=7"></script>
+    <script src="js/favorites-manager.js?v=4"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=12"></script>
     <script src="js/system-alignment.js?v=2"></script>
-    <script src="stripped-synpdf.js?v=375"></script>
+    <script src="stripped-synpdf.js?v=376"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=303"></script>
+    <script src="stripped-synpdf-extras.js?v=304"></script>
     <script src="js/player-page-scroll.js?v=1"></script>
-    <script src="js/homepage.js?v=31"></script>
+    <script src="js/homepage.js?v=32"></script>
     <script src="js/player-pane.js?v=5"></script>
     <script>
         // Dark Mode: mobile menu toggle + desktop floating button, persisted in localStorage

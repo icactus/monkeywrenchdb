@@ -579,7 +579,11 @@ document.addEventListener('DOMContentLoaded', function() {
             const formData = new FormData(form);
             formData.append('action', 'add_recording');
             submitStatus.textContent = 'Submitting recording…';
-            const response = await fetch('./dispatcher.php', { method: 'POST', body: formData });
+            const response = await fetch('./dispatcher.php', {
+                method: 'POST',
+                headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
+                body: formData
+            });
             const result = (await response.text()).trim();
             if (!response.ok || result !== 'success') {
                 console.error('[YubSync] Submission response:', response.status, result);

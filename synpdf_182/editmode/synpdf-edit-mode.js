@@ -10,8 +10,8 @@
 pdfjsLib.GlobalWorkerOptions.workerSrc = 'pdf.worker.min.js';
 
 function logerr$$module$mixer(a) {
-    document.getElementById("err");
-    err.innerText += a + "\n"
+    const err = document.getElementById("err");
+    if (err) err.innerText += a + "\n";
 }
 var msc_VERSION$$module$synpdf = 182,
     opt$$module$synpdf, msc_credits$$module$synpdf, times_arr$$module$synpdf, offset_js$$module$synpdf, pdf_file$$module$synpdf, media_file$$module$synpdf, pdf_data$$module$synpdf, jpg_data$$module$synpdf, tix_lb$$module$synpdf, annots$$module$synpdf, lpRec$$module$synpdf, metric_arr$$module$synpdf, play_list$$module$synpdf, adv_settings$$module$synpdf, msc_tracks$$module$synpdf, media_dir$$module$synpdf, pdfDoc$$module$synpdf, pdfLoadingTask$$module$synpdf = null, pdfData$$module$synpdf, jpgData$$module$synpdf, nPage$$module$synpdf =
@@ -1458,7 +1458,9 @@ function startIntf$$module$synpdf(a) {
     elmed$$module$synpdf || (elmed$$module$synpdf = dummyPlayer$$module$synpdf);
     msc_wz$$module$synpdf = new Wijzer$$module$synpdf(times$$module$synpdf, a, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.line : 0, msc_wz$$module$synpdf ? msc_wz$$module$synpdf.time_ix : 1);
     $("#wait").css("display", "none");
-    $("#rollijn").on("mousedown touchstart", lijn_shift$$module$synpdf);
+    $("#rollijn")
+        .off("mousedown.synpdfRollijn touchstart.synpdfRollijn")
+        .on("mousedown.synpdfRollijn touchstart.synpdfRollijn", lijn_shift$$module$synpdf);
     opt$$module$synpdf.offrol && $("#rollijn").css("top", opt$$module$synpdf.offrol);
     doresize$$module$synpdf = 0;
     setTimeout(setLoop$$module$synpdf,

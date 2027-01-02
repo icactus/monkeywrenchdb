@@ -852,6 +852,7 @@
         $.ajax({
             url: '/editmode/dispatcher.php',
             type: 'POST',
+            headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
             data: payload,
             contentType: 'application/x-www-form-urlencoded; charset=UTF-8',
             success: function (response) {

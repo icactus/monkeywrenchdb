@@ -259,7 +259,11 @@
             current.saving = true;
             refresh('Saving…');
             try {
-                const response = await fetch('/editmode/dispatcher.php', { method: 'POST', body: form });
+                const response = await fetch('/editmode/dispatcher.php', {
+                    method: 'POST',
+                    headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
+                    body: form
+                });
                 const result = await response.json();
                 if (!response.ok || !result.success) throw Error(result.error || 'Save failed.');
                 if (current !== draft) return;
@@ -716,14 +720,16 @@
     if (typeof MutationObserver !== 'undefined') {
         let scheduled = false;
         const observer = new MutationObserver(() => {
-            if (scheduled) return;
+            if ((!liveEditActive && repeatTokens.length === 0) || scheduled) return;
             scheduled = true;
             requestAnimationFrame(() => { scheduled = false; drawRepeatMarks(); });
         });
         observer.observe(notation, { childList:true, subtree:true, attributes:true, attributeFilter:['style'] });
         const scroller = document.getElementById('notation-scroll');
         if (scroller && scroller !== notation) observer.observe(scroller, { childList:true });
-        window.addEventListener('resize', drawRepeatMarks);
+        window.addEventListener('resize', () => {
+            if (liveEditActive || repeatTokens.length > 0) drawRepeatMarks();
+        });
     }
 
 
@@ -880,8 +886,8 @@
 
         for (let j = 0; j < pageData.cxs.length; j++) {
             const system = pageData.cxs[j];
-            const cs_group = system.cs;
-            if (y >= Math.min(...cs_group) - 10 && y <= Math.max(...cs_group) + 10) {
+            const bounds = getSystemHitBounds(system, x);
+            if (bounds && y >= bounds.top - 10 && y <= bounds.bottom + 10) {
                 let bxs_group = pageData.bxs[j];
 
                 // Find enclosing barlines
@@ -1197,6 +1203,7 @@
 
         fetch('update_monkeywrench_metric_arr.php', {
             method: 'POST',
+            headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
             body: formData
         })
             .then(async res => {

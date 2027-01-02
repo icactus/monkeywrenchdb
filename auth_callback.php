@@ -58,7 +58,9 @@ if ($provider === 'google') {
     $data = json_decode($response, true);
 
     if ($httpCode !== 200 || !isset($data['access_token'])) {
-        die("Error fetching token: " . htmlspecialchars($response));
+        error_log('OAuth token exchange failed (HTTP ' . $httpCode . '): ' . (is_string($response) ? substr($response, 0, 500) : 'empty'));
+        http_response_code(502);
+        die("Error signing in with Google. Please try again.");
     }
 
     $accessToken = $data['access_token'];
@@ -89,7 +91,9 @@ if ($provider === 'google') {
     $mysqli = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
     $mysqli->set_charset('utf8mb4');
     if ($mysqli->connect_error) {
-        die("DB Connection failed: " . $mysqli->connect_error);
+        error_log('auth_callback DB connection failed: ' . $mysqli->connect_error);
+        http_response_code(500);
+        die("Database error. Please try again.");
     }
 
     // Prepare Statement (Upsert)
@@ -156,7 +160,9 @@ if ($provider === 'google') {
         header('Location: ' . $returnTo);
         exit;
     } else {
-        die("Database error: " . $stmt->error);
+        error_log('auth_callback user upsert failed: ' . $stmt->error);
+        http_response_code(500);
+        die("Database error. Please try again.");
     }
 
     $stmt->close();

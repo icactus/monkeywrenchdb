@@ -56,6 +56,7 @@ if (file_exists('session_config.php')) {
     <script src="jquery.min.js"></script>
     <script>
         window.loggedInUserId = <?php echo isset($_SESSION['user_id']) ? (int) $_SESSION['user_id'] : 'null'; ?>;
+        window.mwCsrfToken = <?php echo isset($_SESSION['user_id']) ? json_encode((string) ($_SESSION['csrf_token'] ?? '')) : '""'; ?>;
     </script>
     <title>monkey wrench database</title>
     <!-- Load dark mode preference early to prevent flash -->
@@ -232,7 +233,7 @@ if (file_exists('session_config.php')) {
                                         }
                                         var script = document.createElement('script');
                                         script.id = 'admin-live-edit-script';
-                                        script.src = 'admin-live-edit.js?v=17-' + new Date().getTime();
+                                        script.src = 'admin-live-edit.js?v=18-' + new Date().getTime();
                                         document.body.appendChild(script);
                                     }
                                 </script>
@@ -517,14 +518,14 @@ if (file_exists('session_config.php')) {
             <line x1="18.36" y1="5.64" x2="19.78" y2="4.22" />
         </svg>
     </button>
-    <script src="js/history-manager.js?v=4"></script>
-    <script src="js/favorites-manager.js?v=1"></script>
+    <script src="js/history-manager.js?v=5"></script>
+    <script src="js/favorites-manager.js?v=2"></script>
     <script src="js/contact-email.js?v=2" defer></script>
     <script src="js/part-jumps.js?v=12"></script>
     <script src="js/system-alignment.js?v=2"></script>
-    <script src="stripped-synpdf.js?v=375"></script>
+    <script src="stripped-synpdf.js?v=376"></script>
     <script src="js/library-data.js?v=2"></script>
-    <script src="stripped-synpdf-extras.js?v=303"></script>
+    <script src="stripped-synpdf-extras.js?v=304"></script>
     <script>
         window.setDarkMode = function (isDark) {
             document.documentElement.classList.toggle('inverted', isDark);
@@ -580,7 +581,7 @@ if (file_exists('session_config.php')) {
             });
         }
     </script>
-    <script src="synpdf-editor-extension.js?v=18"></script>
+    <script src="synpdf-editor-extension.js?v=19"></script>
 </body>
 
 </html>

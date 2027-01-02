@@ -33,7 +33,9 @@ mysqli_set_charset($mysqli, 'utf8mb4');
 
 // Check the database connection
 if ($mysqli->connect_error) {
-    die("Connection failed: " . $mysqli->connect_error);
+    error_log('submit_recording DB connection failed: ' . $mysqli->connect_error);
+    http_response_code(500);
+    die('Database connection failed.');
 }
 
 if ($_SERVER["REQUEST_METHOD"] == "POST") {
@@ -43,9 +45,11 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         http_response_code(401);
         die('Sign in before submitting a recording.');
     }
-    // Collect form data using appropriate filters
-    $conductor_name = filter_input(INPUT_POST, 'conductor_name', FILTER_SANITIZE_FULL_SPECIAL_CHARS);
-    $ensemble_name = filter_input(INPUT_POST, 'ensemble_name', FILTER_SANITIZE_FULL_SPECIAL_CHARS);
+    // Collect raw form strings (prepared statements protect DB; templates escape output)
+    $conductor_name = isset($_POST['conductor_name']) && is_string($_POST['conductor_name'])
+        ? trim($_POST['conductor_name']) : '';
+    $ensemble_name = isset($_POST['ensemble_name']) && is_string($_POST['ensemble_name'])
+        ? trim($_POST['ensemble_name']) : '';
     $year = filter_input(INPUT_POST, 'year', FILTER_VALIDATE_INT, [
         'options' => [
             'min_range' => 1900,
@@ -53,7 +57,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
         ]
     ]);
     $piece_id = filter_input(INPUT_POST, 'piece_id', FILTER_VALIDATE_INT);
-    $youtube_id = filter_input(INPUT_POST, 'youtube_id', FILTER_SANITIZE_FULL_SPECIAL_CHARS);
+    $youtube_id = isset($_POST['youtube_id']) && is_string($_POST['youtube_id'])
+        ? trim($_POST['youtube_id']) : '';
     $offset_js = filter_input(INPUT_POST, 'offset_js', FILTER_VALIDATE_FLOAT);
     if ($offset_js !== false && $offset_js !== null) {
         $offset_js = number_format($offset_js, 2, '.', ''); // Format to two decimal places

@@ -41,6 +41,12 @@ require_once is_file(__DIR__ . '/phpfiles/library_cache.php')
     ? __DIR__ . '/phpfiles/library_cache.php' : __DIR__ . '/../phpfiles/library_cache.php';
 require_once is_file(__DIR__ . '/phpfiles/metric-arr-functions.php')
     ? __DIR__ . '/phpfiles/metric-arr-functions.php' : __DIR__ . '/../phpfiles/metric-arr-functions.php';
+$cloudflarePurgeFile = is_file(__DIR__ . '/phpfiles/cloudflare_purge.php')
+    ? __DIR__ . '/phpfiles/cloudflare_purge.php'
+    : (is_file(__DIR__ . '/../phpfiles/cloudflare_purge.php') ? __DIR__ . '/../phpfiles/cloudflare_purge.php' : null);
+if ($cloudflarePurgeFile !== null) {
+    require_once $cloudflarePurgeFile;
+}
 
 mysqli_report(MYSQLI_REPORT_OFF);
 
@@ -164,14 +170,38 @@ function mergeLiveCnnCorrections(string $metrics, array $part, array $correction
 try {
     $conn = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
     if ($conn->connect_error) {
+        error_log('update_monkeywrench_metric_arr DB connection failed: ' . $conn->connect_error);
         http_response_code(500);
-        echo json_encode(['success' => false, 'message' => 'Database connection failed: ' . $conn->connect_error]);
+        echo json_encode(['success' => false, 'message' => 'Database connection failed.']);
         exit;
     }
     mysqli_set_charset($conn, 'utf8mb4');
 
+    // Re-verify live admin role against MySQL instead of trusting session role alone.
+    $sessionUserId = (int) ($_SESSION['user_id'] ?? 0);
+    $roleStmt = $conn->prepare('SELECT role FROM users WHERE id = ?');
+    if (!$roleStmt || !$roleStmt->bind_param('i', $sessionUserId) || !$roleStmt->execute()) {
+        throw new RuntimeException($conn->error ?: 'Role lookup failed');
+    }
+    $roleRow = $roleStmt->get_result()->fetch_assoc();
+    $roleStmt->close();
+    if (!$roleRow || $roleRow['role'] !== 'admin') {
+        http_response_code(403);
+        echo json_encode(['success' => false, 'message' => 'Unauthorized access.']);
+        $conn->close();
+        exit;
+    }
+
     // 3. Process Request
     if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+        $expectedCsrf = $_SESSION['csrf_token'] ?? '';
+        $providedCsrf = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? '';
+        if (!is_string($expectedCsrf) || $expectedCsrf === '' || !is_string($providedCsrf) || $providedCsrf === '' || !hash_equals($expectedCsrf, $providedCsrf)) {
+            http_response_code(403);
+            echo json_encode(['success' => false, 'message' => 'Invalid or missing CSRF token. Reload the page and try again.']);
+            $conn->close();
+            exit;
+        }
         $metricArrId = filter_var($_POST['metric_arr_id'] ?? null, FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]);
         $metricArrData = $_POST['metric_arr_data'] ?? null;
 
@@ -241,6 +271,16 @@ try {
             $result['success'] = false;
             $result['message'] = 'DB updated but static file write failed.';
         }
+        if (function_exists('purgeMetricJsonCache')) {
+            try {
+                $purgeResult = purgeMetricJsonCache($metricArrId);
+                if (empty($purgeResult['success'])) {
+                    error_log('Cloudflare metric JSON purge failed: ' . ($purgeResult['message'] ?? 'unknown error'));
+                }
+            } catch (Throwable $purgeError) {
+                error_log('Cloudflare metric JSON purge error: ' . $purgeError->getMessage());
+            }
+        }
         echo json_encode($result);
 
     } else {
@@ -254,7 +294,7 @@ try {
     error_log('update_monkeywrench_metric_arr fatal: ' . $error->getMessage());
     echo json_encode([
         'success' => false,
-        'message' => 'Server error: ' . $error->getMessage(),
+        'message' => 'Server error.',
     ]);
 }
 ?>

@@ -65,6 +65,24 @@ try {
     }
 
     // 4. Handle Actions
+    if ($action === 'add' || $action === 'delete') {
+        if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+            http_response_code(405);
+            header('Allow: POST');
+            ob_end_clean();
+            echo json_encode(['error' => 'POST required']);
+            exit;
+        }
+        $expectedCsrf = $_SESSION['csrf_token'] ?? '';
+        $providedCsrf = $_SERVER['HTTP_X_CSRF_TOKEN'] ?? $_POST['csrf_token'] ?? '';
+        if (!is_string($expectedCsrf) || $expectedCsrf === '' || !is_string($providedCsrf) || $providedCsrf === '' || !hash_equals($expectedCsrf, $providedCsrf)) {
+            http_response_code(403);
+            ob_end_clean();
+            echo json_encode(['error' => 'Invalid CSRF token']);
+            exit;
+        }
+    }
+
     if ($action === 'add') {
         $piece_id = intval($_POST['piece_id'] ?? 0);
         $metric_arr_id = intval($_POST['metric_arr_id'] ?? 0) ?: null;

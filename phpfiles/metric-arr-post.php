@@ -9,7 +9,9 @@ require_once __DIR__ . '/metric-arr-functions.php';
 $mysqli = new mysqli(DB_HOST, DB_USER, DB_PASSWORD, DB_NAME);
 mysqli_set_charset($mysqli, 'utf8mb4');
 if ($mysqli->connect_error) {
-    die("Connection failed: " . $mysqli->connect_error);
+    error_log('metric-arr-post DB connection failed: ' . $mysqli->connect_error);
+    http_response_code(500);
+    die('Database connection failed.');
 }
 
 $response = '';
@@ -132,7 +134,8 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
             $response .= "The data has been updated.<br>";
             $stmt_update->close();
         } else {
-            $response .= 'Error preparing update statement: ' . $mysqli->error . "<br>";
+            error_log('metric-arr-post update prepare failed: ' . $mysqli->error);
+            $response .= 'Error preparing update statement.<br>';
             $mysqli->rollback();
         }
     } else {
@@ -199,12 +202,14 @@ if ($_SERVER["REQUEST_METHOD"] == "POST") {
 
                     $response .= "The data has been inserted.<br>";
                 } else {
-                    $response .= 'Error in insertion: ' . $stmt->error . "<br>";
+                    error_log('metric-arr-post insert failed: ' . $stmt->error);
+                    $response .= 'Error in insertion.<br>';
                     $mysqli->rollback();
                 }
                 $stmt->close();
             } else {
-                $response .= 'Error preparing statement: ' . $mysqli->error . "<br>";
+                error_log('metric-arr-post insert prepare failed: ' . $mysqli->error);
+                $response .= 'Error preparing statement.<br>';
             }
         } else {
             $mysqli->rollback();

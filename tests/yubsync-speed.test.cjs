@@ -434,5 +434,5 @@ test('userscript top-frame fallback yields to native YubSync bridge and works on
 });
 
 test('yubsync.php cache-busts synpdf-full-yubsync2.js', () => {
-    assert.match(yubsyncPhp, /synpdf-full-yubsync2\.js\?v=91/);
+    assert.match(yubsyncPhp, /synpdf-full-yubsync2\.js\?v=92/);
 });

@@ -7,7 +7,9 @@ mysqli_set_charset($mysqli, 'utf8');
 
 // Check the database connection
 if ($mysqli->connect_error) {
-    die("Connection failed: " . $mysqli->connect_error);
+    error_log('get_pieces_and_composers DB connection failed: ' . $mysqli->connect_error);
+    http_response_code(500);
+    die('Database connection failed.');
 }
 
 // ONE query to get all piece and related composer data

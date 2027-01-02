@@ -76,8 +76,8 @@ function loadPieceFromHistory(metricArrId, recordingId) {
     currentMetricArrGlobal = metricArrId;
     currentRecordingGlobal = recordingId; // Assuming this global is needed or logic is handled by reload
 
-    // Construct URL to reload cleanly
-    const url = new URL(window.location.href);
+    // Construct URL relative to site root so /piece/<slug> is not preserved
+    const url = new URL('.', document.baseURI);
     url.searchParams.set('metricArrId', metricArrId);
     url.searchParams.set('recordingId', recordingId);
     window.location.href = url.toString();
@@ -96,6 +96,7 @@ function deleteHistoryItem(event, historyId) {
 
     fetch('history_api.php?action=delete', {
         method: 'POST',
+        headers: window.mwCsrfToken ? { 'X-CSRF-Token': window.mwCsrfToken } : {},
         body: formData
     })
         .then(res => res.json())
